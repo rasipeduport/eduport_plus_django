@@ -37,8 +37,8 @@ from .models import (
     UnmatchedStatusEvent,
 )
 from .providers import PROVIDERS
-from .providers.base import ProviderNotConfigured, SendResult
-from .providers.meta import MetaCloudProvider, is_temporary_error, status_updates, valid_signature
+from .providers.base import SendResult
+from .providers.meta import is_temporary_error, status_updates, valid_signature
 from .rendering import Requirement, requirements
 from .sending import SendOutcome, due_message_ids, send_message
 from .status_updates import UNMATCHED_RETENTION, purge_unmatched, reconcile, reconcile_unmatched
@@ -645,7 +645,5 @@ class MetaParsingTests(SimpleTestCase):
         for code in ('131026', '131047', '132000', '133010', ''):
             self.assertFalse(is_temporary_error(code), code)
 
-    def test_the_cloud_api_cannot_be_chosen_to_send_yet(self):
-        self.assertNotIn('meta', PROVIDERS)
-        with self.assertRaises(ProviderNotConfigured):
-            MetaCloudProvider().send(None, timeout=10)
+    def test_the_cloud_api_can_be_chosen_to_send(self):
+        self.assertIn('meta', PROVIDERS)

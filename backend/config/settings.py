@@ -626,5 +626,20 @@ COMMUNICATIONS_OUTBOX_INLINE = False
 # every callback is signed with, and the token Meta's subscription check
 # presents. Both from the platform's secret store, never a tracked file; while
 # either is unset the webhook refuses everything.
-COMMUNICATIONS_META_APP_SECRET = env('COMMUNICATIONS_META_APP_SECRET', default='')
-COMMUNICATIONS_META_VERIFY_TOKEN = env('COMMUNICATIONS_META_VERIFY_TOKEN', default='')
+# Stripped: a trailing newline pasted with a secret would make every signature fail without a word.
+COMMUNICATIONS_META_APP_SECRET = env('COMMUNICATIONS_META_APP_SECRET', default='').strip()
+COMMUNICATIONS_META_VERIFY_TOKEN = env('COMMUNICATIONS_META_VERIFY_TOKEN', default='').strip()
+# Sending through Meta's WhatsApp Cloud API (COMMUNICATIONS_WHATSAPP_PROVIDER=meta,
+# communications.providers.meta). The access token is a System User token and
+# the phone number id the sending number's -- both from the platform's secret
+# store, never a tracked file; while either is unset or malformed no message is
+# sent (held back as MISCONFIGURED). The WhatsApp Business Account id is only
+# read by the operator commands that list and create templates; the API
+# version and template language have working defaults. Parameters of an
+# approved template are sent by name ("named", the default) or by position.
+COMMUNICATIONS_META_ACCESS_TOKEN = env('COMMUNICATIONS_META_ACCESS_TOKEN', default='')
+COMMUNICATIONS_META_PHONE_NUMBER_ID = env('COMMUNICATIONS_META_PHONE_NUMBER_ID', default='')
+COMMUNICATIONS_META_WABA_ID = env('COMMUNICATIONS_META_WABA_ID', default='')
+COMMUNICATIONS_META_API_VERSION = env('COMMUNICATIONS_META_API_VERSION', default='v25.0')
+COMMUNICATIONS_META_TEMPLATE_LANGUAGE = env('COMMUNICATIONS_META_TEMPLATE_LANGUAGE', default='en')
+COMMUNICATIONS_META_PARAMETER_FORMAT = env('COMMUNICATIONS_META_PARAMETER_FORMAT', default='named')

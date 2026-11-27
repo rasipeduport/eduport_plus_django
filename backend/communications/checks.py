@@ -8,14 +8,24 @@ every one back as MISCONFIGURED, and the dispatcher logs why on each run
 """
 from django.core import checks
 
-from .safety import blocks_sending, configuration_problems
+from .safety import WABA_PROBLEM, WEBHOOK_PROBLEM, blocks_sending, configuration_problems
 
 HELD_BACK = 'No WhatsApp message is sent until this is fixed (held back as MISCONFIGURED); nothing else is affected.'
 NOT_READ = 'The allow-list is not read while COMMUNICATIONS_ALLOW_ALL_RECIPIENTS is on, so nothing is held back for it.'
+SENDING_GOES_ON = 'Messages still go out; set both from Meta\'s app dashboard (see docs/whatsapp-messaging-setup.md).'
+OPTIONAL_ID = 'Messages still go out; only `manage.py whatsapp_templates` and `whatsapp_check` read this id.'
+
+
+def _hint(check_id):
+    if blocks_sending(check_id):
+        return HELD_BACK
+    if check_id == WEBHOOK_PROBLEM:
+        return SENDING_GOES_ON
+    return OPTIONAL_ID if check_id == WABA_PROBLEM else NOT_READ
 
 
 def check_whatsapp_settings(app_configs=None, **kwargs):
     return [
-        checks.Warning(problem, hint=HELD_BACK if blocks_sending(check_id) else NOT_READ, id=check_id)
+        checks.Warning(problem, hint=_hint(check_id), id=check_id)
         for check_id, problem in configuration_problems()
     ]
