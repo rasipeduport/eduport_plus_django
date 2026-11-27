@@ -90,7 +90,8 @@ CONFIRMATION_REQUEST_LEAD = timedelta(hours=12)
 CALL_LEAD = timedelta(minutes=15)
 AFTER_ACTIVITY_TARGET = timedelta(hours=3)
 # An after-activity message still unsent this long after completion is
-# expired, never sent late -- one written while sending was off included.
+# expired, never sent late -- one written while sending was off included --
+# and its step is Missed with it (the task's expires_at).
 AFTER_ACTIVITY_WINDOW = timedelta(hours=24)
 # Waiting messages refresh_waiting checks again in one transaction.
 REFRESH_CHUNK = 50
@@ -356,7 +357,10 @@ def booking_completed(booking, now):
     if task.status == TaskStatus.OPEN and task.active_from is None:
         task.active_from = now
         task.due_at = now + AFTER_ACTIVITY_TARGET
-        task.save(update_fields=['active_from', 'due_at', 'updated_at'])
+        # It runs out with its message's window: unsent by then, the step is Missed (close_expired), never
+        # left open and Overdue for good.
+        task.expires_at = now + AFTER_ACTIVITY_WINDOW
+        task.save(update_fields=['active_from', 'due_at', 'expires_at', 'updated_at'])
     existing = Message.objects.filter(**field, template__step=Step.AFTER_ACTIVITY).first()
     return existing or _add_message(booking, task, now, scheduled_for=now, send_before=now + AFTER_ACTIVITY_WINDOW)
 
@@ -374,8 +378,11 @@ def close_expired(now, booking=None):
     (_cancel_messages). Returns (tasks closed, messages expired).
     """
     call = Q(step=Step.PRE_ACTIVITY_CALL)
+    # An after-activity step written before it had an expiry of its own (expires_at NULL) runs out with its
+    # message's window, counted from when it opened.
+    unexpired_after = Q(step=Step.AFTER_ACTIVITY, expires_at__isnull=True, active_from__lte=now - AFTER_ACTIVITY_WINDOW)
     tasks = CommunicationTask.objects.filter(
-        (call & Q(due_at__lte=now)) | (~call & Q(expires_at__lte=now)), status=TaskStatus.OPEN,
+        (call & Q(due_at__lte=now)) | (~call & Q(expires_at__lte=now)) | unexpired_after, status=TaskStatus.OPEN,
     )
     messages = Message.objects.filter(send_before__lte=now)
     if booking is not None:
