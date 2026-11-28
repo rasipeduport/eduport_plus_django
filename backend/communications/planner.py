@@ -468,6 +468,8 @@ def record_sent_by_hand(booking, task, actor, now, message=None):
     # No provider ever had it: a refused attempt stays in its attempts.
     message.provider = ''
     message.next_attempt_at = None
+    # It was sent, by hand: what an earlier refused attempt said is history (its attempts), not the message's state.
+    message.failed_at, message.failure_code, message.failure_reason = None, '', ''
     message.sent_at = now
     message.sent_by = actor
     if message.created_by_id is None:
