@@ -27,12 +27,34 @@ interrupted one resumes where it stopped. Seeded leads carry SEED_MARKER in
 
 environment_problems() refuses anything that looks like production, and the
 whole run needs COMMUNICATIONS_SENDING_ENABLED off so no message can go out.
+Both runs check it themselves (_refuse_unless_dev), not only the command.
+
+Historical mode (--historical, seed_historical) seeds a date the booking pages
+no longer offer -- today, or a day already past -- to test a day under way or
+over. It changes no rule. create_booking and assign_tutor run as they do for
+everyone, given as their clock ``now`` the moment the pages last offered the
+date: HISTORICAL_BOOKED_AT, Indian time, the day before (historical_as_of).
+Both functions already take ``now`` and nothing serving a request passes one,
+so the public pages' window and the Hub's checks stay exactly as they are.
+The earlier clock decides only what a booking made at that moment would have
+met: the window (the date was tomorrow) and assign_tutor's slot-ended check.
+Slot capacity, the lead rules, the phone limit (which reads the real clock),
+BDE attribution, time zones, tutor conflicts and the planning of each
+booking's messages are the application's own. Those messages are planned as
+of that moment, due before the slot starts, so none of them can go out after
+it. The six tutors are reused as they are: none is created and no Meet link
+is changed, since a change would reach their live bookings. The same 90
+students and parents are reused, each booked for the other type
+(build_historical_plan): a child holds one live booking per type
+(LeadAlreadyBooked), and the normal run's bookings stay live until their
+date. Those students' bookings on other dates, and their leads, are read
+before and after the run and must come out unchanged.
 """
 import json
 import re
 import secrets
-from dataclasses import dataclass, field
-from datetime import date, datetime, time
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime, time, timedelta
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -45,11 +67,11 @@ from accounts.meet_links import InvalidMeetLink, canonical_meet_link
 from accounts.models import RoleChoices
 
 from . import dev_seed_data as data
-from .booking_service import BookingError, BookingRequest, create_booking
+from .booking_service import BookingError, BookingRequest, assign_tutor, create_booking
 from .leads import InvalidLeadDetails, name_key, normalize_phone
 from .models import HOLDS_SEAT, SLOT_CAPACITY, BookingSlot, BookingType, Lead, SlotTime, booking_model
 from .public_serializers import CLASSES, BookingRequestSerializer
-from .scheduling import booking_window, slot_instants
+from .scheduling import BOOKING_TIMEZONE, booking_window, indian_today, slot_instants
 from .services import active_links_by_type, links_for, owns_booking_links
 
 User = get_user_model()
@@ -61,6 +83,11 @@ DEFAULT_TUTOR_EMAIL_DOMAIN = 'example.com'
 # The date seeded when the configuration names none: a Sunday. Bookable only
 # while the Indian date is 29 November to 5 December 2026 (booking_window).
 DEFAULT_TARGET_DATE = date(2026, 12, 6)
+# Historical mode's date when the configuration names none, the clock it books
+# by (this time, Indian, the day before the date), and how far back it reaches.
+HISTORICAL_DEFAULT_DATE = date(2026, 11, 29)
+HISTORICAL_BOOKED_AT = time(12, 0)
+HISTORICAL_MAX_AGE_DAYS = 30
 
 # The booking pages' slots: 07:30 to 21:30 Indian time, one hour each (the last ends at 22:30).
 SLOT_TIMES = tuple(time(hour, 30) for hour in range(7, 22))
@@ -71,6 +98,8 @@ TYPE_LABELS = {BookingType.DEMO: 'Demo', BookingType.DIAGNOSTIC: 'Diagnostic'}
 
 # Permissions the administrator's requests need: Team writes and tutor assignment.
 ADMIN_PERMISSIONS = ('accounts.manage_team', 'accounts.assign_booking_tutor')
+# Historical mode only assigns: it creates no tutor and changes no Meet link.
+HISTORICAL_ADMIN_PERMISSIONS = ('accounts.assign_booking_tutor',)
 
 CONFIG_KEYS = {
     'target_date', 'expected_hub_host', 'admin_email', 'bde_email', 'tutor_email_domain', 'phone_numbers',
@@ -200,8 +229,12 @@ class ConfigInvalid(Exception):
         self.problems = problems
 
 
-def parse_config(raw):
-    """A SeedConfig from the operator's JSON object, or ConfigInvalid naming every problem."""
+def parse_config(raw, historical=False):
+    """
+    A SeedConfig from the operator's JSON object, or ConfigInvalid naming every
+    problem. In historical mode the date defaults to HISTORICAL_DEFAULT_DATE and
+    meet_links may be left out: the tutors' links are reused as they are.
+    """
     if not isinstance(raw, dict):
         raise ConfigInvalid(['The configuration must be a JSON object.'])
     problems = []
@@ -210,8 +243,9 @@ def parse_config(raw):
         problems.append(f"Unknown configuration keys: {', '.join(unknown)}.")
 
     target_date = None
+    default_date = HISTORICAL_DEFAULT_DATE if historical else DEFAULT_TARGET_DATE
     try:
-        target_date = datetime.strptime(str(raw.get('target_date', DEFAULT_TARGET_DATE.isoformat())), '%Y-%m-%d').date()
+        target_date = datetime.strptime(str(raw.get('target_date', default_date.isoformat())), '%Y-%m-%d').date()
     except ValueError:
         problems.append('target_date must be a date, YYYY-MM-DD (or left out for the default date).')
 
@@ -227,7 +261,10 @@ def parse_config(raw):
         domain = ''
 
     numbers = _parse_numbers(raw.get('phone_numbers'), problems)
-    meet_links = _parse_meet_links(raw.get('meet_links'), problems)
+    if historical and raw.get('meet_links') is None:
+        meet_links = {}
+    else:
+        meet_links = _parse_meet_links(raw.get('meet_links'), problems)
     if problems:
         raise ConfigInvalid(problems)
     return SeedConfig(
@@ -359,6 +396,44 @@ def _tutor_for(booking_type, position):
     return next(tutor for tutor in TUTORS if tutor.booking_type == booking_type and tutor.position == position)
 
 
+def build_historical_plan(config):
+    """
+    Historical mode's 90 bookings: build_plan's 90 students and parents --
+    the same phone numbers and names, so the same leads -- each booked for the
+    other type, in the same slot and seat order. A child the normal run gave
+    a Demo gets a Diagnostic, and the other way round, because a child holds
+    one live booking per type (booking_service.live_booking, LeadAlreadyBooked)
+    and the normal run's bookings stay live until their date. Different dates
+    never overlap (lead_conflict). A Demo stays CBSE, the one syllabus the
+    Demo page offers; the lead keeps its own (leads.KEPT_ON_RESUBMISSION).
+    """
+    standard = build_plan(config)
+    sources = {
+        BookingType.DEMO: [spec for spec in standard if spec.booking_type == BookingType.DIAGNOSTIC],
+        BookingType.DIAGNOSTIC: [spec for spec in standard if spec.booking_type == BookingType.DEMO],
+    }
+    plan = []
+    for booking_type in TYPES:
+        for spec in sources[booking_type]:
+            plan.append(replace(
+                spec,
+                number=len(plan) + 1,
+                booking_type=booking_type,
+                syllabus='CBSE' if booking_type == BookingType.DEMO else spec.syllabus,
+                tutor=_tutor_for(booking_type, spec.tutor.position),
+            ))
+    return plan
+
+
+def historical_as_of(target_date):
+    """
+    The clock historical mode books and assigns by: HISTORICAL_BOOKED_AT,
+    Indian time, on the day before ``target_date`` -- the last day the
+    booking pages offered it, and a moment before every one of its slots.
+    """
+    return datetime.combine(target_date - timedelta(days=1), HISTORICAL_BOOKED_AT, tzinfo=BOOKING_TIMEZONE)
+
+
 # ------------------------------------------------------------- the checks
 
 def environment_problems(config, allow_local=False):
@@ -397,20 +472,28 @@ def environment_problems(config, allow_local=False):
 class Checked:
     admin: object = None
     bde: object = None
+    # Historical mode's clock (historical_as_of); None in the normal mode.
+    as_of: object = None
     problems: list = field(default_factory=list)
     notes: list = field(default_factory=list)
 
 
-def preflight(config, plan, now=None):
+def preflight(config, plan, now=None, historical=False):
     """Every prerequisite of the run, checked before anything is written; ``problems`` empty when it may go."""
     checked = Checked()
-    checked.admin = _check_admin(config, checked.problems)
+    permissions = HISTORICAL_ADMIN_PERMISSIONS if historical else ADMIN_PERMISSIONS
+    checked.admin = _check_admin(config, checked.problems, permissions)
     checked.bde = _check_bde(config, checked.problems, checked.notes)
-    _check_window(config, now, checked.problems)
+    if historical:
+        checked.as_of = historical_as_of(config.target_date)
+        _check_historical_date(config, now, checked.problems)
+        _check_seeded_tutors(config, checked.problems)
+    else:
+        _check_window(config, now, checked.problems)
+        _check_tutors(config, checked.problems)
     _check_schedule(checked.problems)
     seed_leads = _check_numbers(plan, checked.problems)
     _check_slots(config, seed_leads, checked.problems)
-    _check_tutors(config, checked.problems)
     return checked
 
 
@@ -418,7 +501,7 @@ def _active_account(email):
     return User.objects.filter(email__iexact=email).first()
 
 
-def _check_admin(config, problems):
+def _check_admin(config, problems, permissions=ADMIN_PERMISSIONS):
     admin = _active_account(config.admin_email)
     if admin is None:
         problems.append(f'No account has the admin email {config.admin_email}.')
@@ -427,7 +510,7 @@ def _check_admin(config, problems):
         problems.append(f'The admin account {config.admin_email} is deactivated.')
     if admin.must_change_password:
         problems.append(f'The admin account {config.admin_email} must change its temporary password first.')
-    lacking = [perm for perm in ADMIN_PERMISSIONS if not has_app_permission(admin, perm)]
+    lacking = [perm for perm in permissions if not has_app_permission(admin, perm)]
     if lacking:
         problems.append(f"The admin account {config.admin_email} lacks {', '.join(lacking)}.")
     return admin
@@ -459,6 +542,51 @@ def _check_window(config, now, problems):
                 f'({window[0]} to {window[-1]}, Indian time): the booking pages take tomorrow through '
                 f'{len(window) - 1} days on, so this date can be seeded only while the Indian date is '
                 f'one to {len(window)} days before it.'
+            )
+
+
+def _check_historical_date(config, now, problems):
+    """Historical mode is for today or a recent day: the dates the booking pages no longer offer."""
+    today = indian_today(now)
+    if config.target_date > today:
+        problems.append(
+            f'{config.target_date} has not come yet (Indian time). Historical mode is only for today or an '
+            'earlier date, which the booking pages no longer offer: seed a coming date with the normal mode '
+            '(without --historical).'
+        )
+    elif config.target_date < today - timedelta(days=HISTORICAL_MAX_AGE_DAYS):
+        problems.append(
+            f'{config.target_date} is more than {HISTORICAL_MAX_AGE_DAYS} days ago: historical mode goes back '
+            f'{HISTORICAL_MAX_AGE_DAYS} days at most.'
+        )
+
+
+def _check_seeded_tutors(config, problems):
+    """
+    Historical mode reuses the six tutors the normal mode created, as they are:
+    it creates none and never changes a Meet link, since set_tutor_meet_link
+    would carry a new one to the tutor's live bookings -- the normal run's.
+    """
+    for spec in TUTORS:
+        tutor = User.objects.filter(username=spec.username).first()
+        if tutor is None:
+            problems.append(
+                f'{spec.username} ({spec.full_name}) does not exist. Historical mode reuses the tutors the normal '
+                'mode creates: run the normal mode first.'
+            )
+            continue
+        if tutor.role != RoleChoices.TUTOR or not tutor.is_active or tutor.deactivated_at is not None:
+            problems.append(f'{spec.username} exists but is not an active tutor; it is never changed here.')
+        if not tutor.tutor_meet_link:
+            problems.append(
+                f"{spec.username} has no Meet link. Set one from the Hub's Team page (or run the normal mode), "
+                'then run this again.'
+            )
+        elif config.meet_links and config.meet_links.get(spec.key) != tutor.tutor_meet_link:
+            problems.append(
+                f"meet_links.{spec.key} is not {spec.username}'s current Meet link. Historical mode never changes "
+                "a link (the change would reach the tutor's live bookings): leave meet_links out of the "
+                'configuration, or make it match.'
             )
 
 
@@ -555,9 +683,26 @@ class SeedReport:
     failures: list = field(default_factory=list)
     complete_slot_groups: int = 0
     verification_problems: list = field(default_factory=list)
+    # Historical mode: what it read before and after the run, and found unchanged.
+    historical: bool = False
+    other_bookings_checked: int = 0
+    leads_checked: int = 0
 
     def fail(self, subject, code, message):
         self.failures.append(Failure(subject, code or 'ERROR', message or ''))
+
+
+class SeedRefused(Exception):
+    def __init__(self, problems):
+        super().__init__('; '.join(problems))
+        self.problems = problems
+
+
+def _refuse_unless_dev(config, allow_local):
+    """Each run checks the stack itself, whoever calls it: the command's check is never the only one."""
+    refused = environment_problems(config, allow_local)
+    if refused:
+        raise SeedRefused(refused)
 
 
 class AdminApi:
@@ -599,8 +744,9 @@ def api_host():
     return hosts[0] if hosts else 'localhost'
 
 
-def seed(config, plan, checked, api=None):
+def seed(config, plan, checked, api=None, allow_local=False):
     """Create what ``plan`` needs and does not exist yet; ``checked`` is a preflight with no problems."""
+    _refuse_unless_dev(config, allow_local)
     report = SeedReport()
     api = api or AdminApi(checked.admin)
     tokens = _booking_link_tokens(checked.bde, report)
@@ -612,9 +758,51 @@ def seed(config, plan, checked, api=None):
     if len(tutors) != len(TUTORS):
         report.fail('Bookings', 'TUTORS_NOT_READY', 'No booking was made: every tutor must be ready first.')
         return report
+    assign = _assign_through_api(api)
     for spec in plan:
-        _ensure_booking(api, spec, tokens, tutors, report)
+        _ensure_booking(spec, tokens, tutors, report, book=lambda request: create_booking(request), assign=assign)
     report.complete_slot_groups, report.verification_problems = verify(config, plan, checked.bde)
+    return report
+
+
+def seed_historical(config, plan, checked, allow_local=False):
+    """
+    Historical mode's run: ``plan`` (build_historical_plan) booked through
+    create_booking and assigned through assign_tutor, both as of
+    ``checked.as_of`` -- a historical preflight with no problems -- then read
+    back (verify) and checked against what the run must leave as it was: the
+    same students' bookings on other dates, and their leads.
+    """
+    _refuse_unless_dev(config, allow_local)
+    if checked.as_of is None or checked.problems:
+        raise SeedRefused(checked.problems or ['Historical mode needs preflight(..., historical=True) first.'])
+    as_of = checked.as_of
+    report = SeedReport(historical=True)
+    tokens = _booking_link_tokens(checked.bde, report)
+    tutors = {spec.key: User.objects.get(username=spec.username) for spec in TUTORS}
+    lead_ids = seed_lead_ids(plan)
+    elsewhere_before, leads_before = bookings_elsewhere(lead_ids, config.target_date), lead_rows(lead_ids)
+
+    def book(request):
+        return create_booking(request, now=as_of)
+
+    def assign(booking, tutor):
+        # The Hub's Assign (BookingTutorView) is assign_tutor with the real clock, which refuses an ended
+        # slot (SlotEnded); its permission, accounts.assign_booking_tutor, is checked in preflight.
+        try:
+            assign_tutor(booking, tutor, actor=checked.admin, now=as_of)
+        except BookingError as exc:
+            return exc.code, exc.message
+        return None
+
+    for spec in plan:
+        _ensure_booking(spec, tokens, tutors, report, book=book, assign=assign)
+    report.complete_slot_groups, report.verification_problems = verify(config, plan, checked.bde)
+    report.other_bookings_checked, report.leads_checked = len(elsewhere_before), len(leads_before)
+    if bookings_elsewhere(lead_ids, config.target_date) != elsewhere_before:
+        report.verification_problems.append('A booking of these students on another date changed during the run.')
+    if lead_rows(lead_ids) != leads_before:
+        report.verification_problems.append("A reused student's lead changed during the run.")
     return report
 
 
@@ -657,7 +845,25 @@ def _ensure_tutor(api, spec, config, report):
     return tutor
 
 
-def _ensure_booking(api, spec, tokens, tutors, report):
+def _assign_through_api(api):
+    """Assignment as the Hub's Assign makes it: PUT /api/bookings/<type>/<id>/tutor/ as the administrator."""
+    def assign(booking, tutor):
+        status_code, answer = api.put(
+            reverse('booking_management:tutor', args=[PATH_SEGMENTS[booking.booking_type], booking.pk]),
+            {'tutor_id': str(tutor.pk)},
+        )
+        if status_code != 200:
+            return answer.get('error'), answer.get('message') or f'HTTP {status_code}'
+        return None
+    return assign
+
+
+def _ensure_booking(spec, tokens, tutors, report, book, assign):
+    """
+    ``spec`` booked (``book``: create_booking, which finds a booking it made
+    already) and given its tutor (``assign``: None once assigned, else the
+    refusal's code and message), each counted in ``report``.
+    """
     payload = spec.payload(tokens[spec.booking_type])
     # The public booking endpoint's own steps (public_views.PublicBookingCreateView), less its service key and rate limit.
     serializer = BookingRequestSerializer(data=payload, context={'booking_type': spec.booking_type})
@@ -667,7 +873,7 @@ def _ensure_booking(api, spec, tokens, tutors, report):
     valid = serializer.validated_data
     lead_existed = Lead.objects.filter(phone_key=spec.phone_key, student_name_key=spec.student_key).exists()
     try:
-        booking, created = create_booking(BookingRequest(
+        booking, created = book(BookingRequest(
             booking_type=spec.booking_type,
             date=valid['date'],
             time=valid['time'],
@@ -701,13 +907,9 @@ def _ensure_booking(api, spec, tokens, tutors, report):
     if booking.assigned_tutor_id == tutor.pk:
         report.assignments_unchanged += 1
         return
-    status_code, answer = api.put(
-        reverse('booking_management:tutor', args=[PATH_SEGMENTS[spec.booking_type], booking.pk]),
-        {'tutor_id': str(tutor.pk)},
-    )
-    if status_code != 200:
-        report.fail(f'{spec.label} -> {spec.tutor.full_name}', answer.get('error'),
-                    answer.get('message') or f'HTTP {status_code}')
+    refusal = assign(booking, tutor)
+    if refusal is not None:
+        report.fail(f'{spec.label} -> {spec.tutor.full_name}', *refusal)
         return
     report.tutors_assigned += 1
 
@@ -726,6 +928,27 @@ def seed_lead_ids(plan):
         lead.pk for lead in Lead.objects.filter(phone_key__in=planned).only('phone_key', 'student_name_key')
         if lead.student_name_key == planned[lead.phone_key]
     }
+
+
+def bookings_elsewhere(lead_ids, local_date):
+    """Every column of every booking these leads hold on a date other than ``local_date``, by (type, id)."""
+    rows = {}
+    for booking_type in TYPES:
+        bookings = booking_model(booking_type).objects.filter(lead_id__in=lead_ids).exclude(slot__local_date=local_date)
+        for row in bookings.values():
+            rows[(booking_type, row.pop('id'))] = row
+    return rows
+
+
+def lead_rows(lead_ids):
+    """Every column of these leads, by id -- their source_details without the seed's own marker."""
+    rows = {}
+    for row in Lead.objects.filter(pk__in=lead_ids).values():
+        details = row.get('source_details')
+        if isinstance(details, dict):
+            row['source_details'] = {key: value for key, value in details.items() if key != SEED_MARKER_KEY}
+        rows[row.pop('id')] = row
+    return rows
 
 
 def verify(config, plan, bde):

@@ -3,7 +3,9 @@
 `manage.py seed_dev_bookings` fills a DEV stack with one day of realistic
 Demo and Diagnostic bookings, so the Admin Hub, the BDE Hub and the booking
 pages can be checked against a full calendar. It is for DEV only and refuses
-anything that looks like production.
+anything that looks like production. Its `--historical` mode seeds today or a
+recent past day, which the booking pages no longer offer; see
+[Historical mode](#historical-mode---historical).
 
 Code: `backend/bookings/dev_seed.py` (logic), `backend/bookings/dev_seed_data.py`
 (names and schools), `backend/bookings/management/commands/seed_dev_bookings.py`
@@ -88,9 +90,13 @@ The seeder never inserts a booking or an account directly into the database:
 - **Idempotent and resumable.** A tutor is found again by username, a student
   and parent by phone number and student name, and a booking by its lead and
   slot. Running the command again creates nothing new. A run that stopped
-  partway carries on from where it stopped. One case is different: if you
-  cancel a seeded booking in the Hub, the next run books that student again,
-  because the application lets a cancelled booking's student book again.
+  partway carries on from where it stopped. Two cases are different:
+  - If you cancel a seeded booking in the Hub, the next run books that student
+    again, because the application lets a cancelled booking's student book
+    again.
+  - If you change a seeded booking's tutor by hand, the next run assigns the
+    planned tutor back, unless the application refuses (for example, once the
+    booking has started).
 
 ## Prerequisites (on DEV)
 
@@ -139,9 +145,10 @@ A JSON file. The phone numbers are national numbers, without the country code.
 Each region takes either `{"first": "<number>"}`, which uses that number and
 the 44 after it, or `{"numbers": [45 numbers]}`.
 
-`target_date` is optional and defaults to `2026-12-06`. The six `meet_links`
-are required: the run stops when any is missing, malformed or shared, and it
-never makes one up.
+`target_date` is optional: it defaults to `2026-12-06`, or to `2026-11-29`
+with `--historical`. The six `meet_links` are required in the normal mode:
+the run stops when any is missing, malformed or shared, and it never makes
+one up. With `--historical`, `meet_links` may be left out.
 
 ```json
 {
@@ -205,6 +212,120 @@ the cause, run the same command again.
 - Nothing is ever deleted. To clear the data later, cancel the bookings in the
   Hub, then deactivate the tutors from Team. Team refuses to deactivate a
   tutor who still has upcoming bookings.
+
+## Historical mode (`--historical`)
+
+Use this mode to test a day that is under way or already over: **Sunday 29
+November 2026** by default, or the config's `target_date`. The booking pages
+only offer dates from tomorrow through six days on, so the normal mode cannot
+book today or a past day.
+
+### How it books a past date
+
+The mode books and assigns **as of 12:00 noon IST on the day before the
+date**, the last day the booking pages offered it. It hands that moment as
+the clock (`now`) to the application's own `booking_service.create_booking`
+and `booking_service.assign_tutor`. Both functions already accept a clock.
+The web endpoints never pass one: the booking pages and the Hub's Assign
+button always use the real time. No application code is changed, so the
+pages' date window and every production check stay exactly as they are.
+
+The earlier clock decides only two things, the same two any booking made at
+that moment would have met:
+
+- **The booking window.** As of the day before, the date was "tomorrow".
+- **Assign's slot-ended check.** On the real clock, the Hub refuses to change
+  the tutor of a slot that has ended (`SLOT_ENDED`).
+
+Everything else is checked exactly as for a real booking:
+
+- the slot times on offer;
+- slot capacity and closed slots;
+- one live booking per child per booking type, with no overlapping times;
+- the phone number's daily booking limit, counted on the real clock;
+- BDE attribution through the BDE's link;
+- the student's time zone;
+- tutor conflicts;
+- how the booking's messages are planned. They are planned as of that moment
+  and are all due before the slot starts, so none of them can go out
+  afterwards.
+
+### What it reuses
+
+- **The six tutors, unchanged.** They must already exist; this mode creates
+  none. It never changes a Meet link, because a new link is copied to the
+  tutor's live bookings, including the 6 December ones. `meet_links` may be
+  left out of the config. If it is given, it must match the tutors' current
+  links.
+- **The same 90 students and parents**, from the same config phone numbers.
+  Each one is booked for the other type:
+
+  | Booked on 6 December | Gets on 29 November |
+  |---|---|
+  | Demo (45 students) | a Diagnostic |
+  | Diagnostic (45 students) | a Demo |
+
+  This is not a choice. A child may hold one live booking per type, and the
+  6 December bookings stay live until 6 December, so the application refuses
+  a second booking of the same type (`LEAD_ALREADY_BOOKED`). The seeder never
+  works around that rule.
+
+  A 29 November Demo is booked as CBSE, the only syllabus the Demo page
+  offers. The student's lead keeps its own syllabus, because the application
+  never overwrites a lead's syllabus.
+
+### What it leaves alone
+
+Before and after the run, it reads every column of these students' bookings
+on other dates and every column of their leads. Any difference is reported
+as a problem. It deletes nothing and cancels or moves no booking.
+
+### What you will see
+
+- **Lead status.** A lead's status (BDE *My Leads*, Admin *Leads*) shows its
+  soonest booking that is still to come. Until each 29 November slot ends,
+  that student shows the 29 November booking, for example "Diagnostic
+  booked", and *Next booking* points to it. Once the slot has ended with no
+  Start, the 6 December booking decides again, for example "Demo booked".
+  Lead pages list both bookings.
+- **Past slots** show *Not started*. Their tutors can no longer press Start.
+  Slots later today can be started as usual.
+- **Created times.** Each booking's created time and history show when the
+  run happened, not the noon-the-day-before moment. That moment only drives
+  the checks above and the message plan.
+- **Communication tasks.** Within five minutes, the worker's expiry job
+  closes the tasks of slots that have passed. They close as Missed, except
+  the pre-activity call reminder, which closes as Done. The job also cancels
+  those slots' unsent messages as expired.
+
+### Prerequisites
+
+1. The normal mode has run for some date (here 6 December), so the six tutors
+   exist with their Meet links.
+2. Use the same config file, so the phone numbers and names match the
+   students already seeded. Set `target_date` to `2026-11-29`, or leave it
+   out.
+3. The admin holds `accounts.assign_booking_tutor`. Historical mode does not
+   need `accounts.manage_team`.
+4. Every 29 November slot has its 3 seats free of other bookings. As in the
+   normal mode, the run stops if not.
+5. The date is today or up to 30 days ago, Indian time. A coming date is
+   refused: use the normal mode for it.
+
+### Running it
+
+```sh
+python manage.py seed_dev_bookings --config /tmp/dev-seed.json --historical            # checks only
+python manage.py seed_dev_bookings --config /tmp/dev-seed.json --historical --apply    # create
+```
+
+Running it again creates nothing new, and an interrupted run carries on where
+it stopped.
+
+It refuses production in exactly the same way as the normal mode. On top of
+that, `seed_historical()` checks the environment again itself, so even code
+that calls it directly, bypassing the command, cannot run it against
+production.
 
 ## Tests
 
