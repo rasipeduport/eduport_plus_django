@@ -92,8 +92,8 @@ class DispatchTests(SenderTestCase):
         ack = self.message(self.book())
         written = ack.updated_at
         cases = (
-            (dict(COMMUNICATIONS_WHATSAPP_PROVIDER='meta'),
-             "communications.W001: Unknown WhatsApp provider 'meta' in COMMUNICATIONS_WHATSAPP_PROVIDER."),
+            (dict(COMMUNICATIONS_WHATSAPP_PROVIDER='twilio'),
+             "communications.W001: Unknown WhatsApp provider 'twilio' in COMMUNICATIONS_WHATSAPP_PROVIDER."),
             (dict(COMMUNICATIONS_ALLOW_ALL_RECIPIENTS=False, COMMUNICATIONS_RECIPIENT_ALLOWLIST=['0501234567']),
              "communications.W002: COMMUNICATIONS_RECIPIENT_ALLOWLIST: '0501234567' is not an international number"),
             (dict(COMMUNICATIONS_PROVIDER_TIMEOUT='abc'),
@@ -119,7 +119,7 @@ class DispatchTests(SenderTestCase):
 
     def test_sending_off_is_held_back_as_before_whatever_the_settings(self):
         self.message(self.book())
-        with override_settings(COMMUNICATIONS_SENDING_ENABLED=False, COMMUNICATIONS_WHATSAPP_PROVIDER='meta',
+        with override_settings(COMMUNICATIONS_SENDING_ENABLED=False, COMMUNICATIONS_WHATSAPP_PROVIDER='twilio',
                                COMMUNICATIONS_PROVIDER_TIMEOUT='abc'), \
                 mock.patch.object(sending, 'send_message', side_effect=AssertionError('picked up')), \
                 self.assertNoLogs('communications.tasks', 'WARNING'):

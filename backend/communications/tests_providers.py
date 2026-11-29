@@ -95,17 +95,17 @@ CLOSED = dict(
 
 @override_settings(**CLOSED)
 class ProviderSelectionTests(SimpleTestCase):
-    def test_none_is_the_default_and_console_the_other_built_in(self):
+    def test_none_is_the_default_with_console_and_meta_the_others(self):
         self.assertIsInstance(get_provider(), NoneProvider)
-        self.assertEqual(set(PROVIDERS), {'none', 'console'})
+        self.assertEqual(set(PROVIDERS), {'none', 'console', 'meta'})
         with override_settings(COMMUNICATIONS_WHATSAPP_PROVIDER=' Console '):
             self.assertIsInstance(get_provider(), ConsoleProvider)
         self.assertIsInstance(get_provider('console'), ConsoleProvider)
 
     def test_an_unknown_provider_is_refused_never_guessed(self):
-        for name in ('meta', 'twilio', 'sms', '', 'fake'):
+        for name in ('twilio', 'sms', '', 'fake'):
             with self.subTest(name=name), override_settings(COMMUNICATIONS_WHATSAPP_PROVIDER=name):
-                with self.assertRaisesMessage(ImproperlyConfigured, 'Choose one of: console, none.'):
+                with self.assertRaisesMessage(ImproperlyConfigured, 'Choose one of: console, meta, none.'):
                     get_provider()
 
     def test_the_fake_exists_for_tests_only(self):
@@ -116,7 +116,7 @@ class ProviderSelectionTests(SimpleTestCase):
     def test_the_system_check_warns_about_a_misconfiguration_and_never_stops_startup(self):
         self.assertEqual(check_whatsapp_settings(), [])
         cases = (
-            ({'COMMUNICATIONS_WHATSAPP_PROVIDER': 'meta'}, 'communications.W001', "Unknown WhatsApp provider 'meta'"),
+            ({'COMMUNICATIONS_WHATSAPP_PROVIDER': 'twilio'}, 'communications.W001', "Unknown WhatsApp provider 'twilio'"),
             ({'COMMUNICATIONS_WHATSAPP_PROVIDER': ''}, 'communications.W001', "Unknown WhatsApp provider ''"),
             ({'COMMUNICATIONS_WHATSAPP_PROVIDER': 'consol'}, 'communications.W001', "Unknown WhatsApp provider 'consol'"),
             ({'COMMUNICATIONS_RECIPIENT_ALLOWLIST': ['0501234567']}, 'communications.W002',
@@ -135,7 +135,7 @@ class ProviderSelectionTests(SimpleTestCase):
                 self.assertFalse(warning.is_serious())
 
     def test_every_problem_is_reported_at_once(self):
-        with override_settings(COMMUNICATIONS_WHATSAPP_PROVIDER='meta', COMMUNICATIONS_RECIPIENT_ALLOWLIST=['0501234567'],
+        with override_settings(COMMUNICATIONS_WHATSAPP_PROVIDER='twilio', COMMUNICATIONS_RECIPIENT_ALLOWLIST=['0501234567'],
                                COMMUNICATIONS_PROVIDER_TIMEOUT='abc'):
             self.assertEqual([warning.id for warning in check_whatsapp_settings()],
                              ['communications.W001', 'communications.W002', 'communications.W003'])
@@ -341,7 +341,7 @@ class SafetyGateTests(SimpleTestCase):
     @override_settings(**{**CLOSED, 'COMMUNICATIONS_SENDING_ENABLED': True, 'COMMUNICATIONS_WHATSAPP_PROVIDER': 'console',
                           'COMMUNICATIONS_ALLOW_ALL_RECIPIENTS': True})
     def test_invalid_settings_hold_every_message_back_and_never_raise(self):
-        for changes in (dict(COMMUNICATIONS_WHATSAPP_PROVIDER='meta'), dict(COMMUNICATIONS_WHATSAPP_PROVIDER=''),
+        for changes in (dict(COMMUNICATIONS_WHATSAPP_PROVIDER='twilio'), dict(COMMUNICATIONS_WHATSAPP_PROVIDER=''),
                         dict(COMMUNICATIONS_WHATSAPP_PROVIDER='consol'),
                         dict(COMMUNICATIONS_ALLOW_ALL_RECIPIENTS=False, COMMUNICATIONS_RECIPIENT_ALLOWLIST=['0501234567']),
                         dict(COMMUNICATIONS_PROVIDER_TIMEOUT=0), dict(COMMUNICATIONS_PROVIDER_TIMEOUT='abc')):
@@ -355,7 +355,7 @@ class SafetyGateTests(SimpleTestCase):
         # The same settings, valid: nothing held back.
         self.assertIsNone(sending_block(UAE))
 
-    @override_settings(**{**CLOSED, 'COMMUNICATIONS_WHATSAPP_PROVIDER': 'meta',
+    @override_settings(**{**CLOSED, 'COMMUNICATIONS_WHATSAPP_PROVIDER': 'twilio',
                           'COMMUNICATIONS_RECIPIENT_ALLOWLIST': ['0501234567'], 'COMMUNICATIONS_PROVIDER_TIMEOUT': 'abc'})
     def test_sending_off_comes_first_whatever_the_settings(self):
         self.assertEqual(sending_block_for_all(), SendBlock.SENDING_DISABLED)
@@ -373,7 +373,7 @@ class SafetyGateTests(SimpleTestCase):
         with override_settings(COMMUNICATIONS_ALLOW_ALL_RECIPIENTS=False):
             self.assertEqual(sending_block(UAE), SendBlock.MISCONFIGURED)
 
-    @override_settings(**{**CLOSED, 'COMMUNICATIONS_SENDING_ENABLED': True, 'COMMUNICATIONS_WHATSAPP_PROVIDER': 'meta'})
+    @override_settings(**{**CLOSED, 'COMMUNICATIONS_SENDING_ENABLED': True, 'COMMUNICATIONS_WHATSAPP_PROVIDER': 'twilio'})
     def test_without_a_provider_and_invalid_settings_it_is_misconfigured(self):
         # Valid but sending nothing is NO_PROVIDER (test_without_a_provider_messages_stay_pending); invalid is MISCONFIGURED.
         self.assertEqual(sending_block(UAE), SendBlock.MISCONFIGURED)

@@ -12,8 +12,9 @@ provider is (Phase 2B). Closed by default on every count:
 Allow-list entries are full international numbers, like every recipient
 (communications.formatting); one that is not is refused (ImproperlyConfigured).
 
-Invalid WhatsApp settings -- an unknown provider, a malformed allow-list
-entry, a timeout outside 1-60 seconds (configuration_problems) -- never stop
+Invalid WhatsApp settings -- an unknown provider, the chosen provider's own
+settings incomplete (Meta without its token or phone number id), a malformed
+allow-list entry, a timeout outside 1-60 seconds (configuration_problems) -- never stop
 the backend: the system check reports them as warnings (communications.checks)
 and, while sending is on, every message is held back as MISCONFIGURED until
 they are fixed. A malformed allow-list holds nothing back while every number
@@ -40,6 +41,12 @@ TIMEOUT_RANGE = range(1, 61)
 PROVIDER_PROBLEM = 'communications.W001'
 ALLOWLIST_PROBLEM = 'communications.W002'
 TIMEOUT_PROBLEM = 'communications.W003'
+PROVIDER_SETTINGS_PROBLEM = 'communications.W004'
+# Reported, but sending goes on: the messages go, only their delivery states cannot be followed.
+WEBHOOK_PROBLEM = 'communications.W005'
+# Reported, but sending goes on: the optional account id is only read by the template commands.
+WABA_PROBLEM = 'communications.W006'
+NON_BLOCKING = (WEBHOOK_PROBLEM, WABA_PROBLEM)
 
 
 class SendBlock(TextChoices):
@@ -95,9 +102,24 @@ def configuration_problems():
     """
     problems = []
     try:
-        get_provider()
+        provider = get_provider()
     except ImproperlyConfigured as exc:
         problems.append((PROVIDER_PROBLEM, str(exc)))
+    else:
+        problems += [(PROVIDER_SETTINGS_PROBLEM, problem) for problem in provider.configuration_problems()]
+        if provider.name == 'meta':
+            from .providers.meta_api import MetaConfig
+
+            waba = MetaConfig.from_settings().waba_problem()
+            if waba:
+                problems.append((WABA_PROBLEM, waba))
+        if provider.name == 'meta' and not (settings.COMMUNICATIONS_META_APP_SECRET
+                                            and settings.COMMUNICATIONS_META_VERIFY_TOKEN):
+            problems.append((
+                WEBHOOK_PROBLEM,
+                'COMMUNICATIONS_META_APP_SECRET and COMMUNICATIONS_META_VERIFY_TOKEN are not both set: Meta\'s '
+                'callbacks are refused, so no message ever moves past Queued and no reply reaches the Hub.',
+            ))
     try:
         allowlist()
     except ImproperlyConfigured as exc:
@@ -112,7 +134,12 @@ def configuration_problems():
 
 
 def blocks_sending(check_id):
-    """Whether the configuration problem ``check_id`` holds sending back: every one, but the allow-list only while it is read."""
+    """
+    Whether the configuration problem ``check_id`` holds sending back: every
+    one, but the allow-list only while it is read, and the webhook's secrets and the optional account id never.
+    """
+    if check_id in NON_BLOCKING:
+        return False
     return not (check_id == ALLOWLIST_PROBLEM and settings.COMMUNICATIONS_ALLOW_ALL_RECIPIENTS)
 
 

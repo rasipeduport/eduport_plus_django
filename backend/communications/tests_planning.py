@@ -274,6 +274,50 @@ class CompletionTests(CommunicationTestCase):
                     {'suggested_strategy': 'Changed.'} if booking_type == DEMO else {'teacher_remarks': 'Changed.'})), 1)
                 self.assertEqual(booking.communication_messages.filter(template_id=key).count(), 1)
 
+    def test_an_after_activity_step_that_never_sent_runs_out_with_its_message_and_is_missed(self):
+        """Not left open and Overdue for good: sending off, a contact missing or a refusal all end the same way."""
+        booking = self.ready(self.book())
+        at = self.complete(booking)
+        key = 'DEMO_AFTER_ACTIVITY'
+        task = self.tasks(booking)[Step.AFTER_ACTIVITY]
+        self.assertEqual((task.active_from, task.due_at, task.expires_at), (at, at + 3 * HOUR, at + 24 * HOUR))
+        # Before the window closes nothing changes.
+        planner.close_expired(at + 24 * HOUR - timedelta(seconds=1))
+        self.assertEqual(self.tasks(booking)[Step.AFTER_ACTIVITY].status, TaskStatus.OPEN)
+        planner.close_expired(at + 24 * HOUR)
+        task = self.tasks(booking)[Step.AFTER_ACTIVITY]
+        self.assertEqual((task.status, task.resolution, task.resolved_at), (TaskStatus.MISSED, '', at + 24 * HOUR))
+        after = self.messages(booking)[key]
+        self.assertEqual((after.status, after.cancel_reason), (MessageStatus.CANCELLED, MessageCancelReason.EXPIRED))
+
+    def test_an_after_activity_step_written_before_it_had_an_expiry_still_runs_out(self):
+        booking = self.ready(self.book())
+        at = self.complete(booking)
+        CommunicationTask.objects.filter(**planner.booking_field(booking), step=Step.AFTER_ACTIVITY).update(expires_at=None)
+        planner.close_expired(at + 24 * HOUR - timedelta(seconds=1))
+        self.assertEqual(self.tasks(booking)[Step.AFTER_ACTIVITY].status, TaskStatus.OPEN)
+        planner.close_expired(at + 24 * HOUR)
+        self.assertEqual(self.tasks(booking)[Step.AFTER_ACTIVITY].status, TaskStatus.MISSED)
+
+    def test_an_after_activity_step_not_yet_opened_is_never_missed_by_the_sweep(self):
+        booking = self.book()
+        planner.close_expired(booking.slot.ends_at + timedelta(days=30))
+        self.assertEqual(self.tasks(booking)[Step.AFTER_ACTIVITY].status, TaskStatus.OPEN)
+
+    def test_a_message_marked_sent_by_hand_carries_no_failure_of_an_earlier_refusal(self):
+        booking = self.book()
+        task = self.tasks(booking)[Step.CONFIRMATION_REQUEST]
+        message = planner.add_message(booking, Step.CONFIRMATION_REQUEST, NOW)
+        Message.objects.filter(pk=message.pk).update(
+            status=MessageStatus.FAILED, failed_at=NOW, failure_code='132001', failure_reason='Template not approved',
+            attempt_count=4)
+        message = Message.objects.get(pk=message.pk)
+        planner.record_sent_by_hand(booking, task, self.bde, NOW + HOUR, message=message)
+        sent = Message.objects.get(pk=message.pk)
+        self.assertEqual((sent.status, sent.channel, sent.failed_at, sent.failure_code, sent.failure_reason),
+                         (MessageStatus.SENT, 'MANUAL_WHATSAPP', None, '', ''))
+        self.assertEqual(self.tasks(booking)[Step.CONFIRMATION_REQUEST].resolution, TaskResolution.MARKED_SENT)
+
     def test_steps_that_can_no_longer_be_done_are_missed_at_completion(self):
         booking = self.ready(self.book())
         self.complete(booking, minutes=50)

@@ -254,6 +254,8 @@ def _claim(message_id, now):
                 template_key=message.template_id,
                 variables=dict(message.variables),
                 provider_ref=dict(version.provider_refs.get(provider.name, {})),
+                body=version.body,
+                template_version=version.version,
             )
             message.claimed_at = now
             message.provider = provider.name

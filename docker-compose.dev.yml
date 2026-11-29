@@ -145,6 +145,8 @@ services:
       - --workers=${GUNICORN_WORKERS:-2}
       - --timeout=300
       - --access-logfile=-
+      # The request path only, never its query string: Meta's webhook check carries the verify token there.
+      - '--access-logformat=%(h)s %(l)s %(u)s %(t)s "%(m)s %(U)s %(H)s" %(s)s %(b)s "%(f)s" "%(a)s"'
       - --forwarded-allow-ips=*
 
     expose:

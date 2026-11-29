@@ -19,7 +19,7 @@ from bookings.lifecycle import activity_state
 from bookings.models import BookingStatus, NotConfirmedReason, ParentConfirmation
 from bookings.scheduling import BOOKING_TIMEZONE_NAME
 
-from . import outbox
+from . import inbound, outbox
 from .formatting import whatsapp_message
 from .models import (
     OUTCOME_UNKNOWN,
@@ -79,6 +79,8 @@ def booking_communication(booking, now, user=None, request=None):
         'parent_confirmation': parent_confirmation(booking),
         'tasks': [_task(task, now) for task in tasks],
         'messages': [_message(message, booking, now) for message in messages],
+        # What the parent wrote back to the number (communications.inbound): read, never acted on.
+        'replies': [_reply(reply) for reply in inbound.replies_for(booking)],
         'actions': _actions(booking, tasks, messages, now, user, request),
     }
 
@@ -203,6 +205,23 @@ def _message(message, booking, now):
             }
             for event in message.status_events.all()
         ],
+    }
+
+
+def _reply(reply):
+    answered = reply.in_reply_to
+    return {
+        'id': str(reply.id),
+        'message_type': reply.message_type,
+        'text': reply.text,
+        # The parent's own time when WhatsApp gave it, else when we learnt of it.
+        'sent_at': _when(reply.sent_at or reply.received_at),
+        'received_at': _when(reply.received_at),
+        # The message of ours it answers, when the parent replied to one.
+        'in_reply_to': (
+            {'id': str(answered.id), 'step': answered.template.step, 'step_label': Step(answered.template.step).label}
+            if answered else None
+        ),
     }
 
 
