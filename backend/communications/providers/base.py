@@ -9,7 +9,8 @@ for its messages. Whether a message may be handed to it -- sending switched
 on, a recipient allowed -- is decided before it is asked
 (communications.safety). The intended production provider is Meta's WhatsApp
 Cloud API, added once Eduport Plus has its own WhatsApp Business account and
-approved templates; the webhook methods below are its future status reports.
+approved templates (communications.providers.meta); the webhook methods below
+are its status reports.
 """
 from dataclasses import dataclass, field
 
@@ -41,6 +42,10 @@ class OutgoingMessage:
     variables: dict = field(default_factory=dict)
     # This provider's approved template for the version (MessageTemplateVersion.provider_refs).
     provider_ref: dict = field(default_factory=dict)
+    # The wording the message was written from (MessageTemplateVersion.body, {{placeholders}} and all) and
+    # its version number: what a provider that sends approved templates maps the values onto.
+    body: str = ''
+    template_version: int = 1
 
 
 @dataclass(frozen=True)
@@ -87,6 +92,10 @@ class WhatsAppProvider:
     def send(self, message, timeout):
         """Hand ``message`` (an OutgoingMessage) to WhatsApp, waiting ``timeout`` seconds at most. Returns a SendResult."""
         raise NotImplementedError
+
+    def configuration_problems(self):
+        """What is wrong with this provider's own settings, as sentences; none when it can send."""
+        return []
 
     def verify_webhook(self, request):
         """Whether ``request`` really comes from this provider (its signature). None is trusted by default."""

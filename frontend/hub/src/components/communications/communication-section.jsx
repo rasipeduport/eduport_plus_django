@@ -4,9 +4,9 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsCount, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Panel } from '@/components/dashboard/dashboard-primitives';
 import { EmptyState } from '@/components/page/page';
-import { unplannedText } from '@/lib/communications';
+import { parentReplies, unplannedText } from '@/lib/communications';
 import { CommunicationBody } from './communication-details';
-import { Empty, MessageRow, ParentConfirmationCard, TaskDetails, WorkflowTimeline } from './communication-workspace';
+import { Empty, MessageRow, ParentConfirmationCard, Replies, TaskDetails, WorkflowTimeline } from './communication-workspace';
 
 function SectionSkeleton() {
   return (
@@ -30,7 +30,8 @@ function SectionSkeleton() {
  * recorded, and why not -- then, side by side on a wide screen, the
  * communication workflow (each step, where it stands and its moments) and
  * the records: every WhatsApp message, each opening onto its text, moments,
- * attempts and the provider's reports; and each step's task in full, the
+ * attempts and the provider's reports; what the parent wrote back (Replies);
+ * and each step's task in full, the
  * pre-activity BDE reminder as a reminder. Every moment is in Indian time.
  * Asking for the parent's confirmation and recording their answer are the
  * BDE's (their communication sheet): nothing here acts. Shown to holders of
@@ -63,6 +64,10 @@ export function CommunicationSection({ state }) {
                   Messages
                   <TabsCount value={messages.length} />
                 </TabsTrigger>
+                <TabsTrigger value="replies">
+                  Replies
+                  <TabsCount value={parentReplies(communication).length} />
+                </TabsTrigger>
                 <TabsTrigger value="tasks">
                   Task Details
                   <TabsCount value={tasks.length} />
@@ -78,6 +83,9 @@ export function CommunicationSection({ state }) {
                 ) : (
                   <Empty>No messages yet.</Empty>
                 )}
+              </TabsContent>
+              <TabsContent value="replies">
+                <Replies communication={communication} />
               </TabsContent>
               <TabsContent value="tasks">
                 <TaskDetails communication={communication} />

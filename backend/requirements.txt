@@ -44,3 +44,6 @@ stripe==16.1.0
 
 # Authenticated encryption of retrievable initial credentials (key outside DB).
 cryptography==50.0.2
+
+# Meta WhatsApp Cloud API calls (communications.providers.meta_api). Pinned to the version the image resolved.
+requests==2.34.2

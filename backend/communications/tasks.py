@@ -29,7 +29,8 @@ communications.sending and communications.planner, which these only call.
                                   outbox recorded applied to the plan, in
                                   order, stuck claims taken back first
                                   (communications.outbox)
-    purge_communication_events    nightly: applied events older than 30 days removed
+    purge_communication_events    nightly: applied events older than 30 days removed,
+                                  and parents' replies older than 180 days
 
 Each job runs once at a time across every worker and process: a run holds a
 PostgreSQL advisory lock for its job, and a run that cannot take it does
@@ -50,7 +51,7 @@ from django.utils import timezone
 
 from bookings.booking_service import BUSY_SQLSTATES
 
-from . import outbox, planner, sending, status_updates
+from . import inbound, outbox, planner, sending, status_updates
 from .safety import SendBlock, sending_block_for_all, sending_problems
 
 logger = logging.getLogger(__name__)
@@ -208,4 +209,7 @@ def purge_communication_events():
         purged = outbox.purge_done()
         if purged:
             logger.info('Communication events: %d applied event(s) purged.', purged)
-        return {'purged': purged}
+        replies = inbound.purge(timezone.now())
+        if replies:
+            logger.info('Parent replies: %d older than the retention period removed.', replies)
+        return {'purged': purged, 'replies_purged': replies}

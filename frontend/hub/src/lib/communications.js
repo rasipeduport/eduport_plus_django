@@ -307,6 +307,52 @@ export function parentAnswerNotice(data, outcome) {
     : 'Recorded that the parent confirmed.';
 }
 
+// What a reply that carries no text is, by the kind of message the parent sent instead (backend communications.inbound).
+const REPLY_KINDS = {
+  image: 'a photo',
+  audio: 'a voice message',
+  video: 'a video',
+  document: 'a document',
+  sticker: 'a sticker',
+  location: 'a location',
+  contacts: 'a contact',
+  button: 'a button reply',
+  interactive: 'a reply',
+};
+
+// The three helpers below never throw, whatever the API sends: with no error boundary in the Hub, a reply that could
+// not be drawn would blank the whole page, not just its card. What is missing is left out, never guessed.
+
+/** What the parent wrote back (GET …/ `replies`), or -- for one with no text -- what kind of message it was. */
+export function replyText(reply) {
+  const text = typeof reply?.text === 'string' ? reply.text : '';
+  const kind = Object.hasOwn(REPLY_KINDS, reply?.message_type) ? REPLY_KINDS[reply.message_type] : 'a message';
+  return text || `Sent ${kind}.`;
+}
+
+/** The step a reply answers, by name (as the backend's `in_reply_to` = { id, step, step_label }), or null when none is given. */
+function answeredStep(answered) {
+  if (!answered || typeof answered !== 'object' || Array.isArray(answered)) return null;
+  const label = stepLabel(answered);
+  return typeof label === 'string' && label.trim() ? label.trim().toLowerCase() : null;
+}
+
+/**
+ * When the parent sent it, in IST, and the message of ours it answers when they replied to one: "29 Oct 2026,
+ * 3:30 PM IST · Reply to the confirmation request". A reply with no time, or whose answered message is missing
+ * or incomplete, simply shows less.
+ */
+export function replyLine(reply) {
+  const step = answeredStep(reply?.in_reply_to);
+  return joined(istMoment(reply?.sent_at ?? reply?.received_at), step && `Reply to the ${step}`);
+}
+
+/** The parent's replies to a booking's communication: none for an API that sends none, and nothing but objects. */
+export function parentReplies(communication) {
+  const replies = communication?.replies;
+  return Array.isArray(replies) ? replies.filter((reply) => reply !== null && typeof reply === 'object') : [];
+}
+
 /** Each step's latest message, by step (the API lists them oldest first). */
 export function latestMessages(messages) {
   return Object.fromEntries(messages.map((message) => [message.step, message]));
