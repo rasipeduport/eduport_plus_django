@@ -189,9 +189,8 @@ class TaskStatus(models.TextChoices):
 class TaskResolution(models.TextChoices):
     """
     How a task closed: what was done, or why it no longer applies. A message
-    step closes when the provider accepts the message -- ACCEPTED when it only
-    queued it, SENT when it reported it sent. Delivered and Read are the
-    message's own states (Message.status), never a task's.
+    step closes as SENT when the provider accepts the message. ACCEPTED is
+    retained for older tasks.
     """
     ACCEPTED = 'ACCEPTED', 'Accepted by the provider (queued, not yet sent)'
     SENT = 'SENT', 'Message sent'
@@ -385,22 +384,23 @@ class MessageStatus(models.TextChoices):
 
 # Not yet with the parent's provider: what a cancellation or expiry still stops.
 UNSENT_STATUSES = (MessageStatus.WAITING, MessageStatus.PENDING, MessageStatus.FAILED)
-# Handed to a provider, or sent by hand: the parent has it, or will.
+# Accepted by a provider or recorded as sent by hand, including historical states.
 HANDED_OVER_STATUSES = (MessageStatus.QUEUED, MessageStatus.SENT, MessageStatus.DELIVERED, MessageStatus.READ)
 SENT_STATUSES = (MessageStatus.SENT, MessageStatus.DELIVERED, MessageStatus.READ)
 # The failure code of a send whose outcome nobody knows: the provider may have
 # taken it, so it is never sent again by itself (communications.sending).
 OUTCOME_UNKNOWN = 'OUTCOME_UNKNOWN'
-# A delivery failure: the provider accepted the message (so it holds the
-# provider's id) and then reported it undelivered -- for the BDE to follow up,
-# unlike a send the provider refused. Never cancelled, expired or retried.
+NO_OUTCOME = 'NO_OUTCOME'
+LATE_RESULT_PREFIX = 'Late result, after the send was recovered as unknown.'
+# A historical delivery failure retains the provider ID from acceptance.
+# These rows are never cancelled, expired or retried.
 DELIVERY_FAILURES = Q(status=MessageStatus.FAILED) & ~Q(provider_message_id='')
 
 
 class Channel(models.TextChoices):
     """WhatsApp is the only channel: through a provider, or by the BDE by hand."""
     WHATSAPP = 'WHATSAPP', 'WhatsApp'
-    # Sent by the BDE from WhatsApp themselves: Sent at most, never Delivered or Read.
+    # Recorded by the BDE after sending from their own WhatsApp.
     MANUAL_WHATSAPP = 'MANUAL_WHATSAPP', 'WhatsApp (sent manually)'
 
 
@@ -574,13 +574,20 @@ class Message(models.Model):
         return self.status == MessageStatus.FAILED and bool(self.provider_message_id)
 
     @property
+    def has_handoff_evidence(self):
+        """Whether this row holds evidence that the provider took the message."""
+        return bool(
+            self.provider_message_id or self.queued_at or self.sent_at or self.delivered_at or self.read_at
+        )
+
+    @property
     def markable_as_sent(self):
         """
         Whether it may still be recorded as sent by hand (Channel.MANUAL_WHATSAPP):
         unsent and held by no provider -- Waiting, Pending, or refused when it
         was handed over -- and not being handed over now. Never one whose
         outcome is unknown, nor one that failed after a provider took it: the
-        provider may have delivered that one, or may still report on it.
+        provider accepted that one.
         """
         if self.claimed_at is not None:
             return False
@@ -645,11 +652,7 @@ class MessageAttempt(models.Model):
 
 
 class MessageStatusEvent(models.Model):
-    """
-    One status the provider reported for a message. A callback delivered twice
-    is kept once (dedupe_key); one arriving out of order is kept, but never
-    moves the message back.
-    """
+    """Historical provider status evidence retained for audit and operator safeguards."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     message = models.ForeignKey(Message, on_delete=models.PROTECT, related_name='status_events')
     provider = models.CharField(max_length=50)
@@ -685,14 +688,7 @@ class MessageStatusEvent(models.Model):
 
 
 class UnmatchedStatusEvent(models.Model):
-    """
-    A status a provider reported for a message id no message holds yet --
-    most often a callback that came before the sender had recorded the id.
-    Kept until a message does (communications.status_updates.reconcile), then
-    applied to it and removed; one never matched is purged after
-    UNMATCHED_RETENTION. It holds the report only: no recipient number, no
-    message text.
-    """
+    """Historical provider callbacks that could not be matched to a message."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     provider = models.CharField(max_length=50)
     provider_message_id = models.CharField(max_length=255)

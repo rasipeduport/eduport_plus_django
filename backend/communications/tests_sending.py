@@ -123,16 +123,6 @@ class AcceptedTests(SenderTestCase):
         self.assertEqual((outgoing.message_id, outgoing.template_key, outgoing.provider_ref),
                          (str(ack.pk), 'DEMO_ACKNOWLEDGEMENT', {}))
 
-    def test_queued_is_accepted_too(self):
-        ack = self.message(self.book())
-        self.assertEqual(send_message(ack.pk, now=NOW).outcome, SendOutcome.QUEUED)
-        ack = self.fresh(ack)
-        self.assertEqual((ack.status, ack.sent_at, ack.task.status), (MessageStatus.QUEUED, None, TaskStatus.DONE))
-        self.assertIsNotNone(ack.queued_at)
-        # Done, and said as it is: accepted and queued, not sent -- let alone delivered or read.
-        self.assertEqual(ack.task.resolution, TaskResolution.ACCEPTED)
-        self.assertNotEqual(TaskResolution.ACCEPTED.label, TaskResolution.SENT.label)
-
     def test_a_message_is_sent_once(self):
         ack = self.message(self.book())
         send_message(ack.pk, now=NOW)
@@ -150,7 +140,8 @@ class AcceptedTests(SenderTestCase):
         ack = self.fresh(ack)
         self.assertEqual((ack.status, ack.provider, ack.provider_message_id),
                          (MessageStatus.SENT, 'console', f'console-{ack.pk}'))
-        self.assertIn('*Wed, 28 Oct 2026 at 7:30 PM IST*', logged.output[0])
+        self.assertIn(str(ack.pk), logged.output[0])
+        self.assertNotIn('Wed, 28 Oct 2026', logged.output[0])
         self.assertNotIn(booking.lead.phone_key[1:], logged.output[0])
 
     def test_the_after_activity_message_of_a_completed_booking(self):
@@ -159,7 +150,7 @@ class AcceptedTests(SenderTestCase):
         start(booking)
         submit_report(booking, self.tutor, report_input(booking), now=completed_at)
         after = self.message(booking, Step.AFTER_ACTIVITY)
-        self.assertEqual(send_message(after.pk, now=completed_at + timedelta(minutes=5)).outcome, SendOutcome.QUEUED)
+        self.assertEqual(send_message(after.pk, now=completed_at + timedelta(minutes=5)).outcome, SendOutcome.SENT)
         self.assertEqual(self.fresh(after).task.status, TaskStatus.DONE)
 
 
@@ -212,7 +203,7 @@ class StartedBookingTests(SenderTestCase):
         self.assertEqual(FakeProvider.outbox, [])
         self.assertEqual(
             send_message(self.message(control).pk, now=control.slot.starts_at - timedelta(minutes=4)).outcome,
-            SendOutcome.QUEUED,
+            SendOutcome.SENT,
         )
         self.assertEqual(len(FakeProvider.outbox), 1)
 
@@ -285,7 +276,7 @@ class EligibilityTests(SenderTestCase):
                 self.assert_untouched(ack)
         with override_settings(COMMUNICATIONS_ALLOW_ALL_RECIPIENTS=False,
                                COMMUNICATIONS_RECIPIENT_ALLOWLIST=[booking.lead.phone_key]):
-            self.assertEqual(send_message(ack.pk, now=NOW).outcome, SendOutcome.QUEUED)
+            self.assertEqual(send_message(ack.pk, now=NOW).outcome, SendOutcome.SENT)
 
     def test_an_invalid_recipient_fails_without_asking_the_provider(self):
         booking = self.book()
@@ -458,19 +449,15 @@ class RescheduleDuringAcknowledgementTests(SenderTestCase):
         return report, self.fresh(ack), moved['booking']
 
     def test_accepted_the_new_booking_sends_no_second_one(self):
-        for accepted in (SendResult(accepted=True, status=MessageStatus.QUEUED, provider_message_id='wamid.q'),
-                         SendResult(accepted=True, status=MessageStatus.SENT, provider_message_id='wamid.s')):
-            with self.subTest(status=accepted.status):
-                FakeProvider.reset()
-                report, old_ack, new = self.send_while_moving(accepted)
-                self.assertEqual(old_ack.status, accepted.status)
-                new_ack = self.message(new)
-                self.assertEqual((new_ack.status, new_ack.cancel_reason),
-                                 (MessageStatus.CANCELLED, MessageCancelReason.NOT_NEEDED))
-                self.assertEqual((new_ack.task.status, new_ack.task.resolution),
-                                 (TaskStatus.DONE, TaskResolution.ALREADY_ACKNOWLEDGED))
-                self.assertEqual(send_message(new_ack.pk, now=NOW).outcome, SendOutcome.NOT_PENDING)
-                self.assertEqual(len(FakeProvider.outbox), 1)
+        report, old_ack, new = self.send_while_moving(SENT)
+        self.assertEqual(old_ack.status, MessageStatus.SENT)
+        new_ack = self.message(new)
+        self.assertEqual((new_ack.status, new_ack.cancel_reason),
+                         (MessageStatus.CANCELLED, MessageCancelReason.NOT_NEEDED))
+        self.assertEqual((new_ack.task.status, new_ack.task.resolution),
+                         (TaskStatus.DONE, TaskResolution.ALREADY_ACKNOWLEDGED))
+        self.assertEqual(send_message(new_ack.pk, now=NOW).outcome, SendOutcome.NOT_PENDING)
+        self.assertEqual(len(FakeProvider.outbox), 1)
 
     def test_refused_the_new_booking_sends_its_own(self):
         report, old_ack, new = self.send_while_moving(SendResult(accepted=False, error_code='131000'))
@@ -479,7 +466,7 @@ class RescheduleDuringAcknowledgementTests(SenderTestCase):
         new_ack = self.message(new)
         self.assertEqual(new_ack.status, MessageStatus.PENDING)
         self.assertTrue(self.earlier_settled(new))
-        self.assertEqual(send_message(new_ack.pk, now=NOW).outcome, SendOutcome.QUEUED)
+        self.assertEqual(send_message(new_ack.pk, now=NOW).outcome, SendOutcome.SENT)
         self.assertIn('*Thu, 29 Oct 2026 at 10:00 AM IST*', FakeProvider.outbox[-1][0].text)
         self.assertEqual(len(FakeProvider.outbox), 2)
 
@@ -548,19 +535,11 @@ class MissedDuringTheCallTests(SenderTestCase):
         return send_message(ack.pk, now=NOW), self.fresh(ack)
 
     def test_an_acceptance_after_the_task_was_missed(self):
-        cases = (
-            (SendResult(accepted=True, status=MessageStatus.QUEUED, provider_message_id='wamid.q'),
-             SendOutcome.QUEUED, TaskResolution.ACCEPTED),
-            (SendResult(accepted=True, status=MessageStatus.SENT, provider_message_id='wamid.s'),
-             SendOutcome.SENT, TaskResolution.SENT),
-        )
-        for accepted, outcome, resolution in cases:
-            with self.subTest(status=accepted.status):
-                report, ack = self.send_across_the_start(accepted)
-                self.assertEqual((report.outcome, ack.status, ack.provider_message_id),
-                                 (outcome, accepted.status, accepted.provider_message_id))
-                self.assertEqual((ack.task.status, ack.task.resolution, ack.task.resolved_by),
-                                 (TaskStatus.DONE, resolution, None))
+        report, ack = self.send_across_the_start(SENT)
+        self.assertEqual((report.outcome, ack.status, ack.provider_message_id),
+                         (SendOutcome.SENT, MessageStatus.SENT, SENT.provider_message_id))
+        self.assertEqual((ack.task.status, ack.task.resolution, ack.task.resolved_by),
+                         (TaskStatus.DONE, TaskResolution.SENT, None))
 
     def test_a_refusal_after_the_task_was_missed_leaves_it_missed(self):
         report, ack = self.send_across_the_start(SendResult(accepted=False, error_code='131000'))
@@ -632,7 +611,7 @@ class RecordingRetryTests(SenderTestCase):
         with self.failing(*conflicts), self.assertLogs('communications.sending', 'WARNING') as logged, \
                 self.assertRaises(OperationalError):
             send_message(ack.pk, now=NOW)
-        self.assertIn('accepted by fake (...wamid.1) but the result could not be recorded', logged.output[-1])
+        self.assertIn('accepted by fake but the result could not be recorded', logged.output[-1])
         self.assertEqual((self.fresh(ack).status, self.fresh(ack).claimed_at), (MessageStatus.PENDING, NOW))
         # Taken back as unknown, never sent again by itself.
         self.assertEqual(recover_stuck_sends(now=NOW + 6 * MINUTE), [ack.pk])
@@ -814,9 +793,9 @@ class StuckSendTests(SenderTestCase):
         before = list(MessageAttempt.objects.order_by('message', 'number').values_list('id', 'outcome'))
         self.assertEqual(recover_stuck_sends(now=later + MINUTE), [])
         self.assertEqual(list(MessageAttempt.objects.order_by('message', 'number').values_list('id', 'outcome')), before)
-        self.assertEqual(self.fresh(done).status, MessageStatus.QUEUED)
+        self.assertEqual(self.fresh(done).status, MessageStatus.SENT)
 
-    def test_a_result_after_recovery_is_kept_and_an_acceptance_settles_it(self):
+    def test_a_definitive_result_after_recovery_settles_the_claim(self):
         cases = (
             (SENT, None, MessageStatus.SENT, AttemptOutcome.ACCEPTED),
             (SendResult(accepted=False, error_code='131000'), None, MessageStatus.FAILED, AttemptOutcome.FAILED),
@@ -834,6 +813,9 @@ class StuckSendTests(SenderTestCase):
                 if status == MessageStatus.SENT:
                     self.assertEqual((ack.failure_code, ack.task.status, ack.task.resolution),
                                      ('', TaskStatus.DONE, TaskResolution.SENT))
+                elif late_outcome == AttemptOutcome.FAILED:
+                    self.assertEqual((ack.failure_code, ack.task.status, ack.next_attempt_at),
+                                     ('131000', TaskStatus.OPEN, None))
                 else:
                     self.assertEqual((ack.failure_code, ack.task.status), (OUTCOME_UNKNOWN, TaskStatus.OPEN))
                 self.assertEqual(recover_stuck_sends(now=NOW + timedelta(hours=1)), [])
@@ -887,7 +869,7 @@ class ConcurrentSendTests(TransactionTestCase):
     def test_two_senders_at_once_send_it_once(self):
         def slow_accept(_outgoing):
             clock.sleep(0.3)
-            return SendResult(accepted=True, status=MessageStatus.QUEUED, provider_message_id='wamid.race')
+            return SendResult(accepted=True, status=MessageStatus.SENT, provider_message_id='wamid.race')
 
         FakeProvider.reset(slow_accept)
         barrier = threading.Barrier(2)
@@ -897,9 +879,9 @@ class ConcurrentSendTests(TransactionTestCase):
             return send_message(self.ack.pk, now=NOW).outcome
 
         outcomes = self.run_threads(sender, sender)
-        self.assertEqual(sorted(outcomes), [SendOutcome.NOT_PENDING, SendOutcome.QUEUED], outcomes)
+        self.assertEqual(sorted(outcomes), [SendOutcome.NOT_PENDING, SendOutcome.SENT], outcomes)
         self.assertEqual((len(FakeProvider.outbox), MessageAttempt.objects.filter(message=self.ack).count()), (1, 1))
-        self.assertEqual(Message.objects.get(pk=self.ack.pk).status, MessageStatus.QUEUED)
+        self.assertEqual(Message.objects.get(pk=self.ack.pk).status, MessageStatus.SENT)
 
     def test_a_cancellation_holding_the_booking_is_seen_by_the_claim(self):
         holding = threading.Event()

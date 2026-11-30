@@ -16,8 +16,8 @@ Which Failed messages may be put back (``verdict``). Only one that is CONFIRMED 
 have been accepted by Meta, and for which a retry can change the outcome:
 
 * every try it had was a definite refusal, or never left this server -- never one whose
-  outcome is unknown, never one Meta accepted (it has Meta's id, or a status report, or
-  was ever Queued or Sent), and never one a sender is handling right now;
+  outcome is unknown, never one Meta accepted (it has Meta's id, or a historical status report, or
+  was ever accepted), and never one a sender is handling right now;
 * the failure is one a retry may mend -- a temporary one (busy, rate limit, outage) or one an
   operator fixes (an expired token, a template not approved yet, a wrong phone-number id,
   a mis-mapped template) -- not Meta refusing the message itself (not a WhatsApp number, a
@@ -54,6 +54,7 @@ from django.utils import timezone
 from accounts.models import User
 from activity.utils import log_activity
 from communications.models import AUTOMATED_MESSAGE_STEPS, OUTCOME_UNKNOWN, AttemptOutcome, Message, MessageStatus
+from communications.overview import message_status_counts
 from communications.providers import meta_api
 from communications.sending import INVALID_RECIPIENT, MAX_ATTEMPTS
 
@@ -69,6 +70,10 @@ HTTP_429 = 'HTTP_429'                # Meta asked us to slow down
 # A retry may change the outcome of: Meta's temporary codes, those an operator mends, and our own four above.
 # Every other code -- Meta refusing the message itself, an unrecognised code -- is refused for good.
 RETRYABLE_CODES = frozenset(meta_api.TRANSIENT | meta_api.OPERATOR | {NETWORK_ERROR, NOT_CONFIGURED, TEMPLATE_MAPPING, HTTP_429})
+INTERNAL_FAILURE_CODES = (
+    RETRYABLE_CODES | {OUTCOME_UNKNOWN, INVALID_RECIPIENT, meta_api.UNSPECIFIED_ERROR}
+    | {f'HTTP_{status}' for status in range(400, 500)}
+)
 ACTION = 'communication.message_requeued_manually'
 # An attempt whose result is not a definite refusal: the provider may have the message.
 DOUBTFUL_OUTCOMES = (AttemptOutcome.UNKNOWN, AttemptOutcome.ACCEPTED)
@@ -78,7 +83,7 @@ class Verdict(TextChoices):
     ELIGIBLE = 'ELIGIBLE', 'may be requeued'
     MANUAL_ONLY = 'MANUAL_ONLY', 'confirmation requests are sent by hand'
     BEING_SENT = 'BEING_SENT', 'a sender is handling it now'
-    META_HAS_IT = 'META_HAS_IT', 'failed after the provider took it'
+    META_HAS_IT = 'META_HAS_IT', 'historical provider acceptance evidence'
     UNKNOWN_OUTCOME = 'UNKNOWN_OUTCOME', 'unknown outcome: check WhatsApp'
     DOUBTFUL_HISTORY = 'DOUBTFUL_HISTORY', 'an earlier try is unknown or was accepted: check WhatsApp'
     INVALID_NUMBER = 'INVALID_NUMBER', 'not a WhatsApp number'
@@ -117,7 +122,7 @@ def verdict(message, now=None):
     tries, doubtful, reports = facts(message)
     if message.claimed_at is not None:
         return Verdict.BEING_SENT
-    if message.provider_message_id or reports or any((message.queued_at, message.sent_at, message.delivered_at, message.read_at)):
+    if message.has_handoff_evidence or reports:
         return Verdict.META_HAS_IT
     if message.failure_code == OUTCOME_UNKNOWN:
         return Verdict.UNKNOWN_OUTCOME
@@ -167,17 +172,16 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         now = timezone.now()
-        counts = {}
-        for status in Message.objects.values_list('status', flat=True):
-            counts[status] = counts.get(status, 0) + 1
-        self.stdout.write('By status: ' + (
-            ', '.join(f'{MessageStatus(key).label} {value}' for key, value in sorted(counts.items())) or 'none'))
+        self.stdout.write('By status: ' + message_status_counts(Message.objects.all()))
         verdicts = {}
         for message in failed_messages():
             verdicts[str(message.pk)] = verdict(message, now)
+            code = message.failure_code
+            if code not in INTERNAL_FAILURE_CODES:
+                code = meta_api.safe_error_code(code)
             self.stdout.write(
                 f'{message.pk} {message.template_id} tries={max(message.tries, message.attempt_count)}/{ATTEMPT_CEILING} '
-                f'code={message.failure_code} [{verdicts[str(message.pk)].label}] {message.failure_reason[:120]}'
+                f'code={code} [{verdicts[str(message.pk)].label}]'
             )
         wanted = {normalised(identifier) for identifier in options['requeue'] or []}
         if options['requeue_failed']:
@@ -212,7 +216,7 @@ class Command(BaseCommand):
     def _requeue(self, pk, operator, context):
         """Put message ``pk`` back, with its audit record, in one transaction; returns 1 if it did, else 0."""
         with transaction.atomic():
-            # Locked, and judged again on what it is now: a sender or a webhook may have moved it since it was listed.
+            # Locked, and judged again on what it is now: a sender may have moved it since it was listed.
             message = Message.objects.select_for_update(of=('self',)).select_related('template').filter(
                 pk=pk, status=MessageStatus.FAILED,
             ).first()

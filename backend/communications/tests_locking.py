@@ -13,7 +13,7 @@ The last two classes run the real path -- a business write only records an
 outbox event, the planner applies it in a transaction of its own -- and
 cover F3: a sender claim never holds a booking's slot and row while it waits
 for a message (it is Busy at once), and the sender's result, the stuck-send
-recovery, the webhook and the expiry sweep give up at a lock timeout instead of
+recovery and the expiry sweep give up at a lock timeout instead of
 waiting without end.
 """
 import threading
@@ -49,15 +49,14 @@ from .models import (
     TaskResolution,
     TaskStatus,
 )
-from .providers.base import SendResult, StatusUpdate
+from .providers.base import SendResult
 from .sending import SendOutcome, SendReport, _claim, _finish, recover_stuck_sends, send_message
 from .services import BookingNotUpcoming, mark_confirmation_request_sent, request_confirmation
-from .status_updates import StatusResult, apply_status_update
 from .tests_planning import MEET_LINK
 from .tests_providers import FakeProvider, use_fake_provider
 from .tests_sending import SENDING
 
-ACCEPTED = SendResult(accepted=True, status=MessageStatus.QUEUED, provider_message_id='wamid.LOCKS')
+ACCEPTED = SendResult(accepted=True, status=MessageStatus.SENT, provider_message_id='wamid.LOCKS')
 # Long enough for the other connection to reach the rows it waits on.
 SETTLE = 0.5
 
@@ -107,6 +106,45 @@ class LockingTestCase(TransactionTestCase):
         return results
 
 
+class SuppressedAcknowledgementContentionTests(LockingTestCase):
+    def test_due_sends_proceed_while_replacement_recovery_skips_a_locked_booking(self):
+        old, unrelated = self.book(), self.book()
+        FakeProvider.reset(ACCEPTED)
+        self.assertEqual(send_message(self.message(old).pk, now=NOW).outcome, SendOutcome.SENT)
+        moved = reschedule_booking(old, DAY + timedelta(days=1), MORNING,
+                                   reason_code=RescheduleReason.OTHER, actor=self.admin, now=NOW).booking
+        prior = self.message(old)
+        Message.objects.filter(pk=prior.pk).update(status=MessageStatus.FAILED, failure_code='131026', failed_at=NOW)
+        MessageStatusEvent.objects.create(message=prior, provider=prior.provider, status=MessageStatus.FAILED,
+                                          dedupe_key='historical-failure')
+        held, release = threading.Event(), threading.Event()
+
+        def hold_replacement():
+            with transaction.atomic():
+                _locked_booking(moved)
+                held.set()
+                return release.wait(timeout=4)
+
+        def dispatch():
+            if not held.wait(timeout=4):
+                raise AssertionError('replacement booking was never locked')
+            started = clock.monotonic()
+            try:
+                return tasks.run_dispatch(now=NOW), clock.monotonic() - started
+            finally:
+                release.set()
+
+        holder, run = self.run_threads(hold_replacement, dispatch)
+        self.assertIs(holder, True)
+        summary, elapsed = run
+        self.assertLess(elapsed, 2)
+        self.assertEqual((summary['outcomes'], summary['refreshed'], summary['errors']), ({SendOutcome.SENT: 1}, 0, 0))
+        self.assertEqual(self.message(unrelated).status, MessageStatus.SENT)
+        self.assertFalse(moved.communication_messages.filter(template__step=Step.ACKNOWLEDGEMENT).exists())
+        self.assertEqual(tasks.run_dispatch(now=NOW)['refreshed'], 1)
+        self.assertEqual(tasks.run_dispatch(now=NOW)['outcomes'], {SendOutcome.SENT: 1})
+
+
 class RecordingMeetsClosingTests(LockingTestCase):
     """
     The provider has accepted a message; while its result is being recorded --
@@ -136,12 +174,12 @@ class RecordingMeetsClosingTests(LockingTestCase):
 
         with mock.patch.object(sending, '_attempt_result', attempt_result_slowly):
             outcomes = self.run_threads(record, closing)
-        self.assertEqual(outcomes, [SendOutcome.QUEUED, 'closed'], outcomes)
+        self.assertEqual(outcomes, [SendOutcome.SENT, 'closed'], outcomes)
         message = Message.objects.select_related('task').get(pk=message.pk)
         self.assertEqual((message.status, message.provider_message_id, message.claimed_at),
-                         (MessageStatus.QUEUED, 'wamid.LOCKS', None))
+                         (MessageStatus.SENT, 'wamid.LOCKS', None))
         self.assertEqual(list(message.attempts.values_list('outcome', flat=True)), [AttemptOutcome.ACCEPTED])
-        self.assertEqual((message.task.status, message.task.resolution), (TaskStatus.DONE, TaskResolution.ACCEPTED))
+        self.assertEqual((message.task.status, message.task.resolution), (TaskStatus.DONE, TaskResolution.SENT))
         return message
 
     def test_a_cancellation(self):
@@ -210,9 +248,9 @@ class RecordingMeetsClosingTests(LockingTestCase):
 
         with mock.patch.object(planner, '_cancel_messages', cancel_messages_slowly):
             outcomes = self.run_threads(cancel, record)
-        self.assertEqual(outcomes, ['cancelled', SendOutcome.QUEUED], outcomes)
+        self.assertEqual(outcomes, ['cancelled', SendOutcome.SENT], outcomes)
         ack = self.message(booking)
-        self.assertEqual((ack.status, ack.provider_message_id), (MessageStatus.QUEUED, 'wamid.LOCKS'))
+        self.assertEqual((ack.status, ack.provider_message_id), (MessageStatus.SENT, 'wamid.LOCKS'))
         self.assertEqual((ack.task.status, ack.task.resolution), (TaskStatus.CANCELLED, TaskResolution.BOOKING_CANCELLED))
 
 
@@ -359,7 +397,7 @@ class ClaimContentionTests(SeparateTransactionsTestCase):
         self.assertFalse(message.attempts.exists())
         self.assertEqual(FakeProvider.outbox, [])
         # Once the message is free it goes -- once.
-        self.assertEqual(send_message(ack.pk, now=NOW).outcome, SendOutcome.QUEUED)
+        self.assertEqual(send_message(ack.pk, now=NOW).outcome, SendOutcome.SENT)
         self.assertEqual(send_message(ack.pk, now=NOW).outcome, SendOutcome.NOT_PENDING)
         self.assertEqual(len(FakeProvider.outbox), 1)
 
@@ -417,7 +455,7 @@ class LockTimeoutTests(SeparateTransactionsTestCase):
     The communication transactions that only wait for communication rows give
     up at outbox.LOCK_TIMEOUT instead of waiting without end, and what handles
     the timeout does: the sender's result is tried again, then left to
-    recovery; a recovery, a sweep or a webhook that gave up is done again by
+    recovery; a recovery or sweep that gave up is done again by
     the next pass or redelivery -- none writes anything half way.
     """
 
@@ -444,12 +482,12 @@ class LockTimeoutTests(SeparateTransactionsTestCase):
             return outcome, clock.monotonic() - began
 
         holder, (outcome, seconds) = self.run_threads(self.hold_message(ack, held, release), record)
-        self.assertEqual((holder, outcome), ('held', SendOutcome.QUEUED))
+        self.assertEqual((holder, outcome), ('held', SendOutcome.SENT))
         self.assertEqual(timeouts, ['55P03'])
         self.assertLess(seconds, 4)
         message = Message.objects.get(pk=ack.pk)
         self.assertEqual((message.status, message.provider_message_id, message.claimed_at, message.attempt_count),
-                         (MessageStatus.QUEUED, 'wamid.LOCKS', None, 1))
+                         (MessageStatus.SENT, 'wamid.LOCKS', None, 1))
         self.assertEqual(message.attempts.count(), 1)
 
     def test_a_lasting_lock_is_given_up_at_the_timeout_and_left_to_recovery(self):
@@ -477,34 +515,6 @@ class LockTimeoutTests(SeparateTransactionsTestCase):
         self.assertEqual((message.status, message.claimed_at, message.attempt_count), (MessageStatus.PENDING, NOW, 0))
         self.assertEqual(recover_stuck_sends(now=NOW + timedelta(minutes=6)), [ack.pk])
         self.assertEqual(len(FakeProvider.outbox), 0)
-
-    def test_a_status_update_gives_up_at_the_timeout_and_its_redelivery_applies(self):
-        ack = self.message(self.planned())
-        self.assertEqual(send_message(ack.pk, now=NOW).outcome, SendOutcome.QUEUED)
-        update = StatusUpdate(provider_message_id='fake-1', status=MessageStatus.SENT, provider_status='sent', occurred_at=NOW)
-        held, release = threading.Event(), threading.Event()
-
-        def webhook():
-            held.wait(timeout=10)
-            began = clock.monotonic()
-            try:
-                with mock.patch.object(outbox, 'LOCK_TIMEOUT', '300ms'):
-                    apply_status_update('fake', update)
-            except OperationalError as exc:
-                return self.sqlstate(exc), clock.monotonic() - began
-            finally:
-                release.set()
-            return None, clock.monotonic() - began
-
-        holder, (sqlstate, seconds) = self.run_threads(self.hold_message(ack, held, release), webhook)
-        self.assertEqual((holder, sqlstate), ('held', '55P03'))
-        self.assertLess(seconds, 4, 'the webhook waited for the lock instead of giving up')
-        # Nothing half applied: Meta redelivers a callback answered 500, and it then applies once.
-        self.assertEqual(MessageStatusEvent.objects.count(), 0)
-        self.assertEqual(Message.objects.get(pk=ack.pk).status, MessageStatus.QUEUED)
-        self.assertEqual(apply_status_update('fake', update), StatusResult.APPLIED)
-        self.assertEqual(Message.objects.get(pk=ack.pk).status, MessageStatus.SENT)
-        self.assertEqual(MessageStatusEvent.objects.count(), 1)
 
     def test_a_recovery_gives_up_at_the_timeout_and_is_done_by_the_next_pass(self):
         """The recovery of an acknowledgement locks the one of the booking that replaced it: held, it waits no longer than the timeout."""

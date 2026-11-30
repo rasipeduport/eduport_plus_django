@@ -162,6 +162,17 @@ class CheckTests(CommandTestCase):
         self.assertNotIn('Meta (read-only calls)', out)
         self.request.assert_not_called()
 
+    def test_offline_diagnostics_do_not_echo_invalid_config_values(self):
+        self.meta(MetaDouble())
+        private = 'SYNTHETIC_READINESS_SECRET'
+        with override_settings(COMMUNICATIONS_META_WABA_ID=private, COMMUNICATIONS_META_PHONE_NUMBER_ID=private,
+                               COMMUNICATIONS_META_API_VERSION=private, COMMUNICATIONS_META_TEMPLATE_LANGUAGE=private,
+                               COMMUNICATIONS_META_PARAMETER_FORMAT=private, COMMUNICATIONS_PROVIDER_TIMEOUT=private):
+            out, error = run('whatsapp_check', offline=True)
+        self.assertNotIn(private, out + error)
+        self.assertIn('COMMUNICATIONS_META_API_VERSION', out)
+        self.request.assert_not_called()
+
     def test_a_template_not_approved_blocks_readiness_while_sending_is_on(self):
         self.meta(MetaDouble(templates=[template('demo_acknowledgement'), template('demo_confirmed', 'PAUSED')]))
         out, error = run('whatsapp_check')
@@ -225,14 +236,6 @@ class CheckTests(CommandTestCase):
         self.assertIn('templates ........... not checked', out)
         self.assertEqual([url.removeprefix(GRAPH) for _method, url, _kw in double.calls], [PHONE_NUMBER_ID])
 
-    def test_missing_webhook_secrets_are_shown_and_warned_about(self):
-        self.meta(MetaDouble(templates=[template(name) for name in SIX]))
-        with override_settings(COMMUNICATIONS_META_APP_SECRET='', COMMUNICATIONS_META_VERIFY_TOKEN=''):
-            out, error = run('whatsapp_check')
-        self.assertIsNone(error)
-        self.assertIn('app secret .......... NOT SET', out)
-        self.assertIn('communications.W005', out)
-
     def test_sending_on_with_nobody_allowed_is_warned_about(self):
         self.meta(MetaDouble(templates=[template(name) for name in SIX]))
         with override_settings(COMMUNICATIONS_ALLOW_ALL_RECIPIENTS=False, COMMUNICATIONS_RECIPIENT_ALLOWLIST=[]):
@@ -243,7 +246,7 @@ class CheckTests(CommandTestCase):
         self.meta(MetaDouble(templates=[template(name) for name in SIX]))
         self.book()
         out, _error = run('whatsapp_check')
-        self.assertRegex(out, r'by status \.+ .*Pending 1')
+        self.assertRegex(out, r'by status \.+ Pending 2')
 
 
 @override_settings(**CONFIGURED)
@@ -279,6 +282,15 @@ class TemplatesCommandTests(CommandTestCase):
         self.assertIn('parameters (positional)', out)
         self.assertIn('{{1}}', out)
         self.assertNotIn('{{demo_date}}', out)
+
+    def test_template_output_does_not_echo_invalid_defaults(self):
+        private = 'SYNTHETIC_TEMPLATE_SECRET'
+        for key in ('COMMUNICATIONS_META_PARAMETER_FORMAT', 'COMMUNICATIONS_META_TEMPLATE_LANGUAGE'):
+            with self.subTest(setting=key), override_settings(**{key: private}):
+                out, error = run('whatsapp_templates', json=True)
+                self.assertIsNone(error)
+                self.assertNotIn(private, out)
+                self.assertNotIn('"POST"', out)
 
     def test_a_template_edited_in_the_database_is_what_is_shown(self):
         template_row = MessageTemplate.objects.get(key='DEMO_ACKNOWLEDGEMENT')
@@ -392,7 +404,7 @@ class RequeueTests(FlowTestCase):
         self.assertEqual((again.status, again.failure_code, again.failure_reason, again.failed_at, again.attempt_count),
                          (MessageStatus.PENDING, '', '', None, 4))
         self.program(accepted('wamid.BACK'))
-        self.assertEqual(send_message(ack.pk).outcome, SendOutcome.QUEUED)
+        self.assertEqual(send_message(ack.pk).outcome, SendOutcome.SENT)
         self.assertEqual(Message.objects.get(pk=ack.pk).provider_message_id, 'wamid.BACK')
 
     def test_what_may_have_reached_the_parent_is_never_requeued(self):
@@ -402,7 +414,7 @@ class RequeueTests(FlowTestCase):
         out, _error = run('communication_messages', requeue=[str(m.pk) for m in (unknown, delivery, invalid)], apply=True)
         self.assertEqual(out.count('not requeued'), 3)
         self.assertIn('unknown outcome: check WhatsApp', out)
-        self.assertIn('failed after the provider took it', out)
+        self.assertIn('historical provider acceptance evidence', out)
         self.assertEqual(Message.objects.filter(status=MessageStatus.FAILED).count(), 3)
 
     def test_a_message_whose_window_has_closed_is_not_requeued(self):
@@ -420,7 +432,7 @@ class RequeueTests(FlowTestCase):
         ack = self.failed()
         cancel_booking(ack.booking, reason_code=CancelReason.PARENT_REQUEST, actor=self.admin, now=timezone.now())
         run('communication_messages', requeue_failed=True, apply=True)
-        self.assertNotEqual(send_message(ack.pk).outcome, SendOutcome.QUEUED)
+        self.assertNotEqual(send_message(ack.pk).outcome, SendOutcome.SENT)
         self.request.assert_not_called()
 
 
@@ -474,7 +486,7 @@ class RequeueNeverLoopsOrDoubleSendsTests(FlowTestCase):
         self.dispatch()
         for _again in range(3):
             out, _error = run('communication_messages', requeue_failed=True, apply=True)
-            self.assertNotIn('Requeued', out)         # it is Queued now: nothing left to put back
+            self.assertNotIn('Requeued', out)         # it is Sent now: nothing left to put back
             self.dispatch(3)
         self.assertEqual(self.request.call_count, 1)
         self.assertEqual(Message.objects.get(pk=ack.pk).provider_message_id, 'wamid.ONCE')
@@ -539,7 +551,7 @@ class RequeueEligibilityTests(FlowTestCase):
     def test_eligibility_is_exactly_what_the_sender_itself_would_retry(self):
         """One table decides: a numeric code is eligible when the sender's own classification retries it."""
         for code in [*sorted(meta_api.TRANSIENT), *sorted(meta_api.OPERATOR), '131026', '132000', '130403', '131050', '99999']:
-            sender_retries, _operator = meta_api.classify(code, 400)
+            sender_retries, _operator = meta_api.classify(code)
             self.assertEqual(code in requeue.RETRYABLE_CODES, sender_retries, code)
 
     def test_a_message_whose_outcome_is_uncertain_is_never_eligible(self):
@@ -571,6 +583,15 @@ class RequeueEligibilityTests(FlowTestCase):
         out, _error = run('communication_messages')
         self.assertIn('code=190 [may be requeued]', out)
         self.assertIn(f'tries=1/{requeue.ATTEMPT_CEILING}', out)
+
+    def test_the_command_does_not_echo_private_historical_error_data(self):
+        private = '0123456789 a private provider description'
+        Message.objects.filter(pk=self.message.pk).update(failure_code='6580000000', failure_reason=private)
+        out, _error = run('communication_messages')
+        self.assertIn(f'{self.message.pk}', out)
+        self.assertIn('code=META_ERROR', out)
+        self.assertNotIn('6580000000', out)
+        self.assertNotIn(private, out)
 
 
 @override_settings(**THROUGH_META)

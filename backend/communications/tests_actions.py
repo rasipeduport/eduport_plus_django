@@ -177,8 +177,9 @@ class MarkSentTests(ActionTestCase):
                 )
                 self.assertEqual((sent['sent_by']['id'], sent['created_by']['id']), (str(self.bde.pk), str(self.bde.pk)))
                 self.assertGreaterEqual(sent['sent_at'], before.isoformat())
-                self.assertEqual((sent['queued_at'], sent['delivered_at'], sent['read_at'], sent['attempts'], sent['events']),
-                                 (None, None, None, [], []))
+                self.assertEqual(sent['status_label'], 'Sent manually')
+                self.assertEqual(sent['attempts'], [])
+                self.assertTrue({'queued_at', 'delivered_at', 'read_at', 'events'}.isdisjoint(sent))
                 step = self.by_step(data['tasks'])['CONFIRMATION_REQUEST']
                 self.assertEqual((step['status'], step['resolution'], step['resolution_label'], step['resolved_by']['id']),
                                  ('DONE', 'MARKED_SENT', 'Sent manually', str(self.bde.pk)))
@@ -260,7 +261,7 @@ class MarkSentTests(ActionTestCase):
         data = self.marked(self.bde, booking)
         self.assertFalse(data['changed'])
         sent = self.by_step(data['messages'])['CONFIRMATION_REQUEST']
-        self.assertEqual((sent['status'], sent['channel'], sent['sent_by']), ('DELIVERED', 'WHATSAPP', None))
+        self.assertEqual((sent['status'], sent['channel'], sent['sent_by']), ('SENT', 'WHATSAPP', None))
         self.assertFalse(ActivityLog.objects.filter(action='booking.confirmation_request_sent_manually').exists())
 
     def test_refused_as_the_service_refuses(self):
@@ -352,7 +353,7 @@ class MissingContactTests(ActionTestCase):
         booking = self.live(owned=False)
         ack = self.by_step(self.ok(self.admin, booking)['messages'])['ACKNOWLEDGEMENT']
         self.assertEqual((ack['status'], ack['text'], ack['waiting_for']),
-                         ('WAITING', '', [{'code': 'CENTRAL_CONTACT', 'label': 'Central contact (this lead has no BDE)'}]))
+                         ('PENDING', '', [{'code': 'CENTRAL_CONTACT', 'label': 'Central contact (this lead has no BDE)'}]))
 
     def test_a_bde_without_a_mobile_number_is_named_as_such(self):
         type(self.bde).objects.filter(pk=self.bde.pk).update(mobile_number='')

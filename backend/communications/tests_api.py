@@ -23,10 +23,9 @@ from bookings.tests_booking import DEMO, DIAGNOSTIC, EVENING, MORNING, account, 
 from . import planner
 from .formatting import whatsapp_message
 from .models import OUTCOME_UNKNOWN, Message, MessageStatus, Step, TaskResolution, TaskStatus
-from .providers.base import SendResult, StatusUpdate
+from .providers.base import SendResult
 from .sending import send_message
 from .services import mark_confirmation_request_sent, request_confirmation
-from .status_updates import apply_status_update
 from .tests_planning import CommunicationTestCase
 from .tests_providers import FakeProvider, use_fake_provider
 from .tests_sending import SENDING
@@ -37,10 +36,10 @@ TASK_FIELDS = {
     'active_from', 'due_at', 'expires_at', 'overdue', 'resolved_at', 'resolved_by',
 }
 MESSAGE_FIELDS = {
-    'id', 'step', 'step_label', 'status', 'status_label', 'channel', 'channel_label', 'provider', 'recipient_phone',
-    'text', 'waiting_for', 'scheduled_for', 'send_before', 'queued_at', 'sent_at', 'delivered_at', 'read_at',
+    'id', 'step', 'step_label', 'status', 'status_label', 'channel', 'channel_label', 'provider', 'accepted_by_meta', 'recipient_phone',
+    'text', 'waiting_for', 'scheduled_for', 'send_before', 'sent_at',
     'failed_at', 'cancelled_at', 'attempt_count', 'next_attempt_at', 'failure_code', 'failure_reason', 'problem',
-    'cancel_reason', 'created_by', 'sent_by', 'created_at', 'attempts', 'events',
+    'cancel_reason', 'created_by', 'sent_by', 'created_at', 'attempts',
 }
 
 
@@ -77,11 +76,9 @@ class ContentTests(CommunicationApiTestCase):
         booking = self.ready(self.live(), now=timezone.now())
         record_parent_confirmation(booking, ParentConfirmation.CONFIRMED, actor=self.bde, now=timezone.now())
         ack = booking.communication_messages.get(template__step=Step.ACKNOWLEDGEMENT)
-        FakeProvider.reset(SendResult(accepted=True, status=MessageStatus.QUEUED, provider_message_id='wamid.API'))
+        FakeProvider.reset(SendResult(accepted=True, status=MessageStatus.SENT, provider_message_id='wamid.API'))
         with use_fake_provider(), override_settings(**SENDING):
             send_message(ack.pk)
-        delivered_at = timezone.now()
-        apply_status_update('fake', StatusUpdate('wamid.API', MessageStatus.DELIVERED, 'delivered', delivered_at))
         booking.refresh_from_db()
 
         data = self.ok(self.admin, booking)
@@ -112,7 +109,7 @@ class ContentTests(CommunicationApiTestCase):
             self.assertEqual((task['owner_role'], task['owner']['id']), ('BDE', str(self.bde.pk)))
         self.assertEqual((tasks['ACKNOWLEDGEMENT']['status'], tasks['ACKNOWLEDGEMENT']['resolution'],
                           tasks['ACKNOWLEDGEMENT']['resolution_label']),
-                         ('DONE', 'ACCEPTED', 'Accepted by the provider (queued, not yet sent)'))
+                         ('DONE', 'SENT', 'Sent'))
         self.assertEqual((tasks['CONFIRMATION_REQUEST']['status'], tasks['CONFIRMATION_REQUEST']['resolution']),
                          ('DONE', 'NOT_NEEDED'))
         # The 15-minute call is a task like the others: its status and its moments, nothing recorded on it.
@@ -123,7 +120,7 @@ class ContentTests(CommunicationApiTestCase):
              when(booking.slot.ends_at)),
         )
 
-        # The acknowledgement as it went: its attempt and Meta's report on it.
+        # The acknowledgement and its accepted attempt.
         messages = self.by_step(data['messages'])
         self.assertEqual(set(messages), {'ACKNOWLEDGEMENT', 'PARENT_CONFIRMATION'})
         sent = messages['ACKNOWLEDGEMENT']
@@ -131,9 +128,8 @@ class ContentTests(CommunicationApiTestCase):
         ack.refresh_from_db()
         self.assertEqual(
             (sent['status'], sent['status_label'], sent['channel'], sent['provider'], sent['recipient_phone'],
-             sent['queued_at'], sent['delivered_at'], sent['problem'], sent['waiting_for'], sent['attempt_count']),
-            ('DELIVERED', 'Delivered', 'WHATSAPP', 'fake', booking.lead.phone_key, when(ack.queued_at),
-             delivered_at.isoformat(), None, [], 1),
+             sent['sent_at'], sent['problem'], sent['waiting_for'], sent['attempt_count']),
+            ('SENT', 'Sent', 'WHATSAPP', 'fake', booking.lead.phone_key, when(ack.sent_at), None, [], 1),
         )
         # The very text the sending engine sent: WhatsApp's bold, never the template's ** markers.
         self.assertEqual(sent['text'], whatsapp_message(ack.template_version.body, ack.variables))
@@ -141,18 +137,43 @@ class ContentTests(CommunicationApiTestCase):
         self.assertNotIn('**', sent['text'])
         self.assertEqual([(a['number'], a['outcome'], a['provider'], a['error_code']) for a in sent['attempts']],
                          [(1, 'ACCEPTED', 'fake', '')])
-        self.assertEqual([(e['status'], e['provider_status'], e['occurred_at']) for e in sent['events']],
-                         [('DELIVERED', 'delivered', delivered_at.isoformat())])
         # The confirmed message has all it needs: ready, waiting for nothing.
         self.assertEqual((messages['PARENT_CONFIRMATION']['status'], messages['PARENT_CONFIRMATION']['waiting_for']),
                          ('PENDING', []))
+
+    def test_historical_statuses_project_as_meta_acceptance_without_callback_data(self):
+        booking = self.live()
+        ack = booking.communication_messages.get(template__step=Step.ACKNOWLEDGEMENT)
+        acceptance = timezone.now()
+        later = acceptance + timedelta(minutes=1)
+        for status in (MessageStatus.QUEUED, MessageStatus.SENT, MessageStatus.DELIVERED,
+                       MessageStatus.READ, MessageStatus.FAILED):
+            with self.subTest(status=status):
+                Message.objects.filter(pk=ack.pk).update(
+                    status=status, channel='WHATSAPP', provider='meta', provider_message_id='opaque-ID', queued_at=acceptance,
+                    sent_at=later, delivered_at=later, read_at=later, failed_at=later, failure_code='131026',
+                    failure_reason='Historical delivery failure',
+                )
+                sent = self.by_step(self.ok(self.admin, booking)['messages'])['ACKNOWLEDGEMENT']
+                self.assertEqual((sent['status'], sent['status_label'], sent['sent_at']), ('SENT', 'Sent', when(acceptance)))
+                self.assertEqual((sent['failed_at'], sent['failure_code'], sent['failure_reason'], sent['problem']),
+                                 (None, '', '', None))
+                self.assertTrue(sent['accepted_by_meta'])
+                self.assertTrue({'queued_at', 'delivered_at', 'read_at', 'events'}.isdisjoint(sent))
+        ack.refresh_from_db()
+        self.assertEqual((ack.status, ack.read_at, ack.failure_code), (MessageStatus.FAILED, later, '131026'))
+
+    def test_the_removed_callback_returns_not_found(self):
+        url = '/api/communications/webhooks/whatsapp/'
+        self.assertEqual(self.api.get(url).status_code, 404)
+        self.assertEqual(self.api.post(url, {'entry': []}, format='json').status_code, 404)
 
     def test_a_waiting_message_says_what_it_waits_for(self):
         booking = self.live()
         messages = self.by_step(self.ok(self.admin, booking)['messages'])
         self.assertEqual(messages['ACKNOWLEDGEMENT']['waiting_for'], [])
         waiting = messages['PARENT_CONFIRMATION']
-        self.assertEqual((waiting['status'], waiting['text']), ('WAITING', ''))
+        self.assertEqual((waiting['status'], waiting['text']), ('PENDING', ''))
         self.assertEqual([item['code'] for item in waiting['waiting_for']], ['PARENT_CONFIRMED', 'TUTOR_ASSIGNED', 'MEET_LINK'])
         self.assertEqual(waiting['waiting_for'][0]['label'], 'Parent confirmation')
 
@@ -179,9 +200,7 @@ class ContentTests(CommunicationApiTestCase):
             ('REFUSED', dict(failure_code='131026', **failed), 'Refused by WhatsApp'),
             ('INVALID_RECIPIENT', dict(failure_code='INVALID_RECIPIENT', **failed), 'Not an international WhatsApp number'),
             ('OUTCOME_UNKNOWN', dict(failure_code=OUTCOME_UNKNOWN, **failed),
-             'Outcome unknown: check WhatsApp before sending it again'),
-            ('DELIVERY_FAILED', dict(failure_code='131026', provider='fake', provider_message_id='wamid.X', **failed),
-             'Accepted, then not delivered'),
+             'Acceptance is unknown. Check before sending again.'),
         )
         for code, changes, label in cases:
             with self.subTest(problem=code):
@@ -192,6 +211,8 @@ class ContentTests(CommunicationApiTestCase):
                 Message.objects.filter(pk=ack.pk).update(**changes)
                 message = self.by_step(self.ok(self.admin, booking)['messages'])['ACKNOWLEDGEMENT']
                 self.assertEqual(message['problem'], {'code': code, 'label': label})
+                if code == OUTCOME_UNKNOWN:
+                    self.assertEqual((message['status'], message['status_label']), ('NEEDS_REVIEW', 'Needs review'))
         Message.objects.filter(pk=ack.pk).update(status=MessageStatus.PENDING, next_attempt_at=None, failed_at=None,
                                                  failure_code='', failure_reason='', provider='', provider_message_id='')
         self.assertIsNone(self.by_step(self.ok(self.admin, booking)['messages'])['ACKNOWLEDGEMENT']['problem'])

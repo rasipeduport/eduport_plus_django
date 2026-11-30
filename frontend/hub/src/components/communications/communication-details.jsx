@@ -3,11 +3,12 @@ import { Fragment, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
-  MESSAGE_MOMENTS,
   confirmationRequest,
   istMoment,
   joined,
   messageLine,
+  messageMoments,
+  messageStatus,
   sentByHandLine,
   stepLabel,
   stepLine,
@@ -35,8 +36,11 @@ function MessageItem({ message }) {
   // Sent by hand: who said they sent it and when, never what WhatsApp did with it.
   const line = sentByHandLine(message) ?? messageLine(message);
   // Why it failed, or why it is being tried again -- inline, never elsewhere.
-  const failure = message.status === 'FAILED' || message.next_attempt_at ? message.failure_reason : '';
-  const moments = MESSAGE_MOMENTS.filter(([, field]) => message[field]);
+  const status = messageStatus(message);
+  const review = status === 'NEEDS_REVIEW';
+  const failure = status === 'FAILED' || review || message.next_attempt_at
+    ? message.failure_reason || message.problem?.label : '';
+  const moments = messageMoments(message);
   return (
     <li className="py-2 text-sm">
       <div className="flex items-start justify-between gap-2">
@@ -45,7 +49,7 @@ function MessageItem({ message }) {
       </div>
       {line ? <p className="text-muted-foreground mt-0.5 text-xs">{line}</p> : null}
       {failure ? (
-        <p className="text-destructive mt-0.5 text-xs">
+        <p className={`mt-0.5 text-xs ${review ? 'text-warning' : 'text-destructive'}`}>
           {failure}
           {message.failure_code ? ` (${message.failure_code})` : ''}
         </p>
@@ -67,10 +71,10 @@ function MessageItem({ message }) {
           {/* The text exactly as WhatsApp shows it, as the preview did. */}
           {message.text ? <p className="bg-muted rounded-md p-2 whitespace-pre-wrap">{message.text}</p> : null}
           <dl className="grid grid-cols-[8rem_1fr] gap-x-3 gap-y-0.5">
-            {moments.map(([name, field]) => (
-              <Fragment key={field}>
+            {moments.map(([name, value]) => (
+              <Fragment key={name}>
                 <dt className="text-muted-foreground">{name}</dt>
-                <dd>{istMoment(message[field])}</dd>
+                <dd>{value}</dd>
               </Fragment>
             ))}
             {message.attempt_count ? (

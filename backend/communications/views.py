@@ -207,7 +207,7 @@ class ConfirmationRequestSentView(APIView):
     POST /api/communications/bookings/<type>/<id>/confirmation-request/mark-sent/
     The BDE (or the Admin) sent the confirmation request from their own
     WhatsApp (services.mark_confirmation_request_sent): it is recorded as sent
-    by hand, by them, now -- Sent, never Delivered or Read -- and its step done
+    by hand, by them, now and its step done
     as Sent manually. Saying it again changes nothing. Answers the booking's
     communication in full with ``changed`` (200). 409 BOOKING_NOT_UPCOMING,
     CONFIRMATION_NOT_NEEDED, REDEMO_MANUAL, NOT_PLANNED, COMMUNICATION_PLAN_PENDING,

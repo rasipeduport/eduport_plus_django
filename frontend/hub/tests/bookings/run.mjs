@@ -2277,20 +2277,18 @@ const commTask = (step, step_label, extra = {}) => ({ id: `task-${step}`, step, 
   resolution: '', resolution_label: '', owner_role: 'BDE', owner: BDE_ONE, active_from: '2026-10-28T09:00:00+00:00', due_at: null,
   expires_at: '2026-10-31T14:00:00+00:00', overdue: false, resolved_at: null, resolved_by: null, ...extra });
 const commMessage = (step, step_label, extra = {}) => ({ id: `msg-${step}`, step, step_label, status: 'PENDING', status_label: 'Pending',
-  channel: '', channel_label: '', provider: '', recipient_phone: '+971501234567', text: '', waiting_for: [], scheduled_for: null,
-  send_before: '2026-10-31T14:00:00+00:00', queued_at: null, sent_at: null, delivered_at: null, read_at: null, failed_at: null,
+  channel: '', channel_label: '', provider: '', accepted_by_meta: false, recipient_phone: '+971501234567', text: '', waiting_for: [], scheduled_for: null,
+  send_before: '2026-10-31T14:00:00+00:00', sent_at: null, failed_at: null,
   cancelled_at: null, attempt_count: 0, next_attempt_at: null, failure_code: '', failure_reason: '', problem: null, cancel_reason: null,
-  created_by: null, created_at: '2026-10-28T09:00:00+00:00', attempts: [], events: [], ...extra });
-const metaReport = (status, status_label, at) => ({ status, status_label, provider_status: status.toLowerCase(), occurred_at: at,
-  received_at: at, error_code: '', error_message: '' });
+  created_by: null, created_at: '2026-10-28T09:00:00+00:00', attempts: [], ...extra });
 const communication = (booking, extra = {}) => ({
   booking: { id: booking.id, booking_type: booking.booking_type, status: 'BOOKED', status_label: 'Booked', slot: RIYA.slot,
     student_name: 'Riya', parent_name: 'Asha Nair', phone: '+971 501234567', owner_bde: BDE_ONE, tutor: null },
   timezone: 'Asia/Kolkata', planned: true,
   parent_confirmation: { status: 'CONFIRMED', label: 'Confirmed', at: '2026-10-29T10:30:00+00:00', by: BDE_ONE, reason: null },
   tasks: [
-    commTask('ACKNOWLEDGEMENT', 'Initial acknowledgement', { status: 'DONE', status_label: 'Done', resolution: 'ACCEPTED',
-      resolution_label: 'Accepted by the provider (queued, not yet sent)', resolved_at: '2026-10-28T09:01:00+00:00' }),
+    commTask('ACKNOWLEDGEMENT', 'Initial acknowledgement', { status: 'DONE', status_label: 'Done', resolution: 'SENT',
+      resolution_label: 'Accepted by Meta', resolved_at: '2026-10-28T09:01:00+00:00' }),
     commTask('CONFIRMATION_REQUEST', 'Confirmation request', { status: 'MISSED', status_label: 'Missed', resolved_at: '2026-10-31T14:00:00+00:00' }),
     commTask('PARENT_CONFIRMATION', 'Parent confirmation', { due_at: '2026-10-31T14:00:00+00:00', overdue: true }),
     commTask('PRE_ACTIVITY_CALL', 'Pre-activity call', { active_from: '2026-10-31T13:45:00+00:00', due_at: '2026-10-31T14:00:00+00:00',
@@ -2298,21 +2296,18 @@ const communication = (booking, extra = {}) => ({
     commTask('AFTER_ACTIVITY', 'After-activity message', { active_from: null, expires_at: null }),
   ],
   messages: [
-    commMessage('ACKNOWLEDGEMENT', 'Initial acknowledgement', { status: 'READ', status_label: 'Read', channel: 'WHATSAPP',
-      channel_label: 'WhatsApp', provider: 'meta', text: 'Hi, your Demo class on *Sat, 31 Oct 2026 at 7:30 PM IST* is booked.',
+    commMessage('ACKNOWLEDGEMENT', 'Initial acknowledgement', { status: 'SENT', status_label: 'Sent', channel: 'WHATSAPP',
+      channel_label: 'WhatsApp', provider: 'meta', accepted_by_meta: true, text: 'Hi, your Demo class on *Sat, 31 Oct 2026 at 7:30 PM IST* is booked.',
       attempt_count: 1,
-      queued_at: '2026-10-28T09:01:00+00:00', sent_at: '2026-10-28T09:02:00+00:00', delivered_at: '2026-10-28T09:03:00+00:00',
-      read_at: '2026-10-28T09:10:00+00:00',
+      sent_at: '2026-10-28T09:01:00+00:00',
       attempts: [{ number: 1, outcome: 'ACCEPTED', outcome_label: 'Accepted by the provider', channel: 'WHATSAPP', provider: 'meta',
         started_at: '2026-10-28T09:01:00+00:00', finished_at: '2026-10-28T09:01:00+00:00', error_code: '', error_message: '',
-        retryable: false, triggered_by: null }],
-      events: [metaReport('SENT', 'Sent', '2026-10-28T09:02:00+00:00'), metaReport('DELIVERED', 'Delivered', '2026-10-28T09:03:00+00:00'),
-        metaReport('READ', 'Read', '2026-10-28T09:10:00+00:00')] }),
+        retryable: false, triggered_by: null }] }),
     commMessage('CONFIRMATION_REQUEST', 'Confirmation request', { status: 'FAILED', status_label: 'Failed', channel: 'WHATSAPP',
-      channel_label: 'WhatsApp', provider: 'meta', queued_at: '2026-10-29T08:00:00+00:00', failed_at: '2026-10-29T08:01:00+00:00',
-      failure_code: '131026', failure_reason: 'Permanent delivery failure: Message undeliverable', attempt_count: 1,
-      problem: { code: 'DELIVERY_FAILED', label: 'Accepted, then not delivered' }, created_by: BDE_ONE }),
-    commMessage('PARENT_CONFIRMATION', 'Parent confirmation', { status: 'WAITING', status_label: 'Waiting',
+      channel_label: 'WhatsApp', provider: 'meta', failed_at: '2026-10-29T08:01:00+00:00',
+      failure_code: '131026', failure_reason: 'Meta refused the send', attempt_count: 1,
+      problem: { code: 'REFUSED', label: 'Refused by WhatsApp' }, created_by: BDE_ONE }),
+    commMessage('PARENT_CONFIRMATION', 'Parent confirmation', { status: 'PENDING', status_label: 'Pending',
       waiting_for: [{ code: 'TUTOR_ASSIGNED', label: 'Tutor assigned' }, { code: 'MEET_LINK', label: 'Tutor Meet link' }] }),
   ],
   actions: { request_confirmation: false, record_confirmation: true },
@@ -2338,7 +2333,7 @@ test("Communication: an administrator reads the booking's communication in its s
   // Each step by its status and its moment -- the call too: a task, with nothing to record on it.
   const [steps, messages] = card.querySelectorAll('ol');
   assert.deepEqual(listItems(steps), [
-    'Initial acknowledgementDoneSent · 28 Oct 2026, 2:31 PM IST',
+    'Initial acknowledgementDoneAccepted by Meta · 28 Oct 2026, 2:31 PM IST',
     'Confirmation requestMissedTime ran out 31 Oct 2026, 7:30 PM IST',
     'Confirmed messageOverdueDue 31 Oct 2026, 7:30 PM IST',
     'Pre-activity BDE callOpenDue 31 Oct 2026, 7:30 PM IST',
@@ -2346,20 +2341,18 @@ test("Communication: an administrator reads the booking's communication in its s
   ]);
   // Each message by its status and when it got there; why one failed, inline.
   assert.deepEqual(listItems(messages), [
-    'Initial acknowledgementRead28 Oct 2026, 2:40 PM ISTShow details',
-    'Confirmation requestFailed29 Oct 2026, 1:31 PM ISTPermanent delivery failure: Message undeliverable (131026)Show details',
-    'Confirmed messageWaitingWaiting for: Tutor assigned, Tutor Meet link',
+    'Initial acknowledgementSent28 Oct 2026, 2:31 PM ISTShow details',
+    'Confirmation requestFailed29 Oct 2026, 1:31 PM ISTMeta refused the send (131026)Show details',
+    'Confirmed messagePendingWaiting for: Tutor assigned, Tutor Meet link',
   ]);
 
   // On request: the text as it went and each moment it went through.
   await click(button('Show the details of the initial acknowledgement', card));
   // WhatsApp's bold, as the preview shows it -- never the template's ** markers.
   assert.ok(clean(messages.children[0].textContent).includes('Hi, your Demo class on *Sat, 31 Oct 2026 at 7:30 PM IST* is booked.'
-    + 'Sent to WhatsApp28 Oct 2026, 2:31 PM IST'
-    + 'Sent28 Oct 2026, 2:32 PM ISTDelivered28 Oct 2026, 2:33 PM ISTRead28 Oct 2026, 2:40 PM ISTAttempts1'));
+    + 'Accepted by Meta28 Oct 2026, 2:31 PM ISTAttempts1'));
   await click(button('Show the details of the confirmation request', card));
-  assert.ok(clean(messages.children[1].textContent).includes('Sent to WhatsApp29 Oct 2026, 1:30 PM IST'
-    + 'Failed29 Oct 2026, 1:31 PM ISTAttempts1Requested byBde One'));
+  assert.ok(clean(messages.children[1].textContent).includes('Failed29 Oct 2026, 1:31 PM ISTAttempts1Requested byBde One'));
   // Nothing to press but the details and what the API offers: the answer may be recorded, nothing is to be asked.
   assert.deepEqual([...card.querySelectorAll('button')].map((element) => clean(element.textContent))
     .filter((label) => !/^(Show|Hide) details$/.test(label)), ['Record answer']);
@@ -2418,7 +2411,7 @@ test("BDE: each booking shows the parent's answer and opens its communication in
   // Each step's state on the timeline -- a failed message beats the step it missed -- and the first open step is the current one.
   const [timeline] = topDialog().querySelectorAll('ol');
   assert.deepEqual(listItems(timeline), [
-    'Initial acknowledgementSentSent · 28 Oct 2026, 2:31 PM ISTRead · 28 Oct 2026, 2:40 PM IST',
+    'Initial acknowledgementSentAccepted by Meta · 28 Oct 2026, 2:31 PM IST',
     'Confirmation requestFailedTime ran out 31 Oct 2026, 7:30 PM ISTMessage failed · 29 Oct 2026, 1:31 PM IST',
     'Current stepConfirmed messageOverdueDue 31 Oct 2026, 7:30 PM ISTWaiting for: Tutor assigned, Tutor Meet link',
     'Pre-activity BDE reminderReminder triggeredReminder at 31 Oct 2026, 7:15 PM IST',
@@ -2429,13 +2422,77 @@ test("BDE: each booking shows the parent's answer and opens its communication in
   assert.deepEqual([...topDialog().querySelectorAll('[role="tab"]')].map((element) => clean(element.textContent)),
     ['Messages3', 'Task Details5']);
   const failedRow = listItems(topDialog().querySelectorAll('ol')[1])[1];
-  assert.match(failedRow, /^Confirmation requestFailedPermanent delivery failure: Message undeliverable \(131026\)WhatsApp · 29 Oct 2026, 1:31 PM IST/);
+  assert.match(failedRow, /^Confirmation requestFailedMeta refused the send \(131026\)WhatsApp · 29 Oct 2026, 1:31 PM IST/);
+  const sentRow = topDialog().querySelectorAll('ol')[1].children[0];
+  const tick = sentRow.querySelectorAll('[aria-label="Accepted by Meta; delivery not confirmed."]');
+  assert.equal(tick.length, 1);
+  assert.equal(tick[0].closest('[data-slot="badge"]').textContent, 'Sent');
+  assert.equal(tick[0].closest('[title]').title, 'Accepted by Meta; delivery not confirmed.');
+  assert.equal(sentRow.querySelector('.lucide-check-check'), null);
+  await click(button('Show the details of the initial acknowledgement', sentRow));
+  assert.match(clean(sentRow.textContent), /Accepted by Meta.*Attempt 1/);
+  assert.doesNotMatch(clean(sentRow.textContent), /Delivered|\bRead\b|WhatsApp events/);
   assert.ok(!globalThis.__bookingsApi.calls.some((entry) => entry.url.startsWith('/api/bookings/')), "the administrators' routes are never called");
   assert.ok(globalThis.__bookingsApi.calls.every((entry) => entry.method === 'GET'), 'nothing but reads');
 
   await keyDown(topDialog(), 'Escape');
   assert.ok(!topDialog(), 'the sheet closed');
   assert.deepEqual(Object.fromEntries(new URLSearchParams(page.location().search)), { tab: 'bookings' }, 'back on the Bookings tab');
+});
+
+test('BDE communication shows Needs review for an ambiguous send and Pending for a scheduled message', async () => {
+  const data = communication(BDE_BOOKED);
+  data.messages[0] = commMessage('ACKNOWLEDGEMENT', 'Initial acknowledgement', {
+    status: 'NEEDS_REVIEW', status_label: 'Needs review', channel: 'WHATSAPP', provider: 'meta',
+    problem: { code: 'OUTCOME_UNKNOWN', label: 'Acceptance is unknown. Check before sending again.' },
+    failed_at: '2026-10-28T09:01:00+00:00',
+  });
+  serve({ [`GET ${ENQUIRY_URL}`]: enquiry([BDE_BOOKED]), [`GET ${commsUrl(BDE_BOOKED)}`]: data });
+  await open(`/enquiries/lead-1?booking=${BDE_BOOKED.id}&booking_type=DEMO`, BDE_COMMS);
+  const [timeline, messages] = topDialog().querySelectorAll('ol');
+  assert.match(listItems(timeline)[0], /Needs review.*Acceptance is unknown/);
+  assert.match(listItems(messages)[0], /Needs review.*Acceptance is unknown/);
+  assert.match(listItems(messages)[2], /Pending.*Waiting for/);
+  assert.equal(topDialog().querySelectorAll('[aria-label="Accepted by Meta; delivery not confirmed."]').length, 0);
+  await click(button('Show the details of the initial acknowledgement', messages));
+  assert.match(clean(messages.children[0].textContent), /Flagged for review28 Oct 2026, 2:31 PM IST/);
+});
+
+test('BDE communication hides legacy delivery labels and reserves the acceptance tick for explicit evidence', async () => {
+  const data = communication(BDE_BOOKED);
+  data.messages = ['QUEUED', 'DELIVERED', 'READ', 'NEW_PROVIDER_STATUS'].map((status, index) =>
+    commMessage(data.tasks[index].step, data.tasks[index].step_label, {
+      status, status_label: index < 3 ? 'Delivered or Read' : 'Unfamiliar provider delivery state',
+      channel: 'WHATSAPP', provider: 'meta',
+      queued_at: '2026-10-28T09:01:00+00:00', delivered_at: '2026-10-28T09:05:00+00:00',
+      read_at: '2026-10-28T09:10:00+00:00',
+    }));
+  serve({ [`GET ${ENQUIRY_URL}`]: enquiry([BDE_BOOKED]), [`GET ${commsUrl(BDE_BOOKED)}`]: data });
+  await open(`/enquiries/lead-1?booking=${BDE_BOOKED.id}&booking_type=DEMO`, BDE_COMMS);
+  const dialog = topDialog();
+  const messages = dialog.querySelectorAll('ol')[1];
+  assert.deepEqual([...messages.querySelectorAll('[data-slot="badge"]')].map((badge) => badge.textContent),
+    ['Sent', 'Sent', 'Sent', 'Needs review']);
+  assert.equal(dialog.querySelectorAll('[aria-label="Accepted by Meta; delivery not confirmed."]').length, 0);
+  for (const row of messages.children) await click(button('Show details', row) ?? row.querySelector('button'));
+  assert.doesNotMatch(clean(dialog.textContent), /Delivered|\bRead\b|Unfamiliar provider delivery state|2:35 PM|2:40 PM/);
+});
+
+test('BDE communication keeps simulated and cancelled sends distinct from Meta acceptance', async () => {
+  const data = communication(BDE_BOOKED);
+  const [ack, request] = data.messages;
+  data.messages = [
+    { ...ack, provider: 'console', accepted_by_meta: true },
+    { ...request, status: 'CANCELLED', failure_code: '', failure_reason: '', problem: null, failed_at: null,
+      cancelled_at: '2026-10-29T08:00:00+00:00', cancel_reason: { label: 'No longer needed' } },
+  ];
+  serve({ [`GET ${ENQUIRY_URL}`]: enquiry([BDE_BOOKED]), [`GET ${commsUrl(BDE_BOOKED)}`]: data });
+  await open(`/enquiries/lead-1?booking=${BDE_BOOKED.id}&booking_type=DEMO`, BDE_COMMS);
+  const dialog = topDialog();
+  const messages = dialog.querySelectorAll('ol')[1];
+  assert.deepEqual([...messages.querySelectorAll('[data-slot="badge"]')].map((badge) => badge.textContent),
+    ['Simulated', 'Not sent']);
+  assert.equal(dialog.querySelectorAll('[aria-label="Accepted by Meta; delivery not confirmed."]').length, 0);
 });
 
 test('BDE: the pre-activity BDE reminder reads as a reminder -- scheduled, then triggered -- never as a call made or missed', async () => {
@@ -2504,6 +2561,11 @@ test('Admin communication shows outgoing messages and tasks and ignores old repl
   assert.deepEqual([...document.querySelectorAll('[role="tab"]')].map((element) => clean(element.textContent))
     .filter((name) => /^(Messages|Replies|Task Details)/.test(name)), ['Messages3', 'Task Details5']);
   assert.ok(!bodyText().includes(legacyReplies[0].text));
+  const history = document.querySelector('[role="tabpanel"][data-state="active"] [role="tabpanel"][data-state="active"]');
+  const tick = history.querySelectorAll('[aria-label="Accepted by Meta; delivery not confirmed."]');
+  assert.equal(tick.length, 1);
+  assert.equal(tick[0].closest('[data-slot="badge"]').textContent, 'Sent');
+  assert.doesNotMatch(clean(history.textContent), /Delivered|\bRead\b|WhatsApp events/);
   assert.equal(calls('GET', commsUrl(RIYA)).length, 1);
 });
 
@@ -2542,7 +2604,7 @@ test('BDE: Task Details shows the pre-activity BDE reminder as a reminder -- who
   }
   // The message steps keep their task details as before.
   assert.match(cards.find((card) => card.startsWith('Initial acknowledgement')),
-    /^Initial acknowledgementDoneOwnerBDE · Bde One.*ResolutionAccepted by the provider/);
+    /^Initial acknowledgementDoneOwnerBDE · Bde One.*ResolutionAccepted by Meta/);
 });
 
 test('BDE: no Confirmation column, Communication or request for one without accounts.view_own_lead_communications', async () => {
@@ -2640,7 +2702,7 @@ test('Confirmation: the request is shown exactly as it goes, then added; the car
   const card = communicationCard();
   assert.match(clean(card.querySelector('[role="status"]').textContent), /^Confirmation request added\. It is sent to the parent on WhatsApp\.$/);
   assert.ok(!cardButton('Request confirmation'), 'nothing more to ask');
-  assert.equal(listItems(card.querySelectorAll('ol')[1]).at(-1), 'Confirmation requestReady to send');
+  assert.equal(listItems(card.querySelectorAll('ol')[1]).at(-1), 'Confirmation requestPending');
   assert.ok(calls('GET', at(RIYA)).length > reads.detail && calls('GET', LIST).length > reads.list,
     'the booking and the list are read again');
 });
@@ -2809,6 +2871,7 @@ test("BDE: sends the request from their own WhatsApp, marks it as sent, then rec
   assert.equal(calls('POST', requestUrl(BDE_BOOKED)).length, 0, 'the retired endpoint is never called');
   assert.match(clean(topDialog().textContent), /Confirmation request marked as sent from your WhatsApp\./);
   assert.match(clean(topDialog().textContent), /Confirmation request: Sent manually by Bde One at 30 Oct 2026, 10:42 AM IST/);
+  assert.equal(topDialog().querySelectorAll('[aria-label="Accepted by Meta; delivery not confirmed."]').length, 0);
   // WhatsApp may still be opened, to nudge the parent; marking again is not offered.
   await click(inSheet('Open WhatsApp'));
   dialog = topDialog();

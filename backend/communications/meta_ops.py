@@ -79,8 +79,8 @@ def _call(method, path, config, **kwargs):
         raise MetaOpsError(f'The call to Meta failed: {exc}') from None
     error = meta_api.error_of(answer)
     if error is not None:
-        raise MetaOpsError(f'Meta refused the call (code {meta_api.error_code(error)}): '
-                           f'{meta_api.error_text(error, config)}')
+        code = meta_api.error_code(error) or meta_api.UNSPECIFIED_ERROR
+        raise MetaOpsError(f'Meta refused the call (code {code}).')
     if not 200 <= answer.status < 300 or not isinstance(answer.body, dict):
         raise MetaOpsError(f'Meta answered HTTP {answer.status} with nothing readable.')
     return answer
@@ -97,6 +97,8 @@ def held_templates(config=None):
     config = config or meta_api.MetaConfig.from_settings()
     if not config.waba_id:
         raise MetaOpsError('COMMUNICATIONS_META_WABA_ID is not set.')
+    if config.waba_problem():
+        raise MetaOpsError(config.waba_problem())
     found, after = {}, None
     for _page in range(TEMPLATE_PAGES):
         params = {'fields': TEMPLATE_FIELDS, 'limit': TEMPLATE_PAGE}
@@ -128,4 +130,6 @@ def submit(item, config=None):
     config = config or meta_api.MetaConfig.from_settings()
     if not config.waba_id:
         raise MetaOpsError('COMMUNICATIONS_META_WABA_ID is not set.')
+    if config.waba_problem():
+        raise MetaOpsError(config.waba_problem())
     return _call('POST', f'{config.waba_id}/message_templates', config, json=item.payload).body

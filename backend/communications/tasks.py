@@ -3,9 +3,10 @@ Scheduled jobs for parent WhatsApp messages (Phase 2B, step 4), run by Celery
 beat (settings.CELERY_BEAT_SCHEDULE). Thin by design: the work lives in
 communications.sending and communications.planner, which these only call.
 
-    dispatch_messages             every minute: Waiting messages checked again
-                                  (the fallback for a change no hook sees), then
-                                  each due Pending message to an allowed number
+    dispatch_messages             every minute: due Pending messages to allowed
+                                  numbers first, then a bounded check of Waiting
+                                  messages (the fallback for a change no hook sees).
+                                  Each due message is
                                   handed to send_message -- which makes every
                                   check again under its locks, the safety gate
                                   included; none at all while sending is off,
@@ -22,9 +23,6 @@ communications.sending and communications.planner, which these only call.
                                   never one whose outcome is unknown; a run
                                   that meets a lock past the outbox's lock
                                   timeout does nothing, the next one does it
-    reconcile_status_updates      every 5 minutes: statuses kept for a message id
-                                  a message now holds applied to it; ones no
-                                  message took within a week forgotten
     process_communication_events  every 15 seconds: the business changes the
                                   outbox recorded applied to the plan, in
                                   order, stuck claims taken back first
@@ -50,7 +48,7 @@ from django.utils import timezone
 
 from bookings.booking_service import BUSY_SQLSTATES
 
-from . import outbox, planner, sending, status_updates
+from . import outbox, planner, sending
 from .safety import SendBlock, sending_block_for_all, sending_problems
 
 logger = logging.getLogger(__name__)
@@ -65,6 +63,9 @@ DISPATCH_TIME_BUDGET = 45
 # Waiting messages one dispatch run checks again at most, per booking type --
 # above all a week's bookings can hold (7 days x 15 slots x 3 seats each).
 REFRESH_BATCH = 1000
+WAITING_REFRESH_SECONDS = 2
+ACK_RECOVERY_BATCH = 40
+ACK_RECOVERY_SECONDS = 2
 
 
 @contextmanager
@@ -107,32 +108,56 @@ def run_dispatch(now=None, time_budget=DISPATCH_TIME_BUDGET):
     fixes the clock for the whole run (tests); otherwise each message is sent
     on the clock as it is then.
     """
-    started = time.monotonic()
+    deadline = time.monotonic() + time_budget
     summary = {'refreshed': 0, 'errors': 0, 'stopped_early': False, 'held_back': ''}
-    try:
-        summary['refreshed'] = planner.refresh_waiting(now or timezone.now(), limit=REFRESH_BATCH)
-    except Exception:  # The check never stops the sending.
-        summary['errors'] += 1
-        logger.exception('WhatsApp dispatch: Waiting messages could not be checked again.')
     outcomes = Counter()
+    attempted = set()
     summary['held_back'] = sending_block_for_all() or ''
     if summary['held_back'] == SendBlock.MISCONFIGURED:
         logger.warning('WhatsApp dispatch: nothing sent, the WhatsApp settings are invalid -- %s',
                        '; '.join(f'{check_id}: {problem}' for check_id, problem in sending_problems()))
-    due = [] if summary['held_back'] else sending.due_message_ids(now or timezone.now(), limit=DISPATCH_BATCH)
-    for message_id in due:
-        if time.monotonic() - started > time_budget:
-            summary['stopped_early'] = True
-            break
+    if not summary['held_back']:
+        _dispatch_due(now, deadline, summary, outcomes, attempted)
+    remaining = deadline - time.monotonic()
+    if remaining > 0:
         try:
-            outcomes[sending.send_message(message_id, now=now).outcome] += 1
-        except Exception:  # One message's trouble never stops the batch.
+            summary['refreshed'] = planner.refresh_waiting(
+                now or timezone.now(), limit=REFRESH_BATCH, time_budget=min(remaining, WAITING_REFRESH_SECONDS),
+            )
+        except Exception as exc:
             summary['errors'] += 1
-            logger.exception('WhatsApp dispatch: message %s could not be sent.', message_id)
+            logger.error('WhatsApp dispatch: Waiting messages could not be checked again (%s).', type(exc).__name__)
+    if summary['refreshed'] and not summary['held_back'] and time.monotonic() < deadline:
+        _dispatch_due(now, deadline, summary, outcomes, attempted)
+    remaining = deadline - time.monotonic()
+    if remaining > 0:
+        try:
+            summary['refreshed'] += planner.refresh_suppressed_acknowledgements(
+                now or timezone.now(), limit=ACK_RECOVERY_BATCH, time_budget=min(remaining, ACK_RECOVERY_SECONDS),
+            )
+        except Exception as exc:
+            summary['errors'] += 1
+            logger.error('WhatsApp dispatch: acknowledgement recovery paused (%s).', type(exc).__name__)
     summary['outcomes'] = dict(outcomes)
     if outcomes or summary['errors'] or summary['refreshed'] or summary['stopped_early']:
         logger.info('WhatsApp dispatch: %s', summary)
     return summary
+
+
+def _dispatch_due(now, deadline, summary, outcomes, attempted):
+    limit = DISPATCH_BATCH - len(attempted)
+    if limit <= 0:
+        return
+    for message_id in sending.due_message_ids(now or timezone.now(), limit=limit, exclude=attempted):
+        if time.monotonic() >= deadline:
+            summary['stopped_early'] = True
+            break
+        attempted.add(message_id)
+        try:
+            outcomes[sending.send_message(message_id, now=now).outcome] += 1
+        except Exception as exc:  # One message's trouble never stops the batch.
+            summary['errors'] += 1
+            logger.error('WhatsApp dispatch: message %s could not be sent (%s).', message_id, type(exc).__name__)
 
 
 @shared_task(name='communications.tasks.recover_stuck_sends')
@@ -168,27 +193,6 @@ def close_expired_communications():
             # ``missed`` counts every task closed: the call reminders closed as done among them.
             logger.info('Expiry sweep: %d task(s) closed, %d message(s) expired.', missed, expired)
         return {'missed': missed, 'expired': expired}
-
-
-@shared_task(name='communications.tasks.reconcile_status_updates')
-def reconcile_status_updates():
-    with single_run('reconcile_status_updates') as only_run:
-        if not only_run:
-            logger.info('Status reconciliation skipped: another run is in progress.')
-            return {'skipped': True}
-        now = timezone.now()
-        applied = purged = 0
-        try:
-            applied = status_updates.reconcile_unmatched(now)
-        except Exception:  # Never stops the purge.
-            logger.exception('Status reconciliation: kept statuses could not be applied.')
-        try:
-            purged = status_updates.purge_unmatched(now)
-        except Exception:
-            logger.exception('Status reconciliation: old kept statuses could not be forgotten.')
-        if applied or purged:
-            logger.info('Status reconciliation: %d kept status(es) applied, %d forgotten.', applied, purged)
-        return {'applied': applied, 'purged': purged}
 
 
 @shared_task(name='communications.tasks.process_communication_events')
