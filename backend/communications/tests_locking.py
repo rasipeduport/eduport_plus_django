@@ -51,7 +51,7 @@ from .models import (
 )
 from .providers.base import SendResult, StatusUpdate
 from .sending import SendOutcome, SendReport, _claim, _finish, recover_stuck_sends, send_message
-from .services import BookingNotUpcoming, RequestNotMarkable, mark_confirmation_request_sent, request_confirmation
+from .services import BookingNotUpcoming, mark_confirmation_request_sent, request_confirmation
 from .status_updates import StatusResult, apply_status_update
 from .tests_planning import MEET_LINK
 from .tests_providers import FakeProvider, use_fake_provider
@@ -164,8 +164,11 @@ class RecordingMeetsClosingTests(LockingTestCase):
     def test_the_parents_answer(self):
         booking = self.book()
         asked, _created = request_confirmation(booking, actor=self.bde, now=NOW)
-        self.record_while(asked, lambda: record_parent_confirmation(
-            booking, ParentConfirmation.CONFIRMED, actor=self.bde, now=NOW))
+        # A worker on the previous release may still be recording a legacy send.
+        with mock.patch.object(sending, 'AUTOMATED_MESSAGE_STEPS',
+                               (*sending.AUTOMATED_MESSAGE_STEPS, Step.CONFIRMATION_REQUEST)):
+            self.record_while(asked, lambda: record_parent_confirmation(
+                booking, ParentConfirmation.CONFIRMED, actor=self.bde, now=NOW))
         self.assertEqual(self.message(booking, Step.PARENT_CONFIRMATION).status, MessageStatus.WAITING)
 
     def test_the_expiry_sweep(self):
@@ -561,8 +564,7 @@ class MarkSentConcurrencyTests(LockingTestCase):
     and row, then the request's -- the order the sender and every booking
     change take them: two marks at once write one record and one log entry; a
     mark that waits for a cancellation sees the booking cancelled; and a mark
-    racing the sender for a request the system was asked to send never lets
-    both win -- the parent gets it once, by hand or from the provider.
+    racing the sender for a legacy Pending request records only the manual send.
     """
 
     def test_two_marks_at_once_write_one_record(self):
@@ -603,7 +605,7 @@ class MarkSentConcurrencyTests(LockingTestCase):
         self.assertEqual(self.run_threads(cancel_slowly, mark), ['cancelled', 'not upcoming'])
         self.assertFalse(Message.objects.filter(demo_booking=booking, template__step=Step.CONFIRMATION_REQUEST).exists())
 
-    def test_a_mark_and_the_sender_never_both_win(self):
+    def test_a_mark_racing_dispatch_is_recorded_as_a_manual_send(self):
         booking = self.book()
         asked, _created = request_confirmation(booking, actor=self.admin, now=NOW)
         together = threading.Barrier(2)
@@ -614,21 +616,11 @@ class MarkSentConcurrencyTests(LockingTestCase):
 
         def mark():
             together.wait(timeout=10)
-            try:
-                return mark_confirmation_request_sent(booking, actor=self.bde, now=NOW)[1]
-            except RequestNotMarkable:
-                return 'not markable'
+            return mark_confirmation_request_sent(booking, actor=self.bde, now=NOW)[1]
 
         sent, marked = self.run_threads(send, mark)
         message = Message.objects.get(pk=asked.pk)
-        if marked is True:
-            # The mark came first: the sender found nothing to send.
-            self.assertIn(sent, (SendOutcome.NOT_PENDING, SendOutcome.BUSY), (sent, marked))
-            self.assertEqual((message.status, message.channel), (MessageStatus.SENT, Channel.MANUAL_WHATSAPP))
-            self.assertEqual(FakeProvider.outbox, [])
-        else:
-            # The sender came first: the provider has it, and the mark changed nothing.
-            self.assertEqual(sent, SendOutcome.QUEUED, (sent, marked))
-            self.assertIn(marked, ('not markable', False))
-            self.assertEqual((message.channel, message.sent_by), (Channel.WHATSAPP, None))
-            self.assertEqual(len(FakeProvider.outbox), 1)
+        self.assertIs(marked, True, (sent, marked))
+        self.assertIn(sent, (SendOutcome.MANUAL_ONLY, SendOutcome.NOT_PENDING, SendOutcome.BUSY))
+        self.assertEqual((message.status, message.channel), (MessageStatus.SENT, Channel.MANUAL_WHATSAPP))
+        self.assertEqual(FakeProvider.outbox, [])

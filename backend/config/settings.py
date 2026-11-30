@@ -622,10 +622,9 @@ except ValueError:
 # Tests only: apply each communication event as it is recorded, in a savepoint
 # of the business transaction (communications.outbox). Never set in a deployment.
 COMMUNICATIONS_OUTBOX_INLINE = False
-# Meta's WhatsApp Cloud API webhook (communications.webhooks): the app secret
-# every callback is signed with, and the token Meta's subscription check
-# presents. Both from the platform's secret store, never a tracked file; while
-# either is unset the webhook refuses everything.
+# Meta delivery-status webhook (communications.webhooks): the app secret signs
+# POST callbacks, and the verify token authenticates the GET subscription check.
+# Read both from the platform's secret store.
 # Stripped: a trailing newline pasted with a secret would make every signature fail without a word.
 COMMUNICATIONS_META_APP_SECRET = env('COMMUNICATIONS_META_APP_SECRET', default='').strip()
 COMMUNICATIONS_META_VERIFY_TOKEN = env('COMMUNICATIONS_META_VERIFY_TOKEN', default='').strip()

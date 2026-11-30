@@ -1,6 +1,6 @@
 """
 The templates Meta must approve before WhatsApp messages can go out -- the
-eight parent messages, in the wording Eduport Plus sends them (the latest version
+six automated messages, in the wording Eduport Plus sends them (the latest version
 of each MessageTemplate), written the way Meta wants them:
 
     manage.py whatsapp_templates               show each: its Meta name, language, text and parameters
@@ -31,14 +31,13 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         expected = meta_ops.expected_templates()
-        if not expected:
-            raise CommandError('There are no message templates (run migrate).')
         if options['status'] or options['submit']:
             self._remote(expected, submit=options['submit'])
             return
         for item in expected:
             if item.broken:
-                self.stdout.write(self.style.ERROR(f'{item.key} (version {item.version}): {" ".join(item.problems)}'))
+                version = f' (version {item.version})' if item.version is not None else ''
+                self.stdout.write(self.style.ERROR(f'{item.key}{version}: {" ".join(item.problems)}'))
                 continue
             if options['json']:
                 self.stdout.write(json.dumps({'template': item.key, 'POST': item.payload}, indent=2, ensure_ascii=False))
