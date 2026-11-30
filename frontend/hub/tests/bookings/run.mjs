@@ -81,7 +81,7 @@ const { mount, act, canOpenPage, homePage, ACTION_LABELS, actionLabel, describeA
   await import(pathToFileURL(bundle).href);
 const { bdeBookingParams, classDateSpan, indianToday, readBdeBookingFilters, rangeLabel, enquiryTimezoneUrl, leadTimezoneUrl,
   TIMEZONE_OPTIONS, listedTimezone, savedTimezoneLabel, showsStudentTime, studentTime, studentTimeState,
-  studentTimezoneLabel } = await import(pathToFileURL(libsBundle).href);
+  studentTimezoneLabel, calendarDay, isoDay, parentReplies, replyLine, replyText } = await import(pathToFileURL(libsBundle).href);
 
 // ------------------------------------------------------------------ helpers
 const clean = (value) => (value || '').replace(/\s+/g, ' ').trim();
@@ -686,6 +686,164 @@ test('Reschedule: a refusal at move time is shown and the slots read again; a bo
   await click(button('Reschedule', topDialog()));
   assert.match(clean(topDialog().textContent), /This booking has already started, so it can no longer be moved\./);
   assert.ok(button('Move booking', topDialog()).disabled);
+});
+
+// ------------------------------------------------- Reschedule: More dates (the calendar)
+// The reschedule window as the API names it, in Indian dates: today is 30 Oct, the calendar reaches 29 Nov.
+const RANGE = { today: '2026-10-30', first: '2026-10-30', last: '2026-11-29', min_lead_minutes: 30 };
+const CAL_OPTIONS = { ...OPTIONS, window: RANGE };
+const DAY_SLOTS = {
+  '2026-10-30': [optionSlot('19:30', { seats_left: 2 })],
+  '2026-11-12': [optionSlot('10:00'), optionSlot('19:30', { bookable: false, unavailable_reason: 'FULL', seats_left: 0 })],
+};
+/** reschedule-options as the API answers it: the date buttons, or with ?date= that one date of the window. */
+const calendarOptions = (entry) => ok(entry.params?.date
+  ? { ...CAL_OPTIONS, dates: [{ date: entry.params.date, slots: DAY_SLOTS[entry.params.date] ?? [] }] }
+  : CAL_OPTIONS);
+const dateButtons = (root = topDialog()) => [...root.querySelectorAll('[aria-label="Dates"] button')];
+// A day of the month shown (never another month's day shown beside it), and whether the calendar refuses it.
+const dayCell = (date) => document.querySelector(`td[data-day="${date}"]:not([data-outside])`);
+const dayDisabled = (date) => dayCell(date).hasAttribute('data-disabled');
+const optionCalls = () => calls('GET', at(RIYA, 'reschedule-options/'));
+
+/** Open More dates (the last date option), turn to `date`'s month and pick it. */
+async function pickCalendarDate(date) {
+  await click(dateButtons().at(-1));
+  for (let turn = 0; turn < 2 && !dayCell(date); turn += 1) await click(button('Go to the Next Month'));
+  for (let turn = 0; turn < 2 && !dayCell(date); turn += 1) await click(button('Go to the Previous Month'));
+  assert.ok(dayCell(date), `no ${date} in the calendar`);
+  await click(dayCell(date).querySelector('button'));
+}
+
+test('Reschedule: the date helpers keep an Indian date as it is, whatever the device zone', () => {
+  for (const value of ['2026-10-30', '2026-11-29', '2026-12-31', '2027-01-01', '2026-03-29', '2026-11-01']) {
+    assert.equal(isoDay(calendarDay(value)), value);
+  }
+  assert.equal(calendarDay('not a date'), undefined);
+  assert.equal(calendarDay(''), undefined);
+  // Local midnight of 24 Nov is still 24 Nov, even where toISOString() would call it the 23rd.
+  assert.equal(isoDay(new Date(2026, 10, 24)), '2026-11-24');
+});
+
+test('Reschedule: More dates closes the date buttons, opens a calendar of the API window, and a date beyond the buttons reads its own times', async () => {
+  serve({
+    [`GET ${LIST}`]: list([RIYA]),
+    [`GET ${at(RIYA)}`]: detail(RIYA, { actions: CAN_ALL }),
+    [`GET ${at(RIYA, 'reschedule-options/')}`]: calendarOptions,
+    [`POST ${at(RIYA, 'reschedule/')}`]: () => ok({ booking: detail(MOVED), previous: { id: RIYA.id, status: 'RESCHEDULED' },
+      tutor: { carried_over: true, tutor: { id: 't-a', full_name: 'Tutor A' }, reason: null } }),
+    [`GET ${at(MOVED)}`]: detail(MOVED),
+  });
+  await open(`/bookings?booking=${RIYA.id}`, ADMIN);
+  await click(button('Reschedule', topDialog()));
+  const dialog = topDialog();
+  // The date buttons as they were, then More dates last.
+  assert.deepEqual(dateButtons(dialog).map((b) => clean(b.textContent)), ['Sat, 31 Oct(1)', 'Mon, 2 Nov(1)', 'More dates']);
+  assert.equal(optionCalls().length, 1);
+
+  await click(dateButtons(dialog).at(-1));
+  // Today and the limits are the API's Indian dates, never this device's clock.
+  assert.equal(document.querySelector('td[data-today]')?.getAttribute('data-day'), '2026-10-30');
+  assert.ok(dayDisabled('2026-10-29'), 'a past date is disabled');
+  assert.ok(!dayDisabled('2026-10-30'), 'today may be picked');
+  assert.ok(!dayDisabled('2026-10-31'));
+  assert.equal(button('Go to the Previous Month').getAttribute('aria-disabled'), 'true', 'no month before today');
+  await click(button('Go to the Next Month'));
+  assert.ok(!dayDisabled('2026-11-29'), '30 days on may be picked');
+  assert.ok(dayDisabled('2026-11-30'), 'beyond 30 days is disabled');
+  assert.equal(button('Go to the Next Month').getAttribute('aria-disabled'), 'true', 'no month past the window');
+  await click(dayCell('2026-11-12').querySelector('button'));
+
+  // The date is read on its own, the same API with ?date=, and named on the button.
+  assert.deepEqual(optionCalls().map((entry) => entry.params?.date ?? null), [null, '2026-11-12']);
+  assert.deepEqual(dateButtons().map((b) => clean(b.textContent)), ['Sat, 31 Oct(1)', 'Mon, 2 Nov(1)', 'Thu, 12 Nov']);
+  assert.ok(!radio('10:00 AM').disabled);
+  assert.ok(radio('7:30 PM').disabled && clean(choice('7:30 PM').textContent).includes('Fully booked'));
+  await click(radio('10:00 AM'));
+  await click(radio('Tutor unavailable'));
+  assert.ok(!clean(topDialog().textContent).includes('not notified automatically'), 'not today: no notice');
+  await click(button('Move booking', topDialog()));
+  assert.deepEqual(calls('POST', at(RIYA, 'reschedule/')).map((entry) => entry.data),
+    [{ date: '2026-11-12', time: '10:00', reason: 'TUTOR_UNAVAILABLE' }]);
+});
+
+test('Reschedule: today from the calendar brings the same-day notice; a button date picked there is that button; a refusal reads the date again', async () => {
+  serve({
+    [`GET ${LIST}`]: list([RIYA]),
+    [`GET ${at(RIYA)}`]: detail(RIYA, { actions: CAN_ALL }),
+    [`GET ${at(RIYA, 'reschedule-options/')}`]: calendarOptions,
+    [`POST ${at(RIYA, 'reschedule/')}`]: () => fail(409, { error: 'SLOT_TOO_SOON',
+      message: 'That time starts in less than 30 minutes, or has already started. Please choose a later time.' }),
+  });
+  await open(`/bookings?booking=${RIYA.id}`, ADMIN);
+  await click(button('Reschedule', topDialog()));
+
+  // A date the buttons hold, picked in the calendar, is that button: nothing more is read.
+  await pickCalendarDate('2026-11-02');
+  assert.equal(optionCalls().length, 1);
+  assert.equal(clean(dateButtons().at(-1).textContent), 'More dates');
+  assert.equal(dateButtons()[1].getAttribute('aria-pressed'), 'true');
+  assert.match(clean(choice('7:30 PM').textContent), /1 seat left/);
+
+  await pickCalendarDate('2026-10-30');
+  assert.equal(clean(dateButtons().at(-1).textContent), 'Fri, 30 Oct');
+  assert.deepEqual(dateButtons().slice(0, 2).map((b) => b.getAttribute('aria-pressed')), ['false', 'false']);
+  assert.ok(!clean(topDialog().textContent).includes('not notified automatically'), 'no notice before a time is chosen');
+  await click(radio('7:30 PM'));
+  assert.match(clean(topDialog().textContent),
+    /The parent and tutor are not notified automatically about this schedule change\. Please contact them and confirm their availability before proceeding\./);
+  await click(radio('Parent asked to move'));
+  await click(button('Move booking', topDialog()));
+  assert.deepEqual(calls('POST', at(RIYA, 'reschedule/')).map((entry) => entry.data),
+    [{ date: '2026-10-30', time: '19:30', reason: 'PARENT_REQUEST' }]);
+  assert.match(clean(topDialog().textContent), /That time starts in less than 30 minutes/);
+  // Read again, the buttons and the picked date alike; the date stays shown, the time is cleared.
+  assert.deepEqual(optionCalls().map((entry) => entry.params?.date ?? null), [null, '2026-10-30', null, '2026-10-30']);
+  assert.equal(clean(dateButtons().at(-1).textContent), 'Fri, 30 Oct');
+  assert.ok(button('Move booking', topDialog()).disabled);
+  assert.ok(!clean(topDialog().textContent).includes('not notified automatically'));
+});
+
+test('Reschedule: only the latest calendar date is shown; a slow earlier answer is dropped; a failed one can be tried again', async () => {
+  const slow = deferred();
+  let failOnce = true;
+  serve({
+    [`GET ${LIST}`]: list([RIYA]),
+    [`GET ${at(RIYA)}`]: detail(RIYA, { actions: CAN_ALL }),
+    [`GET ${at(RIYA, 'reschedule-options/')}`]: (entry) => {
+      if (entry.params?.date === '2026-11-20') return slow.promise.then(() => calendarOptions(entry));
+      if (entry.params?.date === '2026-11-21' && failOnce) {
+        failOnce = false;
+        return fail(503, { error: 'CAPACITY_CHECK_UNAVAILABLE', message: 'Could not check this slot right now. Please try again.' });
+      }
+      return calendarOptions(entry);
+    },
+  });
+  await open(`/bookings?booking=${RIYA.id}`, ADMIN);
+  await click(button('Reschedule', topDialog()));
+  await pickCalendarDate('2026-11-20');
+  assert.equal(topDialog().querySelector('fieldset[aria-busy="true"]') !== null, true, 'its times are loading');
+  await pickCalendarDate('2026-11-12');
+  slow.resolve();
+  await settle();
+  assert.equal(clean(dateButtons().at(-1).textContent), 'Thu, 12 Nov');
+  assert.ok(choice('10:00 AM') && !radio('10:00 AM').disabled, 'the 12th is shown, not the 20th');
+
+  await pickCalendarDate('2026-11-21');
+  assert.match(clean(topDialog().textContent), /Could not check this slot right now\. Please try again\./);
+  await click(button('Try again', topDialog()));
+  assert.match(clean(topDialog().textContent), /No time can be chosen on this date\./);
+});
+
+test('Reschedule: with no window from the API there is no More dates; the buttons work as before', async () => {
+  serve({
+    [`GET ${LIST}`]: list([RIYA]),
+    [`GET ${at(RIYA)}`]: detail(RIYA, { actions: CAN_ALL }),
+    [`GET ${at(RIYA, 'reschedule-options/')}`]: OPTIONS,
+  });
+  await open(`/bookings?booking=${RIYA.id}`, ADMIN);
+  await click(button('Reschedule', topDialog()));
+  assert.deepEqual(dateButtons().map((b) => clean(b.textContent)), ['Sat, 31 Oct(1)', 'Mon, 2 Nov(1)']);
 });
 
 test('Cancel: a reason from the list, No-show only once the scheduled time has passed; then a fresh list', async () => {
@@ -2251,7 +2409,8 @@ test("BDE: each booking shows the parent's answer and opens its communication in
   const sheet = clean(topDialog().textContent);
   // The booking in the header, the parent's answer first, then the workflow beside the messages.
   for (const part of ['CommunicationRiya', 'Demo class', 'Sat, 31 Oct · 7:30 PM IST', 'Booked', 'Booking ID B-1',
-    'Parent confirmationConfirmedRecorded 29 Oct 2026, 4:00 PM IST by Bde One', 'Pre-activity BDE callPendingDue 31 Oct 2026, 7:30 PM IST',
+    'Parent confirmationConfirmedRecorded 29 Oct 2026, 4:00 PM IST by Bde One',
+    'Pre-activity BDE reminderReminder triggeredReminder at 31 Oct 2026, 7:15 PM IST',
     'Waiting for: Tutor assigned, Tutor Meet link']) {
     assert.ok(sheet.includes(part), `the sheet shows ${part}`);
   }
@@ -2262,13 +2421,13 @@ test("BDE: each booking shows the parent's answer and opens its communication in
     'Initial acknowledgementSentSent · 28 Oct 2026, 2:31 PM ISTRead · 28 Oct 2026, 2:40 PM IST',
     'Confirmation requestFailedTime ran out 31 Oct 2026, 7:30 PM ISTMessage failed · 29 Oct 2026, 1:31 PM IST',
     'Current stepConfirmed messageOverdueDue 31 Oct 2026, 7:30 PM ISTWaiting for: Tutor assigned, Tutor Meet link',
-    'Pre-activity BDE callPendingDue 31 Oct 2026, 7:30 PM IST',
+    'Pre-activity BDE reminderReminder triggeredReminder at 31 Oct 2026, 7:15 PM IST',
     'After-activity messageScheduledAfter the class',
   ]);
   assert.equal(timeline.querySelector('[aria-current="step"]'), timeline.children[2]);
-  // Messages first, the failed one saying so in its row; the call and the tasks a tab away.
+  // Messages first, the failed one saying so in its row; the tasks a tab away -- no call outcomes anywhere.
   assert.deepEqual([...topDialog().querySelectorAll('[role="tab"]')].map((element) => clean(element.textContent)),
-    ['Messages3', 'Call Outcomes', 'Task Details5']);
+    ['Messages3', 'Replies0', 'Task Details5']);
   const failedRow = listItems(topDialog().querySelectorAll('ol')[1])[1];
   assert.match(failedRow, /^Confirmation requestFailedPermanent delivery failure: Message undeliverable \(131026\)WhatsApp · 29 Oct 2026, 1:31 PM IST/);
   assert.ok(!globalThis.__bookingsApi.calls.some((entry) => entry.url.startsWith('/api/bookings/')), "the administrators' routes are never called");
@@ -2279,33 +2438,260 @@ test("BDE: each booking shows the parent's answer and opens its communication in
   assert.deepEqual(Object.fromEntries(new URLSearchParams(page.location().search)), { tab: 'bookings' }, 'back on the Bookings tab');
 });
 
-test('BDE: the pre-activity call reminds from 15 minutes before the start, then reads Done, with nothing to record on it', async () => {
+test('BDE: the pre-activity BDE reminder reads as a reminder -- scheduled, then triggered -- never as a call made or missed', async () => {
   const at = (minutes) => new Date(Date.now() + minutes * 60000).toISOString();
-  const withCall = (booking, call) => {
+  const withCall = (booking, call, bookingFields = {}) => {
     const data = communication(booking);
-    return { ...data, tasks: data.tasks.map((task) => (task.step === 'PRE_ACTIVITY_CALL' ? { ...task, ...call } : task)) };
+    return { ...data, booking: { ...data.booking, ...bookingFields },
+      tasks: data.tasks.map((task) => (task.step === 'PRE_ACTIVITY_CALL' ? { ...task, ...call } : task)) };
   };
   const diagnostic = { ...BDE_BOOKED, id: 'b-3', booking_type: 'DIAGNOSTIC' };
+  const reminded = /^Pre-activity BDE reminderReminder triggeredReminder at \d{1,2} \w{3} \d{4}, .+ IST$/;
+  const past = { active_from: at(-30), due_at: at(-15) };
   const cases = [
-    // 15 minutes before, for a Demo and a Diagnostic alike.
-    [BDE_BOOKED, { active_from: at(0), due_at: at(15) }, 'Pre-activity BDE callPendingCall parent – Demo starts in 15 minutes.'],
-    [diagnostic, { active_from: at(-14), due_at: at(1) }, 'Pre-activity BDE callPendingCall parent – Diagnostic starts in 1 minute.'],
-    // Not yet: its time only.
-    [BDE_BOOKED, { active_from: at(5), due_at: at(20) }, /^Pre-activity BDE callScheduledDue \d{1,2} \w{3} \d{4}, .+ IST$/],
-    // Done at the start, by the backend: never Missed, never Overdue.
-    [BDE_BOOKED, { active_from: at(-30), due_at: at(-15), status: 'DONE', status_label: 'Done', resolution: 'REMINDED',
-      resolution_label: 'Reminder complete', resolved_at: '2026-10-31T14:00:00+00:00' },
-    'Pre-activity BDE callCompletedReminder complete · 31 Oct 2026, 7:30 PM IST'],
+    // From 15 minutes before, for a Demo and a Diagnostic alike: call the parent, the class starts soon.
+    [BDE_BOOKED, { active_from: at(0), due_at: at(15) },
+      'Pre-activity BDE reminderReminder triggeredCall parent – Demo starts in 15 minutes.'],
+    [diagnostic, { active_from: at(-14), due_at: at(1) },
+      'Pre-activity BDE reminderReminder triggeredCall parent – Diagnostic starts in 1 minute.'],
+    // Not yet: when it will show.
+    [BDE_BOOKED, { active_from: at(5), due_at: at(20) }, /^Pre-activity BDE reminderScheduledReminder at \d{1,2} \w{3} \d{4}, .+ IST$/],
+    // Closed by the backend at the start: a reminder that was triggered, nothing more.
+    [BDE_BOOKED, { ...past, status: 'DONE', status_label: 'Done', resolution: 'REMINDED', resolution_label: 'Reminder complete',
+      resolved_at: at(-15) }, reminded],
+    // Closed before as Missed, or with an outcome a BDE recorded then: never shown as Missed or Completed.
+    [BDE_BOOKED, { ...past, status: 'MISSED', status_label: 'Missed', resolved_at: at(-15) }, reminded],
+    [BDE_BOOKED, { ...past, status: 'DONE', status_label: 'Done', resolution: 'CALLED', resolution_label: 'Called',
+      resolved_at: at(-20), resolved_by: BDE_ONE }, reminded],
+    // Its booking moved: cancelled with it.
+    [BDE_BOOKED, { active_from: at(30), due_at: at(45), status: 'CANCELLED', status_label: 'Cancelled',
+      resolution: 'BOOKING_RESCHEDULED', resolution_label: 'Booking rescheduled', resolved_at: '2026-10-30T10:00:00+00:00' },
+    'Pre-activity BDE reminderCancelledBooking rescheduled · 30 Oct 2026, 3:30 PM IST'],
+    // Started by its tutor before the reminder's time: it never showed.
+    [BDE_BOOKED, { active_from: at(-10), due_at: at(5) }, 'Pre-activity BDE reminderNot neededThe class started before the reminder time',
+      { started_at: at(-12), activity_state: 'IN_PROGRESS' }],
   ];
-  for (const [booking, call, line] of cases) {
-    serve({ [`GET ${ENQUIRY_URL}`]: enquiry([booking]), [`GET ${commsUrl(booking)}`]: withCall(booking, call) });
+  for (const [booking, call, line, bookingFields] of cases) {
+    serve({ [`GET ${ENQUIRY_URL}`]: enquiry([booking]), [`GET ${commsUrl(booking)}`]: withCall(booking, call, bookingFields) });
     const page = await open(`/enquiries/lead-1?booking=${booking.id}&booking_type=${booking.booking_type}`, BDE_COMMS);
     const [steps] = topDialog().querySelectorAll('ol');
     if (line instanceof RegExp) assert.match(listItems(steps)[3], line);
     else assert.equal(listItems(steps)[3], line);
+    assert.ok(!/Missed|Completed|Called|Done/.test(listItems(steps)[3]), 'never whether the BDE called');
     assert.equal(steps.querySelectorAll('button').length, 0, 'nothing to act on in the steps');
     await page.unmount();
   }
+});
+
+const replies = [
+  { id: 'reply-1', message_type: 'text', text: 'Yes, we confirm.\nSee you Saturday', sent_at: '2026-10-29T10:00:00+00:00',
+    received_at: '2026-10-29T10:00:05+00:00', in_reply_to: { id: 'msg-CONFIRMATION_REQUEST', step: 'CONFIRMATION_REQUEST', step_label: 'Confirmation request' } },
+  { id: 'reply-2', message_type: 'image', text: '', sent_at: null, received_at: '2026-10-29T10:05:00+00:00', in_reply_to: null },
+  { id: 'reply-3', message_type: 'text', text: '<b>not markup</b>', sent_at: '2026-10-29T10:06:00+00:00',
+    received_at: '2026-10-29T10:06:01+00:00', in_reply_to: null },
+];
+
+test("Replies: what the parent wrote back is read in its own tab, newest last, in IST, as text -- and nothing is acted on", async () => {
+  serve({
+    [`GET ${ENQUIRY_URL}`]: enquiry([{ ...BDE_BOOKED, parent_confirmation: 'AWAITING' }]),
+    [`GET ${commsUrl(BDE_BOOKED)}`]: communication(BDE_BOOKED, { replies }),
+  });
+  await open('/enquiries/lead-1?tab=bookings', BDE_COMMS);
+  await click(button('Communication for the demo class on Sat, 31 Oct · 7:30 PM IST'));
+  assert.deepEqual([...topDialog().querySelectorAll('[role="tab"]')].map((element) => clean(element.textContent)),
+    ['Messages3', 'Replies3', 'Task Details5']);
+  await mouseDown(tab('Replies3'));
+  const panel = topDialog().querySelector('[role="tabpanel"][data-state="active"]');
+  assert.deepEqual([...panel.querySelectorAll('li')].map((item) => clean(item.textContent)), [
+    'Yes, we confirm. See you Saturday29 Oct 2026, 3:30 PM IST · Reply to the confirmation request',
+    'Sent a photo.29 Oct 2026, 3:35 PM IST',
+    '<b>not markup</b>29 Oct 2026, 3:36 PM IST',
+  ]);
+  // Text, never markup; and reading a reply writes nothing.
+  assert.equal(panel.querySelector('b'), null);
+  assert.ok(globalThis.__bookingsApi.calls.every((entry) => entry.method === 'GET'), 'nothing but reads');
+});
+
+test('Replies: none yet says so, and an API that sends no replies shows an empty tab', async () => {
+  serve({
+    [`GET ${ENQUIRY_URL}`]: enquiry([{ ...BDE_BOOKED, parent_confirmation: 'AWAITING' }]),
+    [`GET ${commsUrl(BDE_BOOKED)}`]: communication(BDE_BOOKED),
+  });
+  await open('/enquiries/lead-1?tab=bookings', BDE_COMMS);
+  await click(button('Communication for the demo class on Sat, 31 Oct · 7:30 PM IST'));
+  await mouseDown(tab('Replies0'));
+  assert.match(clean(topDialog().querySelector('[role="tabpanel"][data-state="active"]').textContent), /The parent has not replied on WhatsApp\./);
+});
+
+test("Replies: an administrator reads them in the booking workspace's Communication tab too -- as text, in IST, nothing sent", async () => {
+  serve({ [`GET ${at(RIYA)}`]: detail(RIYA), [`GET ${commsUrl(RIYA)}`]: communication(RIYA, { replies }) });
+  await open(`/bookings/demo/${RIYA.id}`, COMMS_ADMIN);
+  await mouseDown(tab('Communication'));
+  assert.deepEqual([...document.querySelectorAll('[role="tab"]')].map((element) => clean(element.textContent)).filter((name) => /^(Messages|Replies|Task Details)/.test(name)),
+    ['Messages3', 'Replies3', 'Task Details5']);
+  await mouseDown(tab('Replies3'));
+  const panel = document.getElementById(tab('Replies3').getAttribute('aria-controls'));
+  assert.deepEqual([...panel.querySelectorAll('li')].map((item) => clean(item.textContent)), [
+    'Yes, we confirm. See you Saturday29 Oct 2026, 3:30 PM IST · Reply to the confirmation request',
+    'Sent a photo.29 Oct 2026, 3:35 PM IST',
+    '<b>not markup</b>29 Oct 2026, 3:36 PM IST',
+  ]);
+  assert.equal(panel.querySelector('b'), null, 'text, never markup');
+  assert.equal(calls('GET', commsUrl(RIYA)).length, 1, 'the replies come with the communication: no request of their own');
+  assert.ok(globalThis.__bookingsApi.calls.every((entry) => entry.method === 'GET'), 'only reads');
+});
+
+test('Replies: an administrator whose API sends none sees an empty tab saying so', async () => {
+  serve({ [`GET ${at(RIYA)}`]: detail(RIYA), [`GET ${commsUrl(RIYA)}`]: communication(RIYA) });
+  await open(`/bookings/demo/${RIYA.id}`, COMMS_ADMIN);
+  await mouseDown(tab('Communication'));
+  await mouseDown(tab('Replies0'));
+  const panel = document.getElementById(tab('Replies0').getAttribute('aria-controls'));
+  assert.match(clean(panel.textContent), /The parent has not replied on WhatsApp\./);
+});
+
+test('Replies: without accounts.view_all_communications there is no Communication tab, so no replies, and no request for them', async () => {
+  serve({ [`GET ${at(RIYA)}`]: detail(RIYA), [`GET ${commsUrl(RIYA)}`]: communication(RIYA, { replies }) });
+  await open(`/bookings/demo/${RIYA.id}`, ADMIN);
+  assert.equal(tab('Communication'), undefined);
+  assert.equal(calls('GET', commsUrl(RIYA)).length, 0);
+  assert.ok(!bodyText().includes('Yes, we confirm'), 'no reply text anywhere on the page');
+});
+
+test('Replies: a communication that cannot be read says so and offers Try again -- no replies are shown or guessed', async () => {
+  let failing = true;
+  serve({
+    [`GET ${ENQUIRY_URL}`]: enquiry([{ ...BDE_BOOKED, parent_confirmation: 'AWAITING' }]),
+    [`GET ${commsUrl(BDE_BOOKED)}`]: () => (failing ? fail(500, {}) : ok(communication(BDE_BOOKED, { replies }))),
+  });
+  await open('/enquiries/lead-1?tab=bookings', BDE_COMMS);
+  await click(button('Communication for the demo class on Sat, 31 Oct · 7:30 PM IST'));
+  assert.match(clean(topDialog().textContent), /Could not load this booking's communication\.Try again/);
+  assert.equal(tab('Replies3'), undefined, 'no tabs, so no replies, while it cannot be read');
+  failing = false;
+  await click(button('Try again', topDialog()));
+  assert.ok(tab('Replies3'), 'after Try again the replies are there');
+});
+
+// What the API sends for the message a reply answers (backend communications.overview _reply): { id, step, step_label }, or null.
+const SENT_AT = '2026-10-29T10:00:00+00:00';
+const REPLY_TIME = '29 Oct 2026, 3:30 PM IST';
+
+test('Replies: the helpers read the exact { id, step, step_label } the API sends for the message a reply answers, or null', () => {
+  const answered = (step, step_label) => ({ id: 'm-1', step, step_label });
+  for (const [step, label, words] of [
+    ['ACKNOWLEDGEMENT', 'Initial acknowledgement', 'initial acknowledgement'],
+    ['CONFIRMATION_REQUEST', 'Confirmation request', 'confirmation request'],
+    ['PARENT_CONFIRMATION', 'Parent confirmation', 'confirmed message'], // the Hub names this step as it always has
+    ['AFTER_ACTIVITY', 'After-activity message', 'after-activity message'],
+  ]) assert.equal(replyLine({ sent_at: SENT_AT, in_reply_to: answered(step, label) }), `${REPLY_TIME} · Reply to the ${words}`, step);
+  assert.equal(replyLine({ sent_at: SENT_AT, in_reply_to: null }), REPLY_TIME, 'not a reply to one of ours: just the time');
+  // A step the Hub has no name for yet: the API's own label -- or, with none, its own code.
+  assert.equal(replyLine({ sent_at: SENT_AT, in_reply_to: answered('NEW_STEP', 'New step') }), `${REPLY_TIME} · Reply to the new step`);
+  assert.equal(replyLine({ sent_at: SENT_AT, in_reply_to: { id: 'm-1', step: 'NEW_STEP' } }), `${REPLY_TIME} · Reply to the new_step`);
+});
+
+test('Replies: missing or incomplete information about the answered message never throws and never invents a step', () => {
+  const incomplete = {
+    'only an id': { id: 'm-1' }, 'an empty object': {}, 'a blank step and label': { step: '', step_label: '' },
+    'a blank label': { step_label: '   ' }, 'a label that is not text': { step_label: {} },
+    'a step that is not text': { step: {}, step_label: null }, 'a step named like an object property': { step: '__proto__' },
+    'a bare string': 'CONFIRMATION_REQUEST', 'a number': 42, 'a list': ['CONFIRMATION_REQUEST'], 'true': true, 'undefined': undefined,
+  };
+  for (const [name, value] of Object.entries(incomplete)) {
+    assert.doesNotThrow(() => replyLine({ sent_at: SENT_AT, in_reply_to: value }), name);
+    assert.equal(replyLine({ sent_at: SENT_AT, in_reply_to: value }), REPLY_TIME, `${name}: it shows the time and nothing it cannot back up`);
+  }
+});
+
+test('Replies: a reply with little in it still reads sensibly -- no time, no text, an odd type -- and nothing throws', () => {
+  for (const nothing of [undefined, null, {}, 'a string', 7]) {
+    assert.doesNotThrow(() => replyLine(nothing));
+    assert.doesNotThrow(() => replyText(nothing));
+  }
+  assert.equal(replyLine({}), '');
+  assert.equal(replyLine({ sent_at: 'not a date', received_at: 'x' }), '', 'an unreadable time is left out');
+  assert.equal(replyLine({ sent_at: null, received_at: '2026-10-29T10:05:00+00:00' }), '29 Oct 2026, 3:35 PM IST', 'received_at when no sent_at');
+  assert.equal(replyText({ text: null, message_type: 'image' }), 'Sent a photo.');
+  assert.equal(replyText({ text: 123, message_type: 'text' }), 'Sent a message.', 'text must be text');
+  assert.equal(replyText({ text: '', message_type: '__proto__' }), 'Sent a message.', 'a type named like an object property');
+  assert.equal(replyText({}), 'Sent a message.');
+  assert.equal(replyText({ text: 'hello', message_type: 'image' }), 'hello', 'what was written wins');
+});
+
+test('Replies: only a list of objects is read as the replies', () => {
+  for (const communication of [undefined, null, {}, { replies: null }, { replies: {} }, { replies: 'oops' }, { replies: 7 }]) {
+    assert.deepEqual(parentReplies(communication), [], JSON.stringify(communication));
+  }
+  const ok = { id: 'r', text: 'ok' };
+  assert.deepEqual(parentReplies({ replies: [null, ok, 3, 'x', undefined, ok] }), [ok, ok], 'what is not an object is dropped');
+});
+
+test('Replies: a reply whose answered message is missing or incomplete is still shown, and the page and its other tabs stay up', async () => {
+  const at = (minute) => `2026-10-29T10:0${minute}:00+00:00`;
+  const sparse = [
+    { id: 'p1', message_type: 'text', text: 'only an id', sent_at: at(0), received_at: null, in_reply_to: { id: 'm-1' } },
+    { id: 'p2', message_type: 'text', text: 'an empty object', sent_at: at(1), received_at: null, in_reply_to: {} },
+    { id: 'p3', message_type: 'text', text: 'a bare string', sent_at: at(2), received_at: null, in_reply_to: 'CONFIRMATION_REQUEST' },
+    { id: 'p4', message_type: 'text', text: 'a step the Hub does not know', sent_at: at(3), received_at: null,
+      in_reply_to: { id: 'm-2', step: 'NEW_STEP', step_label: 'New step' } },
+    null,
+    { id: 'p5', message_type: 'image', text: null, sent_at: null, received_at: null, in_reply_to: null },
+    { message_type: 'text', text: 'no id, no times' },
+  ];
+  serve({
+    [`GET ${ENQUIRY_URL}`]: enquiry([{ ...BDE_BOOKED, parent_confirmation: 'AWAITING' }]),
+    [`GET ${commsUrl(BDE_BOOKED)}`]: communication(BDE_BOOKED, { replies: sparse }),
+  });
+  await open('/enquiries/lead-1?tab=bookings', BDE_COMMS);
+  await click(button('Communication for the demo class on Sat, 31 Oct · 7:30 PM IST'));
+  // The null entry is not a reply: six of the seven count.
+  assert.deepEqual([...topDialog().querySelectorAll('[role="tab"]')].map((element) => clean(element.textContent)),
+    ['Messages3', 'Replies6', 'Task Details5']);
+  await mouseDown(tab('Replies6'));
+  const panel = document.getElementById(tab('Replies6').getAttribute('aria-controls'));
+  assert.deepEqual([...panel.querySelectorAll('li')].map((item) => clean(item.textContent)), [
+    'only an id29 Oct 2026, 3:30 PM IST',
+    'an empty object29 Oct 2026, 3:31 PM IST',
+    'a bare string29 Oct 2026, 3:32 PM IST',
+    'a step the Hub does not know29 Oct 2026, 3:33 PM IST · Reply to the new step',
+    'Sent a photo.',
+    'no id, no times',
+  ]);
+  // Nothing crashed: the other tabs of the same sheet still work.
+  await mouseDown(tab('Messages3'));
+  assert.match(clean(document.getElementById(tab('Messages3').getAttribute('aria-controls')).textContent), /Initial acknowledgement/);
+  await mouseDown(tab('Task Details5'));
+  assert.match(clean(document.getElementById(tab('Task Details5').getAttribute('aria-controls')).textContent), /Pre-activity BDE reminder/);
+});
+
+test('Replies: an administrator whose API sends replies as something other than a list sees an empty tab, not a broken page', async () => {
+  for (const replies of ['not a list', {}, [null], 7]) {
+    serve({ [`GET ${at(RIYA)}`]: detail(RIYA), [`GET ${commsUrl(RIYA)}`]: communication(RIYA, { replies }) });
+    await open(`/bookings/demo/${RIYA.id}`, COMMS_ADMIN);
+    await mouseDown(tab('Communication'));
+    await mouseDown(tab('Replies0'));
+    assert.match(clean(document.getElementById(tab('Replies0').getAttribute('aria-controls')).textContent),
+      /The parent has not replied on WhatsApp\./, JSON.stringify(replies));
+    assert.ok(tab('Messages3') && tab('Task Details5'), `the other tabs are still there (${JSON.stringify(replies)})`);
+  }
+});
+
+test('BDE: Task Details shows the pre-activity BDE reminder as a reminder -- whose, when it shows, when the class starts', async () => {
+  serve({ [`GET ${ENQUIRY_URL}`]: enquiry([BDE_BOOKED]), [`GET ${commsUrl(BDE_BOOKED)}`]: communication(BDE_BOOKED) });
+  await open(`/enquiries/lead-1?booking=${BDE_BOOKED.id}&booking_type=DEMO`, BDE_COMMS);
+  await mouseDown(tab('Task Details5'));
+  const cards = [...topDialog().querySelectorAll('[role="tabpanel"] li')].map((element) => clean(element.textContent));
+  assert.equal(cards.length, 5);
+  const reminder = cards.find((card) => card.startsWith('Pre-activity BDE reminder'));
+  assert.equal(reminder, 'Pre-activity BDE reminderReminder triggeredAssigned BDEBde OneReminder time31 Oct 2026, 7:15 PM IST'
+    + "Class start time31 Oct 2026, 7:30 PM ISTReminder typeCall reminder in the BDE's Follow-ups");
+  for (const word of ['Outcome', 'Resolution', 'Resolved', 'Window closes', 'Missed', 'Completed']) {
+    assert.ok(!reminder.includes(word), `no ${word} on the reminder`);
+  }
+  // The message steps keep their task details as before.
+  assert.match(cards.find((card) => card.startsWith('Initial acknowledgement')),
+    /^Initial acknowledgementDoneOwnerBDE · Bde One.*ResolutionAccepted by the provider/);
 });
 
 test('BDE: no Confirmation column, Communication or request for one without accounts.view_own_lead_communications', async () => {
@@ -2350,17 +2736,28 @@ test("History: the parent's answer to the confirmation request, with why they di
 });
 
 // ------------------------------------------------ the parent's confirmation (Phase 3.2)
-// Asking the parent to confirm and recording their answer, where the API's `actions` offer them.
+// Sending the confirmation request from the BDE's own WhatsApp -- Open WhatsApp, then Mark as sent -- and
+// recording the parent's answer, where the API's `actions` offer them. The Hub never has the request sent
+// for it (POST …/confirmation-request/ answers 410).
 const AWAITING = { parent_confirmation: { status: 'AWAITING', label: 'Awaiting confirmation', at: null, by: null, reason: null } };
 const askable = (booking, extra = {}) => communication(booking, { ...AWAITING,
-  actions: { request_confirmation: true, record_confirmation: true }, ...extra });
+  actions: { open_whatsapp: true, mark_request_sent: true, record_confirmation: true }, ...extra });
 const previewUrl = (booking) => `${commsUrl(booking)}preview/`;
 const requestUrl = (booking) => `${commsUrl(booking)}confirmation-request/`;
+const markUrl = (booking) => `${commsUrl(booking)}confirmation-request/mark-sent/`;
 const answerUrl = (booking) => `${commsUrl(booking)}parent-confirmation/`;
 const READY_PREVIEW = { step: 'CONFIRMATION_REQUEST', step_label: 'Confirmation request', ready: true,
-  text: "Hi Sir/Ma'am,\n\nYour child's Demo class is scheduled for *Sat, 31 Oct 2026 at 7:30 PM IST*.\n\n*Bde One*",
-  requirements: [{ code: 'BOOKING_ACTIVE', label: 'Booking still upcoming and not started', met: true }, { code: 'BDE_CONTACT', label: "BDE's name and mobile number", met: true }] };
+  text: "Hi Sir/Ma'am,\n\nYour child's Demo class is scheduled for *Sat, 31 Oct 2026 at 7:30 PM IST* & we await your reply?\n\n*Bde One*",
+  requirements: [{ code: 'BOOKING_ACTIVE', label: 'Booking still upcoming and not started', met: true }, { code: 'BDE_CONTACT', label: "BDE's name and mobile number", met: true }],
+  whatsapp_number: '971501234567', signed_by: BDE_ONE, signed_by_caller: true };
 const ASKED = commMessage('CONFIRMATION_REQUEST', 'Confirmation request', { created_by: BDE_ONE });
+// Sent from the BDE's own WhatsApp and marked so: Sent, by them, at 10:42 AM IST -- never delivered or read.
+const MARKED = commMessage('CONFIRMATION_REQUEST', 'Confirmation request', { status: 'SENT', status_label: 'Sent',
+  channel: 'MANUAL_WHATSAPP', channel_label: 'WhatsApp (sent manually)', sent_at: '2026-10-30T05:12:00+00:00',
+  sent_by: BDE_ONE, created_by: BDE_ONE });
+const markedActions = { open_whatsapp: true, mark_request_sent: false, record_confirmation: true };
+const whatsAppLink = (root) => [...root.querySelectorAll('a')].find((a) => clean(a.textContent) === 'Open WhatsApp');
+const MARK = 'I’ve sent it – Mark as sent';
 const cardButton = (label) => button(label, communicationCard());
 const openSheet = (user = COMMS_ADMIN) => open(`/bookings?booking=${RIYA.id}`, user);
 
@@ -2515,20 +2912,23 @@ test('Confirmation: nothing to ask or record unless the API offers it', async ()
   serve({
     [`GET ${LIST}`]: list([RIYA]),
     [`GET ${at(RIYA)}`]: detail(RIYA),
-    [`GET ${commsUrl(RIYA)}`]: askable(RIYA, { actions: { request_confirmation: false, record_confirmation: false } }),
+    [`GET ${commsUrl(RIYA)}`]: askable(RIYA, { actions: { open_whatsapp: false, mark_request_sent: false, record_confirmation: false } }),
   });
   await openSheet();
-  assert.ok(!cardButton('Request confirmation') && !cardButton('Record answer'));
+  assert.ok(!cardButton('Open WhatsApp') && !cardButton('Request confirmation') && !cardButton('Record answer'));
 });
 
-test("BDE: asks the parent to confirm and records the answer in the communication sheet; the enquiry is read again", async () => {
+test("BDE: sends the request from their own WhatsApp, marks it as sent, then records the answer; the enquiry is read again", async () => {
   let answered = false;
+  let marked = false;
   serve({
     [`GET ${ENQUIRY_URL}`]: () => ok(enquiry([{ ...BDE_BOOKED, parent_confirmation: answered ? 'CONFIRMED' : 'AWAITING' }])),
-    [`GET ${commsUrl(BDE_BOOKED)}`]: askable(BDE_BOOKED),
+    [`GET ${commsUrl(BDE_BOOKED)}`]: () => ok(marked ? askable(BDE_BOOKED, { messages: [MARKED], actions: markedActions }) : askable(BDE_BOOKED)),
     [`GET ${previewUrl(BDE_BOOKED)}`]: READY_PREVIEW,
-    [`POST ${requestUrl(BDE_BOOKED)}`]: () => ok({ ...askable(BDE_BOOKED, { messages: [ASKED],
-      actions: { request_confirmation: false, record_confirmation: true } }), created: true }),
+    [`POST ${markUrl(BDE_BOOKED)}`]: () => {
+      marked = true;
+      return ok({ ...askable(BDE_BOOKED, { messages: [MARKED], actions: markedActions }), changed: true });
+    },
     [`POST ${answerUrl(BDE_BOOKED)}`]: () => {
       answered = true;
       return ok({ ...communication(BDE_BOOKED), changed: true });
@@ -2536,17 +2936,89 @@ test("BDE: asks the parent to confirm and records the answer in the communicatio
   });
   await open(`/enquiries/lead-1?booking=${BDE_BOOKED.id}&booking_type=DEMO`, BDE_COMMS);
   const inSheet = (label) => button(label, topDialog());
-  await click(inSheet('Request confirmation'));
-  await click(inSheet('Request confirmation'));
-  assert.equal(calls('POST', requestUrl(BDE_BOOKED)).length, 1);
-  assert.match(clean(topDialog().textContent), /Confirmation request added\. It is sent to the parent on WhatsApp\./);
+  assert.ok(!inSheet('Request confirmation'), 'the Hub never sends the request itself');
+  await click(inSheet('Open WhatsApp'));
+  let dialog = topDialog();
+  assert.match(clean(dialog.textContent), /^Confirmation requestRiya · Demo class · /);
+  assert.equal(dialog.querySelector('[aria-label="Message preview"]').textContent, READY_PREVIEW.text);
+  assert.ok(!/personal WhatsApp number/.test(dialog.textContent), 'their own lead, signed with their own name: no warning');
+  // A chat with the parent's number, the request filled in -- every character encoded -- in a new tab.
+  const link = whatsAppLink(dialog);
+  assert.equal(link.getAttribute('href'), `https://wa.me/971501234567?text=${encodeURIComponent(READY_PREVIEW.text)}`);
+  assert.equal(new URL(link.href).searchParams.get('text'), READY_PREVIEW.text);
+  assert.equal(link.getAttribute('target'), '_blank');
+  assert.equal(link.getAttribute('rel'), 'noopener noreferrer');
+  // Opening WhatsApp -- however often -- writes nothing: it is not sending.
+  await click(link);
+  await click(link);
+  assert.ok(!globalThis.__bookingsApi.calls.some((entry) => entry.method !== 'GET'), 'opening WhatsApp writes nothing');
+  // Only the BDE's own word that they sent it marks it as sent: once, by them.
+  await click(inSheet(MARK));
+  assert.equal(calls('POST', markUrl(BDE_BOOKED)).length, 1);
+  assert.equal(calls('POST', requestUrl(BDE_BOOKED)).length, 0, 'the retired endpoint is never called');
+  assert.match(clean(topDialog().textContent), /Confirmation request marked as sent from your WhatsApp\./);
+  assert.match(clean(topDialog().textContent), /Confirmation request: Sent manually by Bde One at 30 Oct 2026, 10:42 AM IST/);
+  // WhatsApp may still be opened, to nudge the parent; marking again is not offered.
+  await click(inSheet('Open WhatsApp'));
+  dialog = topDialog();
+  assert.ok(whatsAppLink(dialog) && !button(MARK, dialog), 'opened again, but not marked twice');
+  assert.match(clean(dialog.textContent), /Sent manually by Bde One at 30 Oct 2026, 10:42 AM IST/);
+  await keyDown(dialog, 'Escape');
+  // The parent's answer stays its own action.
   await click(inSheet('Record parent answer'));
   await click(radio('Confirmed', topDialog()));
   await click(inSheet('Record answer'));
   assert.equal(calls('POST', answerUrl(BDE_BOOKED)).length, 1);
+  assert.equal(calls('POST', markUrl(BDE_BOOKED)).length, 1);
   assert.equal(calls('GET', ENQUIRY_URL).length, 3, 'the enquiry is read again after each action');
   assert.match(bookingRows()[0], /Confirmed/);
   assert.ok(!globalThis.__bookingsApi.calls.some((entry) => entry.url.startsWith('/api/bookings/')), "the administrators' routes are never called");
+});
+
+test('Confirmation request: sent under another name, from a number WhatsApp cannot open, or not ready yet -- each said plainly', async () => {
+  let preview = { ...READY_PREVIEW, signed_by_caller: false };
+  serve({
+    [`GET ${ENQUIRY_URL}`]: () => ok(enquiry([BDE_BOOKED])),
+    [`GET ${commsUrl(BDE_BOOKED)}`]: askable(BDE_BOOKED),
+    [`GET ${previewUrl(BDE_BOOKED)}`]: () => ok(preview),
+    [`POST ${markUrl(BDE_BOOKED)}`]: () => fail(409, { error: 'BOOKING_NOT_UPCOMING',
+      message: 'This booking is no longer upcoming, so nothing more can be sent for it.' }),
+  });
+  await open(`/enquiries/lead-1?booking=${BDE_BOOKED.id}&booking_type=DEMO`, BDE_COMMS);
+  // The confirmation request dialog, closed if it is open, then opened again from the card: a fresh preview.
+  const reopen = async () => {
+    if (/^Confirmation request/.test(clean(topDialog().textContent))) await keyDown(topDialog(), 'Escape');
+    await click(button('Open WhatsApp', topDialog()));
+    return topDialog();
+  };
+  // Signed with the lead's BDE's name, sent from the caller's own WhatsApp (an Admin on a BDE's lead): warned.
+  let dialog = await reopen();
+  assert.match(clean(dialog.textContent),
+    /This opens your own WhatsApp: the parent receives it from your personal WhatsApp number, while the message is signed with Bde One’s name\./);
+  assert.ok(whatsAppLink(dialog), 'still theirs to send');
+  // A refusal stays in the dialog to be read.
+  await click(button(MARK, dialog));
+  assert.match(clean(topDialog().textContent), /This booking is no longer upcoming, so nothing more can be sent for it\./);
+  // A number WhatsApp cannot open: no chat, the message to copy -- and copied.
+  preview = { ...READY_PREVIEW, whatsapp_number: null };
+  dialog = await reopen();
+  assert.match(clean(dialog.textContent), /The parent’s number is not a full international number/);
+  assert.ok(!whatsAppLink(dialog) && button('Open WhatsApp', dialog).disabled);
+  await withClipboard(async (written) => {
+    await click(button('Copy message', topDialog()));
+    assert.deepEqual(written, [READY_PREVIEW.text]);
+  });
+  // Copying refused by the browser: the message is shown selected, to copy by hand.
+  await withClipboard(async () => {
+    await click(button('Copy message', topDialog()));
+    assert.match(clean(topDialog().textContent), /Copying is blocked here/);
+  }, true);
+  // Not ready: what it lacks, and nothing to open, copy or mark.
+  preview = { ...READY_PREVIEW, ready: false, text: null,
+    requirements: [{ code: 'BDE_CONTACT', label: "BDE's name and mobile number", met: false }] };
+  dialog = await reopen();
+  assert.match(clean(dialog.textContent), /This message cannot be sent yet\. It still needs: BDE's name and mobile number\./);
+  for (const label of ['Copy message', 'Open WhatsApp', MARK]) assert.ok(button(label, dialog).disabled, label);
 });
 
 test("Activity feed: the parent's answer is labelled and described by its codes, naming nobody", () => {
@@ -2557,6 +3029,13 @@ test("Activity feed: the parent's answer is labelled and described by its codes,
   assert.equal(describeActivity(entry({ booking_type: 'DIAGNOSTIC', outcome: 'NOT_CONFIRMED', reason_code: 'TIME_NOT_SUITABLE' })),
     "Recorded that the parent did not confirm a diagnostic booking — Time doesn't suit");
   assert.equal(describeActivity(entry({ outcome: 'NOT_CONFIRMED' })), 'Recorded that the parent did not confirm a booking');
+});
+
+test('Activity feed: a confirmation request sent by hand is labelled and described by its type, naming nobody', () => {
+  const entry = (context) => ({ action: 'booking.confirmation_request_sent_manually', context, changes: {} });
+  assert.equal(actionLabel('booking.confirmation_request_sent_manually'), 'Confirmation request sent manually');
+  assert.equal(describeActivity(entry({ booking_type: 'DEMO', lead_id: 'lead-1', message_id: 'msg-1', channel: 'MANUAL_WHATSAPP' })),
+    'Sent the parent the confirmation request for a demo booking from WhatsApp (marked as sent)');
 });
 
 test('Activity feed: a confirmation request is labelled and described by its type, naming nobody', () => {
@@ -3584,7 +4063,7 @@ const FOLLOW_UPS = '/api/bde/follow-ups/';
 const FOLLOW_UP_BDE = { id: 'bde', role: 'BDE', permissions: [
   'accounts.record_parent_confirmation', 'accounts.send_lead_communications', 'accounts.share_booking_report',
   'accounts.view_own_enquiries', 'accounts.view_own_lead_communications', 'accounts.view_own_lead_reports'] };
-const NO_ACTIONS = { record_outcome: false, request_confirmation: false, record_answer: false };
+const NO_ACTIONS = { open_whatsapp: false, mark_request_sent: false, record_answer: false };
 const FOLLOW_UP_TYPES = { NEW_ENQUIRY_CALL: 'Call new enquiry', PARENT_CONFIRMATION: 'Parent confirmation',
   PRE_ACTIVITY_CALL: 'Pre-activity call', TUTOR_REPORT: 'Share tutor report', REDEMO_CONFIRMATION: 'Re-Demo confirmation' };
 const FU_KIRAN = { id: 'e-kiran', parent_name: 'Ravi Menon', student_name: 'Kiran', grade: 'Class 7', phone: '+91 9876543210',
@@ -3598,9 +4077,8 @@ const followUp = (type, id, fields = {}) => ({ id, type, type_label: FOLLOW_UP_T
   enquiry: FU_DONA, actions: NO_ACTIONS, ...fields });
 const FU_NEW_CALL = followUp('NEW_ENQUIRY_CALL', 'f-call', { enquiry: FU_KIRAN, due_at: '2026-11-07T16:30:00+00:00' });
 const FU_CONFIRM = followUp('PARENT_CONFIRMATION', 'b-dona', { booking: followUpBooking('b-dona', 'DEMO', '2026-11-07'),
-  actions: { ...NO_ACTIONS, request_confirmation: true, record_answer: true } });
-const FU_PRE_CALL = followUp('PRE_ACTIVITY_CALL', 't-call', { booking: followUpBooking('b-ali', 'DIAGNOSTIC', '2026-11-07'),
-  actions: { ...NO_ACTIONS, record_outcome: true } });
+  actions: { ...NO_ACTIONS, open_whatsapp: true, mark_request_sent: true, record_answer: true } });
+const FU_PRE_CALL = followUp('PRE_ACTIVITY_CALL', 't-call', { booking: followUpBooking('b-ali', 'DIAGNOSTIC', '2026-11-07') });
 const FU_REPORT = followUp('TUTOR_REPORT', 'r-done', { state: 'PENDING', state_label: 'Pending',
   due_at: '2026-11-08T14:40:00+00:00',
   booking: followUpBooking('b-done', 'DEMO', '2026-11-06', { status: 'COMPLETED', activity_state: 'COMPLETED' }) });
@@ -3624,16 +4102,12 @@ test('Follow-ups: a Re-Demo confirmation opens WhatsApp with the confirmation re
   assert.equal(plain.getAttribute('href'), 'https://wa.me/971501234567');
 });
 
-test('Follow-ups: reminders only, each with what does it; the call is recorded here and the list read again', async () => {
-  let remaining = [FU_NEW_CALL, FU_CONFIRM, FU_PRE_CALL, FU_REPORT, FU_REDEMO];
+test('Follow-ups: reminders only, each with what does it; the call before a class only reminds, nothing to record', async () => {
+  const remaining = [FU_NEW_CALL, FU_CONFIRM, FU_PRE_CALL, FU_REPORT, FU_REDEMO];
   const count = (state) => remaining.filter((row) => row.state === state).length;
   serve({
     [`GET ${FOLLOW_UPS}`]: () => ok({ results: remaining, count: remaining.length, page: 1, page_size: 25,
       timezone: 'Asia/Kolkata', summary: { total: remaining.length, today: count('DUE_TODAY'), upcoming: count('PENDING') } }),
-    ['POST /api/communications/bookings/diagnostic/b-ali/call-outcome/']: () => {
-      remaining = remaining.filter((item) => item !== FU_PRE_CALL);
-      return ok({});
-    },
   });
   await open('/follow-ups', FOLLOW_UP_BDE);
   // Booking reminders expire; paid token reservations can remain overdue.
@@ -3641,7 +4115,7 @@ test('Follow-ups: reminders only, each with what does it; the call is recorded h
     ['All open5', 'Due today3', 'Upcoming2', 'Overdue']);
   assert.deepEqual(rows().map((row) => clean(row.querySelector('td').textContent)), [
     'Call new enquiryDue todayCall the parent and guide them to book a Demo or Diagnostic.',
-    'Parent confirmationDue todayAsk the parent to confirm, then record their answer.',
+    'Parent confirmationDue todaySend the confirmation request from WhatsApp, mark it as sent, then record the parent’s answer.',
     'Pre-activity callDue todayCall the parent before the class starts.',
     'Share tutor reportPendingReview the report and share it with the parent.',
     'Re-Demo confirmationPendingTell the parent the Re-Demo’s date and time, then record their answer.',
@@ -3654,28 +4128,63 @@ test('Follow-ups: reminders only, each with what does it; the call is recorded h
   assert.equal(report.querySelector('a[aria-label="Open Dona’s tutor report to share it"]').getAttribute('href'),
     '/enquiries/e-dona?tab=feedback');
   assert.deepEqual([...call.querySelectorAll('button')].length + [...report.querySelectorAll('button')].length, 0);
-  assert.ok(button('Request confirmation', confirm) && button('Record answer', confirm));
-  assert.ok(button('Record outcome', preCall));
-  assert.ok(button('Record answer', redemo) && !button('Request confirmation', redemo), 'a Re-Demo is confirmed by hand');
+  assert.ok(button('Open WhatsApp to send the confirmation request for Dona’s parent confirmation', confirm)
+    && button('Record answer', confirm) && !button('Request confirmation', confirm));
+  // The call before a class: the parent's number to call or message, its communication to open -- nothing to record.
+  assert.equal(preCall.querySelectorAll('button').length, 0, 'no Record outcome, nor any other button');
+  assert.match(clean(preCall.textContent), /Asha Nair\+971 501234567Diagnostic test/);
+  assert.equal(preCall.querySelector('a[aria-label="Call Asha Nair"]').getAttribute('href'), 'tel:+971501234567');
+  assert.equal(preCall.querySelector('a[aria-label="WhatsApp Asha Nair"]').getAttribute('href'), 'https://wa.me/971501234567');
+  assert.ok(preCall.querySelector('a[aria-label="Open the communication for Dona’s pre-activity call"]'));
+  assert.ok(button('Record answer', redemo) && !button('Open WhatsApp', redemo)
+    && !button('Open WhatsApp to send the confirmation request for Dona’s re-demo confirmation', redemo),
+  'a Re-Demo is confirmed by hand, from its own prefilled WhatsApp link');
   assert.ok(!globalThis.__bookingsApi.calls.some((entry) => entry.method !== 'GET'), 'nothing is written by looking');
 
   // A Re-Demo's answer is recorded in the dialog the communication sheet uses.
   await click(button('Record answer', redemo));
   assert.match(clean(topDialog().textContent), /Record parent's answerDona · Demo class · Mon, 9 Nov · 7:30 PM IST/);
   await click(button('Cancel', topDialog()));
+  assert.ok(!globalThis.__bookingsApi.calls.some((entry) => entry.url.includes('call-outcome')), 'no call is ever recorded');
+});
 
-  // The call before a class: how it went, picked from the list, kept on its booking's communication.
-  await click(button('Record outcome', preCall));
-  assert.deepEqual([...topDialog().querySelectorAll('label')].map((element) => clean(element.textContent)),
-    ['Called', 'Messaged', 'No answer']);
-  await click(radio('No answer', topDialog()));
-  await click(button('Record outcome', topDialog()));
-  assert.deepEqual(calls('POST', '/api/communications/bookings/diagnostic/b-ali/call-outcome/').map((entry) => entry.data),
-    [{ outcome: 'NO_ANSWER' }]);
-  assert.match(bodyText(), /Recorded “No answer” for the call to Asha Nair\./);
-  assert.equal(calls('GET', FOLLOW_UPS).length, 2, 'the list and its counts are read again');
-  assert.deepEqual(rows().map((row) => clean(row.querySelector('td span').textContent)),
-    ['Call new enquiryDue today', 'Parent confirmationDue today', 'Share tutor reportPending', 'Re-Demo confirmationPending']);
+test('Follow-ups: the confirmation request opens WhatsApp filled in and is marked as sent from the list; the reminder stays until the answer', async () => {
+  const FU_URL = commsUrl(FU_CONFIRM.booking);
+  let rowsNow = [FU_CONFIRM];
+  serve({
+    [`GET ${FOLLOW_UPS}`]: () => ok({ results: rowsNow, count: rowsNow.length, page: 1, page_size: 25, timezone: 'Asia/Kolkata',
+      summary: { total: rowsNow.length, today: rowsNow.length, upcoming: 0 } }),
+    [`GET ${FU_URL}preview/`]: READY_PREVIEW,
+    [`POST ${FU_URL}confirmation-request/mark-sent/`]: () => {
+      // The reminder stays, due at the class start: only the parent's answer ends it.
+      rowsNow = [{ ...FU_CONFIRM, request: { status: 'SENT', status_label: 'Sent', channel: 'MANUAL_WHATSAPP',
+        channel_label: 'WhatsApp (sent manually)', sent_at: '2026-11-07T05:12:00+00:00', sent_by: BDE_ONE },
+      actions: { ...FU_CONFIRM.actions, mark_request_sent: false } }];
+      return ok({ changed: true });
+    },
+  });
+  await open('/follow-ups', FOLLOW_UP_BDE);
+  const openWhatsApp = 'Open WhatsApp to send the confirmation request for Dona’s parent confirmation';
+  await click(button(openWhatsApp, rows()[0]));
+  const dialog = topDialog();
+  assert.match(clean(dialog.textContent), /^Confirmation requestDona · Demo class · /);
+  assert.equal(whatsAppLink(dialog).getAttribute('href'), `https://wa.me/971501234567?text=${encodeURIComponent(READY_PREVIEW.text)}`);
+  await click(whatsAppLink(dialog));
+  assert.ok(!globalThis.__bookingsApi.calls.some((entry) => entry.method !== 'GET'), 'opening WhatsApp writes nothing');
+  const reads = calls('GET', FOLLOW_UPS).length;
+  await click(button(MARK, dialog));
+  assert.equal(calls('POST', `${FU_URL}confirmation-request/mark-sent/`).length, 1);
+  assert.ok(calls('GET', FOLLOW_UPS).length > reads, 'the list is read again');
+  assert.match(clean(document.body.textContent), /Confirmation request marked as sent from your WhatsApp\./);
+  // Still there, still due today -- now saying the request went by hand; it may be opened again, not marked again.
+  const [row] = rows();
+  assert.equal(clean(row.querySelector('td').textContent),
+    'Parent confirmationDue todayConfirmation request sent manually from WhatsApp. Record the parent’s answer.');
+  assert.ok(button(openWhatsApp, row) && button('Record answer', row));
+  await click(button(openWhatsApp, row));
+  assert.ok(!button(MARK, topDialog()), 'marked once: not again');
+  assert.match(clean(topDialog().textContent), /Sent manually by Bde One at 7 Nov 2026, 10:42 AM IST/);
+  assert.equal(calls('POST', `${FU_URL}confirmation-request/`).length, 0, 'the retired endpoint is never called');
 });
 
 // ------------------------------------------------------- BDE Demo and Diagnostic Bookings: filters

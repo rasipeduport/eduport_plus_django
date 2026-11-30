@@ -96,7 +96,7 @@ export default function MyEarningsPage() {
   if (failure?.status === 403) {
     content = <AccessDeniedState title="You don't have access to My Earnings." message={failure.message} />;
   } else if (failure && !data) {
-    content = <ErrorState message={failure.message} onRetry={() => setReloadKey((key) => key + 1)} />;
+    content = <ErrorState message={failure.message} onRetry={() => setReloadKey((key) => key + 1)} pending={pending} />;
   } else if (!data) {
     content = (
       <div className="flex flex-col gap-4" aria-busy="true">
@@ -171,6 +171,11 @@ export default function MyEarningsPage() {
               it ended -- whenever they come in. It is paid for the hours it was booked for.
             </li>
             <li>
+              <strong className="text-foreground">Demo conversion:</strong> when the student of a Demo you taught enrolls,
+              that Demo earns the conversion rate in all: you get the difference over what the Demo already earned, in the
+              month the student enrolled. If the student had more than one Demo, the last one taught before enrolling counts.
+            </li>
+            <li>
               <strong className="text-foreground">Never counted:</strong> a class nobody started, one recorded as No-show /
               Not Conducted, or one only marked attended by staff.
             </li>
@@ -185,7 +190,15 @@ export default function MyEarningsPage() {
     <Page>
       <PageHeader
         title="My Earnings"
-        description="What you have earned for the classes you completed, counted from the activation, and the payments Admin has recorded for you. In Indian rupees."
+        description={
+          <>
+            {data?.tutor?.tutor_code ? (
+              <span className="text-foreground block font-medium">Tutor ID {data.tutor.tutor_code}</span>
+            ) : null}
+            What you have earned for the classes you completed, counted from the activation, and the payments Admin
+            has recorded for you. In Indian rupees.
+          </>
+        }
       />
       {content}
     </Page>

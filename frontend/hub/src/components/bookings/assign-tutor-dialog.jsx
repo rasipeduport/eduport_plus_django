@@ -19,6 +19,8 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { BookingTypeBadge } from '@/components/enquiries/enquiry-badges';
 import { ErrorState } from '@/components/page/states';
 import { useIsMobile } from '@/hooks/use-mobile';
+import { pendingAssignmentsChanged } from '@/hooks/use-pending-assignment-counts';
+import { useRefusalRefresh } from '@/hooks/use-refusal-refresh';
 import { bookingError, bookingTutorUrl, bookingTutorsUrl } from '@/lib/bookings';
 import { slotLabel } from '@/lib/enquiries';
 import { cn } from '@/lib/utils';
@@ -81,7 +83,9 @@ function TutorOption({ tutor, name, checked, onSelect }) {
           <span className="font-medium">{tutor.full_name}</span>
           {tutor.current ? <Badge variant="info">Current</Badge> : null}
         </span>
-        <span className="text-muted-foreground block truncate text-xs">{tutor.email}</span>
+        <span className="text-muted-foreground block truncate text-xs">
+          {[tutor.tutor_code, tutor.email].filter(Boolean).join(' · ')}
+        </span>
         {tutor.reason?.message ? <span className="text-muted-foreground mt-1 block text-xs">{tutor.reason.message}</span> : null}
       </span>
       <AvailabilityBadge status={tutor.status} />
@@ -113,16 +117,18 @@ function TutorGroup({ title, tutors, empty, name, selected, onSelect }) {
  * Choosing who teaches a booking. Every active tutor for its slot comes from
  * the API (GET /api/bookings/<type>/<id>/tutors/), Available or Unavailable
  * with the reason it gives -- a class or another booking at that time, never
- * another child's name -- and the current tutor marked: searched by name or
- * email here, in this list (nothing new is asked of the API), and shown in two
- * groups, the available tutors first. Only an available tutor can be picked,
+ * another child's name -- and the current tutor marked: searched by name,
+ * email or Tutor ID here, in this list (nothing new is asked of the API), and
+ * shown in two groups, the available tutors first. Only an available tutor can be picked,
  * one at a time; the API checks again when assigning
  * (PUT /api/bookings/<type>/<id>/tutor/) and a refusal is shown as it comes,
  * with the list read again. Nothing closes the dialog while the assignment is
  * on its way; it closes once the API has taken it. A dialog, or on a phone
  * the Hub's bottom sheet (as the student invitation's).
  */
-export function AssignTutorDialog({ booking, open, onOpenChange, onAssigned }) {
+export function AssignTutorDialog({ booking, open, onOpenChange, onAssigned, onRefused }) {
+  // Refused as out of date (404/409): once closed, `onRefused` lets the page read it again.
+  const refusal = useRefusalRefresh(onOpenChange, onRefused);
   const isMobile = useIsMobile();
   const radioName = useId();
   const [data, setData] = useState(null);
@@ -178,13 +184,14 @@ export function AssignTutorDialog({ booking, open, onOpenChange, onAssigned }) {
   const matches = (tutor) =>
     !search ||
     (tutor.full_name ?? '').toLowerCase().includes(search) ||
-    (tutor.email ?? '').toLowerCase().includes(search);
+    (tutor.email ?? '').toLowerCase().includes(search) ||
+    (tutor.tutor_code ?? '').toLowerCase().includes(search);
   const available = tutors.filter((tutor) => tutor.status === 'AVAILABLE' && matches(tutor));
   const unavailable = tutors.filter((tutor) => tutor.status !== 'AVAILABLE' && matches(tutor));
 
   // Nothing closes the dialog while the assignment is on its way.
   const close = (next) => {
-    if (!pending) onOpenChange(next);
+    if (!pending) refusal.onOpenChange(next);
   };
 
   async function assign() {
@@ -193,11 +200,15 @@ export function AssignTutorDialog({ booking, open, onOpenChange, onAssigned }) {
     setError(null);
     try {
       const response = await api.put(bookingTutorUrl(bookingType, bookingId), { tutor_id: selected });
+      refusal.accepted();
       onAssigned?.(response.data);
+      // The sidebar's count of bookings needing a tutor, read again now.
+      pendingAssignmentsChanged();
       onOpenChange(false);
     } catch (err) {
-      const refusal = bookingError(err, 'Could not assign the tutor.');
-      setError(refusal.conflict?.message ? `${refusal.message} ${refusal.conflict.message}` : refusal.message);
+      const failure = bookingError(err, 'Could not assign the tutor.');
+      setError(failure.conflict?.message ? `${failure.message} ${failure.conflict.message}` : failure.message);
+      refusal.refused(failure);
       // What was free a moment ago may not be any more: show the list as it is now.
       setSelected('');
       setReloadKey((key) => key + 1);
@@ -255,7 +266,7 @@ export function AssignTutorDialog({ booking, open, onOpenChange, onAssigned }) {
             type="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search tutor by name or email…"
+            placeholder="Search tutor by name, email or Tutor ID…"
             aria-label="Search tutors"
             className="pl-8"
             disabled={pending}

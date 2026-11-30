@@ -7,9 +7,10 @@ import { PERMISSIONS, can } from '@/lib/access';
 import { LEAD_STATUSES, SOURCE_FILTERS, enquiryError } from '@/lib/enquiries';
 import { LEADS_URL, LEAD_BDES_URL, UNASSIGNED, ownerOptions } from '@/lib/leads';
 import { useListParams } from '@/hooks/use-list-params';
+import { useLiveRefresh } from '@/hooks/use-live-refresh';
 import { Button } from '@/components/ui/button';
 import { TableSkeleton } from '@/components/table-skeleton';
-import { AddEnquiryDialog } from '@/components/enquiries/add-enquiry-dialog';
+import { AddLeadDialog } from '@/components/leads/add-lead-dialog';
 import { AssignOwnerDialog } from '@/components/leads/assign-owner-dialog';
 import { LeadFilters, LeadList } from '@/components/leads/lead-list';
 import { Page, PageHeader } from '@/components/page/page';
@@ -109,6 +110,8 @@ export default function LeadsPage({ user }) {
   }
 
   const retry = () => setReloadKey((key) => key + 1);
+  // Kept open while staff work elsewhere: read again on coming back to the tab, at most every 30 seconds.
+  useLiveRefresh(retry, { minGapMs: 30_000, enabled: failure?.status !== 403 });
   const changed = (text, lead) => {
     setNotice({ text, id: lead.id });
     retry();
@@ -182,8 +185,7 @@ export default function LeadsPage({ user }) {
       {content}
 
       {canAdd ? (
-        <AddEnquiryDialog
-          admin
+        <AddLeadDialog
           open={addOpen}
           onOpenChange={setAddOpen}
           onCreated={(lead) => changed(`Added the lead for ${lead.student_name}. Assign it to a BDE when you are ready.`, lead)}

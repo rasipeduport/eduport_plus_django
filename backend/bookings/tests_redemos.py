@@ -16,14 +16,14 @@ from unittest import skipUnless
 
 from django.contrib.auth.models import Permission
 from django.db import IntegrityError, connection, transaction
-from django.test import TransactionTestCase
+from django.test import TransactionTestCase, override_settings
 from rest_framework.test import APIClient, APITestCase
 
 from accounts.models import RoleGroup
 from activity.models import ActivityLog
 from communications.models import CommunicationTask, Message
 from communications.overview import booking_communication
-from communications.services import RedemoManual, request_confirmation
+from communications.services import RedemoManual, mark_confirmation_request_sent, request_confirmation
 from reports.models import DemoReport, DemoReportRevision
 from reports.services import edit_report, submit_report
 from reports.tests_services import demo_input
@@ -45,6 +45,7 @@ from .booking_service import (
     RedemoRemarksTooLong,
     RedemoScheduled,
     SlotFull,
+    SlotTooSoon,
     TutorNotAssignable,
     TutorUnavailable,
     assign_tutor,
@@ -305,6 +306,26 @@ class ScheduleTests(RedemoTestCase):
             self.book(redemo, at=MORNING, remarks='x' * 2001)
         self.assertEqual(self.book(redemo, at=MORNING).slot.local_time, MORNING)
 
+    def test_a_scheduled_redemo_moves_by_the_reschedule_window_but_is_booked_by_the_pages(self):
+        redemo = self.ask()
+        today = date(2026, 10, 29)  # AFTER's Indian date, at 12:00
+        # Booking a new Re-Demo keeps the pages' window: never today, never past its seven days.
+        for day in (today, today + timedelta(days=8)):
+            with self.subTest(day=str(day)), self.assertRaises(DateOutOfWindow):
+                self.book(redemo, day=day)
+        booking = self.book(redemo)
+        # Moving it is a reschedule: today, at least 30 minutes on, through 30 days on -- still a Re-Demo, with its tutor.
+        with self.assertRaises(SlotTooSoon):
+            reschedule_booking(booking, today, MORNING, reason_code=RescheduleReason.PARENT_REQUEST, now=AFTER)
+        moved = reschedule_booking(booking, today, EVENING, reason_code=RescheduleReason.PARENT_REQUEST, now=AFTER).booking
+        self.assertEqual((moved.slot.local_date, moved.redemo_for_id, moved.assigned_tutor), (today, redemo.pk, self.tutor))
+        later = reschedule_booking(moved, today + timedelta(days=30), EVENING, reason_code=RescheduleReason.OTHER,
+                                   now=AFTER).booking
+        self.assertEqual((later.slot.local_date, later.redemo_for_id), (today + timedelta(days=30), redemo.pk))
+        with self.assertRaises(DateOutOfWindow):
+            reschedule_booking(later, today + timedelta(days=31), EVENING, reason_code=RescheduleReason.OTHER, now=AFTER)
+        self.assertEqual(state(ReDemoRequest.objects.get(pk=redemo.pk), AFTER).booking.pk, later.pk)
+
     def test_a_scheduled_redemo_changes_as_a_booking(self):
         redemo = self.ask()
         booking = self.book(redemo)
@@ -368,6 +389,8 @@ def communication_rows(booking):
             list(Message.objects.filter(demo_booking=booking).order_by('id').values()))
 
 
+# These tests read the plan straight after each business call: events applied as recorded (communications.outbox).
+@override_settings(COMMUNICATIONS_OUTBOX_INLINE=True)
 class CommunicationTests(RedemoTestCase):
     def test_nothing_is_ever_written_to_a_redemos_parent(self):
         redemo = self.ask()
@@ -386,10 +409,14 @@ class CommunicationTests(RedemoTestCase):
         booking = self.book(self.ask())
         with self.assertRaises(RedemoManual):
             request_confirmation(booking, actor=self.bde, owner_bde=self.bde, now=AFTER)
+        # Its messages are sent by hand from the Re-Demo itself and never recorded: nothing to mark as sent.
+        with self.assertRaises(RedemoManual):
+            mark_confirmation_request_sent(booking, actor=self.bde, owner_bde=self.bde, now=AFTER)
         shown = booking_communication(DemoBooking.objects.select_related('slot', 'lead__owner_bde').get(pk=booking.pk),
                                       AFTER, user=self.admin)
         self.assertEqual((shown['redemo'], shown['planned'], shown['tasks'], shown['messages']), (True, False, [], []))
-        self.assertEqual(shown['actions'], {'request_confirmation': False, 'record_confirmation': True})
+        self.assertEqual(shown['actions'],
+                         {'open_whatsapp': False, 'mark_request_sent': False, 'record_confirmation': True})
         # The BDE calls the parent and records what they said; still nothing is sent.
         record_parent_confirmation(booking, ParentConfirmation.CONFIRMED, actor=self.bde, owner_bde=self.bde, now=AFTER)
         self.assertEqual(DemoBooking.objects.get(pk=booking.pk).parent_confirmation, ParentConfirmation.CONFIRMED)
@@ -598,9 +625,12 @@ class AdminApiTests(RedemoApiTestCase):
         booking = schedule_redemo(redemo, self.tutor, self.day, EVENING, actor=self.admin)
         base = f'/api/communications/bookings/demo/{booking.pk}/'
         shown = self.as_user(self.admin).get(base).data
-        self.assertEqual((shown['redemo'], shown['planned'], shown['actions']['request_confirmation']), (True, False, False))
-        res = self.as_user(self.admin).post(f'{base}confirmation-request/', {}, format='json')
+        self.assertEqual((shown['redemo'], shown['planned'], shown['actions']['open_whatsapp'],
+                          shown['actions']['mark_request_sent']), (True, False, False, False))
+        res = self.as_user(self.admin).post(f'{base}confirmation-request/mark-sent/', {}, format='json')
         self.assertEqual((res.status_code, res.data['error']), (409, 'REDEMO_MANUAL'))
+        res = self.as_user(self.admin).post(f'{base}confirmation-request/', {}, format='json')
+        self.assertEqual((res.status_code, res.data['error']), (410, 'CONFIRMATION_REQUESTS_RETIRED'))
         self.assertFalse(Message.objects.filter(demo_booking=booking).exists())
         # An ordinary Demo's communication says it is no Re-Demo.
         self.assertFalse(self.as_user(self.admin).get(f'/api/communications/bookings/demo/{self.demo.pk}/').data['redemo'])

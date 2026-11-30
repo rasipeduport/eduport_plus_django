@@ -7,7 +7,11 @@ the callback URL Meta's WhatsApp Cloud API calls (communications.providers.meta)
     POST  Delivery statuses: refused with 403 unless X-Hub-Signature-256 is
           the app secret's signature of the exact body; 400 for a signed body
           that is not a WhatsApp callback; otherwise each status applied
-          (communications.status_updates) and 200.
+          (communications.status_updates), each reply a parent sent kept
+          when it answers a message of ours or comes from a lead's number and
+          ignored otherwise (communications.inbound), the templates' review
+          results logged, and 200 -- an ignored message is no reason for Meta
+          to send the callback again.
 
 No session or login is read (no authentication classes, so no CSRF check
 either): Meta's servers carry none. IsMetaCallback is the guard -- the verify
@@ -22,11 +26,15 @@ import json
 import logging
 from collections import Counter
 
+from django.db import DataError
 from django.http import HttpResponse, JsonResponse
 from rest_framework.permissions import BasePermission
 from rest_framework.views import APIView
 
+from . import inbound
+from .providers import meta_api
 from .providers.meta import InvalidWebhook, MetaCloudProvider
+from .providers.meta_inbound import incoming_messages, log_template_updates
 from .status_updates import StatusResult, apply_status_update
 
 logger = logging.getLogger(__name__)
@@ -66,7 +74,8 @@ class WhatsAppWebhookView(APIView):
     def post(self, request, *args, **kwargs):
         provider = MetaCloudProvider()
         try:
-            updates, skipped = provider.parse_webhook(json.loads(request.body))
+            payload = json.loads(request.body)
+            updates, skipped = provider.parse_webhook(payload)
         except (ValueError, InvalidWebhook):
             logger.warning('WhatsApp webhook: a signed callback that is not a WhatsApp callback was refused.')
             return JsonResponse({'error': 'INVALID_PAYLOAD', 'message': 'The callback is not a WhatsApp callback.'},
@@ -80,4 +89,16 @@ class WhatsAppWebhookView(APIView):
                             update.provider_status, update.provider_message_id[-8:])
         if results or skipped:
             logger.info('WhatsApp webhook: %s', {**{str(key): value for key, value in results.items()}, 'skipped': skipped})
+        replies = Counter()
+        for incoming in incoming_messages(payload, meta_api.MetaConfig.from_settings().phone_number_id):
+            try:
+                replies[inbound.store(provider.name, incoming)] += 1
+            except (DataError, ValueError) as exc:
+                # One reply the database will not hold must not cost the rest of the callback -- Meta would send
+                # the same callback again for a week. Never its text or its sender in the log.
+                replies['REJECTED'] += 1
+                logger.warning('WhatsApp webhook: a reply could not be kept (%s); skipped.', type(exc).__name__)
+        if replies:
+            logger.info('WhatsApp webhook: replies %s', {str(key): value for key, value in replies.items()})
+        log_template_updates(payload)
         return JsonResponse({'received': len(updates)})

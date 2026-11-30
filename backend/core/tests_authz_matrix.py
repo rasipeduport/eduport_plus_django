@@ -36,7 +36,6 @@ APPROVED = DATA_DIR / 'approved_changes.json'
 # catalogue on sale (accounts.0021) answers it as it answers an administrator,
 # and it quotes (accounts.0022) and sees its own quotes -- never another's.
 BDE_PERMISSIONS = [
-    'accounts.add_enquiry',
     'accounts.cancel_booking',
     'accounts.change_student_timezone',
     'accounts.create_demo_booking',
@@ -76,7 +75,7 @@ ENQUIRY_FIELDS = sorted(ENQUIRY_ROW_FIELDS + [
 ])
 # A reminder as the BDE's follow-ups list it (communications.followups.row): a new enquiry's has no booking.
 FOLLOW_UP_ROW_FIELDS = [
-    'actions', 'actions.record_answer', 'actions.record_outcome', 'actions.request_confirmation', 'booking', 'due_at',
+    'actions', 'actions.mark_request_sent', 'actions.open_whatsapp', 'actions.record_answer', 'booking', 'due_at',
     'enquiry', 'enquiry.grade', 'enquiry.id', 'enquiry.parent_name', 'enquiry.phone', 'enquiry.phone_dial_code',
     # parent_messages: a Re-Demo confirmation's messages to send by hand (communications.redemo_messages), else null.
     'enquiry.phone_number', 'enquiry.student_name', 'id', 'opens_at', 'parent_messages', 'request', 'state',
@@ -132,8 +131,12 @@ BDE_WORKSPACE = {
     'bde.enquiries.student_timezone': {
         'status': 200, 'records': ['lead_a'], 'fields': sorted(ENQUIRY_FIELDS + ['changed']),
     },
-    # Rolled back with the scenario, like every write the matrix makes.
-    'bde.enquiries.create': {'status': 201, 'records': ['new'], 'fields': ENQUIRY_FIELDS},
+    # Adding an enquiry by hand is retired (accounts.0031): Gone, and nothing is read or written.
+    'bde.enquiries.create': {
+        'status': 410, 'error': 'MANUAL_ENQUIRIES_RETIRED',
+        'message': 'Enquiries can no longer be added here. Ask an administrator to add the lead and assign it to you.',
+        'records': [], 'fields': ['error', 'message'],
+    },
     # booking_a's lead is not the BDE's own: answered as a booking that does not exist (Q22).
     'bde.bookings.cancel': {'status': 404, 'error': 'NOT_FOUND', 'message': 'No such booking.', 'records': [],
                             'fields': ['error', 'message']},
@@ -160,17 +163,21 @@ BDE_WORKSPACE = {
         'status': 200, 'records': [],
         'fields': ['booking_id', 'bookings', 'chain_ids', 'entries', 'student_timezone', 'timezone'],
     },
-    # ... and its communication too (Phase 3.1), which the BDE may neither preview, ask about nor answer for (3.2).
+    # ... and its communication too (Phase 3.1), which the BDE may neither preview, mark as sent nor answer for
+    # (3.2). The retired request endpoint answers 410 to every caller allowed to call it, reading nothing.
     'communications.booking': {'status': 404, 'error': 'NOT_FOUND', 'message': 'No such booking.', 'records': [],
                                'fields': ['error', 'message']},
     'communications.preview': {'status': 404, 'error': 'NOT_FOUND', 'message': 'No such booking.', 'records': [],
                                'fields': ['error', 'message']},
-    'communications.request_confirmation': {'status': 404, 'error': 'NOT_FOUND', 'message': 'No such booking.',
-                                            'records': [], 'fields': ['error', 'message']},
+    'communications.request_confirmation': {
+        'status': 410, 'error': 'CONFIRMATION_REQUESTS_RETIRED', 'records': [], 'fields': ['error', 'message'],
+        'message': ('The Hub no longer sends confirmation requests itself. Reload the page, open WhatsApp from the '
+                    'booking, send the message from your own WhatsApp, then mark it as sent.'),
+    },
+    'communications.confirmation_request_sent': {'status': 404, 'error': 'NOT_FOUND', 'message': 'No such booking.',
+                                                 'records': [], 'fields': ['error', 'message']},
     'communications.parent_confirmation': {'status': 404, 'error': 'NOT_FOUND', 'message': 'No such booking.',
                                            'records': [], 'fields': ['error', 'message']},
-    'communications.call_outcome': {'status': 404, 'error': 'NOT_FOUND', 'message': 'No such booking.', 'records': [],
-                                    'fields': ['error', 'message']},
     # The catalogue on sale, as an administrator sees it: syllabus_a (published) only -- syllabus_b, a draft, is
     # not found -- each without its drafts, status, history or audit, and the pricing's rates; choosing days of a
     # chapter-wise syllabus is refused.
@@ -388,7 +395,8 @@ class ReviewedPhase1DeltaTests(SimpleTestCase):
             before[key] = change.get('result')
         after = apply_reviewed_changes(before)
         changed_old = {key for key in before if before[key] != after[key]}
-        self.assertEqual(len(changed_old), 58)
+        # 58, plus the 20 booking responses naming an Other lead source (lead.custom_source).
+        self.assertEqual(len(changed_old), 78)
         added_notes = {key for key in set(after) - set(before) if key.split(' @ ')[0] in
                        {'leads.notes', 'bde.enquiries.notes', 'tutor_bookings.notes'}}
         self.assertEqual(len(added_notes), 33)

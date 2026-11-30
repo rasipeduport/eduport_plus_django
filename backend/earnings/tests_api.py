@@ -186,7 +186,7 @@ class TutorDetailTests(EarningsApiWorld):
         self.assertEqual((rates['SESSION']['amount'], rates['SESSION']['source'], rates['SESSION']['global_amount']),
                          ('450.00', 'TUTOR', '400.00'))
         self.assertEqual(rates['DEMO']['source'], 'GLOBAL')
-        self.assertEqual((len(data['rate_history']['tutor']), len(data['rate_history']['global'])), (1, 3))
+        self.assertEqual((len(data['rate_history']['tutor']), len(data['rate_history']['global'])), (1, 4))
         self.assertEqual([(item['reason'], item['source_id']) for item in data['not_counted']],
                          [('NOTES_DUE', str(notes_due.pk))])
         self.assertEqual(data['months_breakdown'][0]['earned'], '675.00')
@@ -263,7 +263,7 @@ class ActionTests(EarningsApiWorld):
         self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
         self.assertFalse(res.data['own_rates'])
         res = self.call(self.admin, 'post', 'rates-initial', data={'confirm': True, 'global': {
-            'DIAGNOSTIC': '1', 'DEMO': '1', 'SESSION': '1'}})
+            'DIAGNOSTIC': '1', 'DEMO': '1', 'SESSION': '1', 'DEMO_CONVERSION': '1'}})
         self.assertEqual((res.status_code, res.data['code']), (status.HTTP_409_CONFLICT, 'PRICING_STARTED'))
 
     def test_an_earning_in_review_is_kept_as_earned_with_its_reason(self):
@@ -284,3 +284,30 @@ class ActionTests(EarningsApiWorld):
         self.assertEqual(self.call(self.admin, 'get', 'review').data['items'], [])
         self.assertEqual(self.call(self.admin, 'get', 'overview').data['review_count'], 0)
         self.assertEqual(self.call(self.admin, 'get', 'tutor', str(self.tutor.pk)).data['review'], [])
+
+
+class TutorIdTests(EarningsApiWorld):
+    """Each tutor's permanent Tutor ID (accounts.tutor_codes) on the Admin's pages and the tutor's own."""
+
+    def test_the_overview_shows_and_finds_each_tutors_id(self):
+        codes = {self.tutor.tutor_code, self.other_tutor.tutor_code}
+        self.assertEqual(codes, {'EPT0001', 'EPT0002'})
+        rows = self.call(self.admin, 'get', 'overview').data['tutors']
+        self.assertEqual({row['id']: row['tutor_code'] for row in rows},
+                         {str(self.tutor.pk): self.tutor.tutor_code, str(self.other_tutor.pk): self.other_tutor.tutor_code})
+        found = self.call(self.admin, 'get', 'overview', params={'search': self.other_tutor.tutor_code.lower()})
+        self.assertEqual([row['id'] for row in found.data['tutors']], [str(self.other_tutor.pk)])
+
+    def test_the_tutor_page_and_my_earnings_carry_it(self):
+        self.assertEqual(self.call(self.admin, 'get', 'tutor', str(self.tutor.pk)).data['tutor']['tutor_code'],
+                         self.tutor.tutor_code)
+        mine = self.call(self.tutor, 'get', 'me').data['tutor']
+        self.assertEqual((mine['id'], mine['tutor_code']), (str(self.tutor.pk), self.tutor.tutor_code))
+
+    def test_a_former_tutor_is_listed_with_the_id_they_keep(self):
+        code = self.other_tutor.tutor_code
+        self.other_tutor.role = 'MENTOR'
+        self.other_tutor.save(update_fields=['role'])
+        row = next(row for row in self.call(self.admin, 'get', 'overview').data['tutors']
+                   if row['id'] == str(self.other_tutor.pk))
+        self.assertEqual((row['tutor_code'], row['active']), (code, False))

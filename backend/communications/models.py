@@ -8,9 +8,10 @@ five steps, owned by the lead's BDE (the Admin when the lead has none):
     2 CONFIRMATION_REQUEST   message the BDE sends when they choose (target: 12 h before)
     3 PARENT_CONFIRMATION    the BDE records Confirmed / Not Confirmed; the
                              confirmed message waits until it has everything it needs
-    4 PRE_ACTIVITY_CALL      the BDE calls, from 15 minutes before until the
-                             start, and records how it went; Missed at the
-                             start without an outcome; no message
+    4 PRE_ACTIVITY_CALL      a reminder to the lead's BDE to call the parent,
+                             in their follow-ups from 15 minutes before until
+                             the start, when it closes by itself (REMINDED);
+                             nothing tracks whether they called; no message
     5 AFTER_ACTIVITY         automatic message once the booking is completed
 
 Each step is a CommunicationTask (one per booking and step), so its deadline,
@@ -22,12 +23,16 @@ message a booking is to get from one template: at most one per booking and
 template, which is what keeps an automatic send from ever happening twice.
 Its MessageAttempt rows are its send and retry history and its
 MessageStatusEvent rows what the provider reported; a CallOutcome is one
-outcome the BDE recorded for the 15-minute call. Those four, and the template
+outcome a BDE recorded for the 15-minute call while it took outcomes -- kept
+as history, never written now. Those four, and the template
 versions, are append-only: a trigger refuses every UPDATE and DELETE
 (communications.0001).
 
 communications.planner keeps a booking's tasks and messages in step with the
-booking, inside the transaction that changes it; communications.services
+booking, from the CommunicationEvent each booking change records in its own
+transaction (communications.outbox) -- applied after that transaction has
+committed, so these rows can trail the booking for a few seconds, or longer
+while Celery is down; communications.services
 holds the actions a BDE or the Admin take. Nothing here sends anything: the
 sending engine is a later phase. Unlike the booking's history, these rows do
 hold the parent's phone number and what each message says, so only the lead's
@@ -36,6 +41,8 @@ BDE and the Admin may read them.
 import uuid
 
 from django.conf import settings
+from django.contrib.postgres.fields import ArrayField
+from django.contrib.postgres.indexes import GinIndex
 from django.db import models
 from django.db.models import Q
 from django.db.models.functions import Cast
@@ -192,18 +199,22 @@ class TaskResolution(models.TextChoices):
     ALREADY_ACKNOWLEDGED = 'ALREADY_ACKNOWLEDGED', 'Acknowledged for the earlier booking'
     # The confirmation request once the parent has confirmed anyway.
     NOT_NEEDED = 'NOT_NEEDED', 'Not needed'
+    # How a BDE said the 15-minute call went, while it took outcomes: history
+    # only, never written now (CallOutcome).
     CALLED = 'CALLED', 'Called'
     MESSAGED = 'MESSAGED', 'Messaged'
     NO_ANSWER = 'NO_ANSWER', 'No answer'
-    # No longer written: the 15-minute call is Missed when its booking's
-    # scheduled start comes with no outcome recorded (planner.close_expired);
-    # communications.0006 made the calls closed this way before Missed too.
+    # The 15-minute call is a reminder only: it closes as this at its
+    # booking's scheduled start (planner.close_expired), whether or not the BDE
+    # called. Calls closed while it took outcomes keep theirs -- an outcome, or
+    # Missed with none (communications.0006).
     REMINDED = 'REMINDED', 'Reminder complete'
     BOOKING_CANCELLED = 'BOOKING_CANCELLED', 'Booking cancelled'
     BOOKING_RESCHEDULED = 'BOOKING_RESCHEDULED', 'Booking rescheduled'
 
 
-# How a message step is done, and what the BDE may record for the 15-minute call -- and only for it.
+# How a message step is done, and how the 15-minute call closed -- and only it: the reminder, or an outcome
+# a BDE recorded while it took them (history).
 MESSAGE_RESOLUTIONS = (
     TaskResolution.ACCEPTED, TaskResolution.SENT, TaskResolution.MARKED_SENT, TaskResolution.ALREADY_ACKNOWLEDGED,
     TaskResolution.NOT_NEEDED,
@@ -294,7 +305,7 @@ class CommunicationTask(models.Model):
                 ),
                 name='communication_tasks_resolution_matches_status',
             ),
-            # Call outcomes and the finished reminder belong to the call, and only they close it as done.
+            # The finished reminder and the call outcomes of old belong to the call, and only they close it as done.
             models.CheckConstraint(
                 condition=(
                     (Q(step=Step.PRE_ACTIVITY_CALL) & ~Q(resolution__in=MESSAGE_RESOLUTIONS))
@@ -323,9 +334,11 @@ class CommunicationTask(models.Model):
 
 class CallOutcome(models.Model):
     """
-    One outcome the BDE recorded for a booking's 15-minute call. Every one is
-    kept: a later Called after a No Answer adds a row and erases nothing. The
-    task shows the latest.
+    One outcome a BDE recorded for a booking's 15-minute call while it took
+    outcomes. History only: the call is now a reminder that closes by itself
+    (planner.close_expired) and nothing writes these, but every one is kept
+    -- append-only -- with the task, which shows the latest as its
+    resolution.
     """
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     task = models.ForeignKey(CommunicationTask, on_delete=models.PROTECT, related_name='call_outcomes')
@@ -558,6 +571,24 @@ class Message(models.Model):
         """Failed after the provider accepted it (DELIVERY_FAILURES), not refused when sent."""
         return self.status == MessageStatus.FAILED and bool(self.provider_message_id)
 
+    @property
+    def markable_as_sent(self):
+        """
+        Whether it may still be recorded as sent by hand (Channel.MANUAL_WHATSAPP):
+        unsent and held by no provider -- Waiting, Pending, or refused when it
+        was handed over -- and not being handed over now. Never one whose
+        outcome is unknown, nor one that failed after a provider took it: the
+        provider may have delivered that one, or may still report on it.
+        """
+        if self.claimed_at is not None:
+            return False
+        if self.status in (MessageStatus.WAITING, MessageStatus.PENDING):
+            return True
+        return (
+            self.status == MessageStatus.FAILED and self.failure_code != OUTCOME_UNKNOWN
+            and not self.is_delivery_failure
+        )
+
 
 class AttemptOutcome(models.TextChoices):
     ACCEPTED = 'ACCEPTED', 'Accepted by the provider'
@@ -694,3 +725,176 @@ class UnmatchedStatusEvent(models.Model):
 
     def __str__(self):
         return f'{self.get_status_display()} for an unknown message ({self.received_at:%Y-%m-%d %H:%M})'
+
+
+class InboundMessage(models.Model):
+    """
+    A message a parent sent to the WhatsApp number -- most often a reply to
+    one of ours -- as the provider's webhook reported it (communications.
+    inbound) -- only one that answers a message of ours or comes from a
+    lead's number; from anyone else it is never stored. Kept for the lead's
+    BDE and the Admin to read beside the booking's own messages; nothing is
+    ever done with one automatically,
+    since recording the parent's answer is the BDE's (booking_service.
+    record_parent_confirmation). Unlike the status reports it holds what the
+    parent wrote and their number, so it is read by the same people as a
+    message's text, and removed after INBOUND_RETENTION.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    provider = models.CharField(max_length=50)
+    provider_message_id = models.CharField(max_length=255)
+    # "+<country code><number>": what a lead's phone_key holds, so it finds the lead.
+    sender_phone = models.CharField(max_length=20)
+    # text, button, interactive, image, ...: the provider's own word for it.
+    message_type = models.CharField(max_length=30)
+    text = models.TextField(blank=True, default='')
+    # When the parent sent it, by the provider's clock; when we learnt of it.
+    sent_at = models.DateTimeField(null=True, blank=True)
+    received_at = models.DateTimeField(default=timezone.now)
+    # Our message it answers, when the parent used WhatsApp's reply on it.
+    in_reply_to = models.ForeignKey(
+        Message, on_delete=models.SET_NULL, null=True, blank=True, related_name='replies',
+    )
+
+    class Meta:
+        db_table = 'communication_inbound_messages'
+        verbose_name = 'Inbound message'
+        verbose_name_plural = 'Inbound messages'
+        ordering = ['received_at']
+        constraints = [
+            # Meta delivers a callback again when it thinks it failed: a reply is kept once.
+            models.UniqueConstraint(fields=['provider', 'provider_message_id'], name='communication_inbound_one_per_id'),
+        ]
+        indexes = [
+            models.Index(fields=['sender_phone', 'received_at'], name='comm_inbound_sender_idx'),
+            models.Index(fields=['received_at'], name='comm_inbound_received_idx'),
+        ]
+
+    def __str__(self):
+        return f'Reply ({self.message_type}, {self.received_at:%Y-%m-%d %H:%M})'
+
+
+# ---------------------------------------------------------------- outbox
+
+class EventKind(models.TextChoices):
+    """A business change the communication plan follows (communications.outbox)."""
+    BOOKING_CREATED = 'BOOKING_CREATED', 'Booking created'
+    PARENT_CONFIRMED = 'PARENT_CONFIRMED', 'Parent confirmed'
+    BOOKING_CANCELLED = 'BOOKING_CANCELLED', 'Booking cancelled'
+    BOOKING_RESCHEDULED = 'BOOKING_RESCHEDULED', 'Booking rescheduled'
+    TUTOR_CHANGED = 'TUTOR_CHANGED', 'Tutor assigned or removed'
+    MEET_LINK_CHANGED = 'MEET_LINK_CHANGED', 'Meet link changed'
+    BOOKING_COMPLETED = 'BOOKING_COMPLETED', 'Booking completed'
+    LEAD_OWNER_CHANGED = 'LEAD_OWNER_CHANGED', 'Lead given to another BDE'
+    LEAD_TIMEZONE_CHANGED = 'LEAD_TIMEZONE_CHANGED', 'Student time zone corrected'
+    LEAD_DETAILS_CHANGED = 'LEAD_DETAILS_CHANGED', 'Parent or student details corrected'
+    SENDER_CONTACT_CHANGED = 'SENDER_CONTACT_CHANGED', "BDE's name or mobile number changed"
+
+
+class EventSubject(models.TextChoices):
+    """What an event is about: a booking of either type, a lead, or a staff account."""
+    DEMO = BookingType.DEMO.value, 'Demo booking'
+    DIAGNOSTIC = BookingType.DIAGNOSTIC.value, 'Diagnostic booking'
+    LEAD = 'LEAD', 'Lead'
+    STAFF = 'STAFF', 'Staff account'
+
+
+class EventStatus(models.TextChoices):
+    PENDING = 'PENDING', 'Pending'
+    # Claimed by a processor (claimed_at); taken back when it stops (outbox.recover_stuck).
+    PROCESSING = 'PROCESSING', 'Processing'
+    DONE = 'DONE', 'Done'
+    # Its last attempt failed too: kept for someone to look at (manage.py communication_events).
+    FAILED = 'FAILED', 'Failed'
+
+
+# Not finished yet: an event in one of these holds back every later event of its streams.
+UNFINISHED_EVENT_STATUSES = (EventStatus.PENDING, EventStatus.PROCESSING)
+BOOKING_EVENT_KINDS = (
+    EventKind.BOOKING_CREATED, EventKind.PARENT_CONFIRMED, EventKind.BOOKING_CANCELLED,
+    EventKind.BOOKING_RESCHEDULED, EventKind.TUTOR_CHANGED, EventKind.MEET_LINK_CHANGED, EventKind.BOOKING_COMPLETED,
+)
+LEAD_EVENT_KINDS = (EventKind.LEAD_OWNER_CHANGED, EventKind.LEAD_TIMEZONE_CHANGED, EventKind.LEAD_DETAILS_CHANGED)
+# The events that write a booking's plan: they carry their lead's stream as well (communications.outbox).
+PLAN_EVENT_KINDS = (EventKind.BOOKING_CREATED, EventKind.BOOKING_RESCHEDULED)
+
+
+class CommunicationEvent(models.Model):
+    """
+    One business change for the communication plan to follow: written by the
+    business code in the transaction that makes the change, so it commits --
+    or rolls back -- with it, and applied afterwards, in a transaction of its
+    own, by communications.outbox. It holds ids only: what changed is read
+    from the booking, lead or account as it is when the event is applied.
+
+    ``streams`` are the keys the event is ordered by: its booking's (both
+    bookings' for a reschedule), its lead's or its staff account's -- and
+    its lead's too for an event that writes a plan. An event is applied only
+    once every earlier event sharing a stream is DONE or FAILED, so a
+    booking's events are applied in the order they happened.
+    """
+    id = models.BigAutoField(primary_key=True)
+    kind = models.CharField(max_length=30, choices=EventKind.choices)
+    subject_type = models.CharField(max_length=20, choices=EventSubject.choices)
+    subject_id = models.UUIDField()
+    streams = ArrayField(models.CharField(max_length=64), size=3)
+    # Ids only (an actor, the booking a reschedule made): never names, phone numbers or text.
+    payload = models.JSONField(default=dict, blank=True)
+    # The business change's own moment: the plan's times are taken from it.
+    occurred_at = models.DateTimeField()
+    status = models.CharField(max_length=20, choices=EventStatus.choices, default=EventStatus.PENDING)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    # Not applied before this: when it was written, or its next retry.
+    available_at = models.DateTimeField(default=timezone.now)
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    processed_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.CharField(max_length=500, blank=True, default='')
+    created_at = models.DateTimeField(default=timezone.now, editable=False)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'communication_events'
+        verbose_name = 'Communication event'
+        verbose_name_plural = 'Communication events'
+        ordering = ['id']
+        constraints = [
+            models.CheckConstraint(condition=Q(kind__in=EventKind.values), name='communication_events_known_kind'),
+            models.CheckConstraint(
+                condition=Q(subject_type__in=EventSubject.values), name='communication_events_known_subject',
+            ),
+            models.CheckConstraint(condition=Q(status__in=EventStatus.values), name='communication_events_known_status'),
+            models.CheckConstraint(
+                condition=(
+                    Q(kind__in=BOOKING_EVENT_KINDS, subject_type__in=(EventSubject.DEMO, EventSubject.DIAGNOSTIC))
+                    | Q(kind__in=LEAD_EVENT_KINDS, subject_type=EventSubject.LEAD)
+                    | Q(kind=EventKind.SENDER_CONTACT_CHANGED, subject_type=EventSubject.STAFF)
+                ),
+                name='communication_events_kind_matches_subject',
+            ),
+            models.CheckConstraint(
+                condition=~Q(status=EventStatus.PROCESSING) | Q(claimed_at__isnull=False),
+                name='communication_events_processing_claimed',
+            ),
+            models.CheckConstraint(
+                condition=~Q(status=EventStatus.DONE) | Q(processed_at__isnull=False),
+                name='communication_events_done_processed',
+            ),
+        ]
+        indexes = [
+            # The next ones to apply.
+            models.Index(
+                fields=['available_at', 'id'], name='comm_events_ready_idx', condition=Q(status=EventStatus.PENDING),
+            ),
+            # What still holds a stream back (and whether a booking's plan is still on its way).
+            GinIndex(
+                fields=['streams'], name='comm_events_open_streams_idx',
+                condition=Q(status__in=UNFINISHED_EVENT_STATUSES),
+            ),
+            models.Index(
+                fields=['claimed_at'], name='comm_events_claimed_idx', condition=Q(status=EventStatus.PROCESSING),
+            ),
+            models.Index(fields=['status', 'processed_at'], name='comm_events_status_idx'),
+        ]
+
+    def __str__(self):
+        return f'{self.get_kind_display()} #{self.pk} ({self.get_status_display()})'

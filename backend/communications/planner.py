@@ -1,9 +1,11 @@
 """
 Keeping a booking's communication in step with the booking (PRD 3.11).
-bookings.booking_service and reports.services call these inside the
-transaction that changes the booking, so the booking, its tasks and its
-messages commit -- or roll back -- together: a booking that was never made
-leaves no task or message behind.
+The business code never calls these: it records a CommunicationEvent in the
+transaction that changes the booking (communications.outbox), and the
+outbox applies it afterwards through these, in a transaction of its own, as
+of the moment the change happened -- so no failure here can undo a booking
+change, and a booking that was never made leaves no event, task or message.
+Each is idempotent: an event applied twice changes nothing more.
 
     plan_booking         a new booking: its five tasks, its acknowledgement
                          (unless a booking it replaced had one accepted) and
@@ -64,6 +66,7 @@ from .models import (
     HANDED_OVER_STATUSES,
     OUTCOME_UNKNOWN,
     UNSENT_STATUSES,
+    Channel,
     CommunicationTask,
     Message,
     MessageCancelReason,
@@ -87,7 +90,8 @@ CONFIRMATION_REQUEST_LEAD = timedelta(hours=12)
 CALL_LEAD = timedelta(minutes=15)
 AFTER_ACTIVITY_TARGET = timedelta(hours=3)
 # An after-activity message still unsent this long after completion is
-# expired, never sent late -- one written while sending was off included.
+# expired, never sent late -- one written while sending was off included --
+# and its step is Missed with it (the task's expires_at).
 AFTER_ACTIVITY_WINDOW = timedelta(hours=24)
 # Waiting messages refresh_waiting checks again in one transaction.
 REFRESH_CHUNK = 50
@@ -110,15 +114,20 @@ def plan_booking(booking, now):
     # A Re-Demo's parent hears from the BDE, by hand: no tasks, no messages.
     if getattr(booking, 'redemo_for_id', None):
         return {}
+    # Planned already (its event applied again, communications.outbox): left as it is.
+    planned = {task.step: task for task in CommunicationTask.objects.filter(**booking_field(booking))}
+    if planned:
+        return planned
     # Read again: a public booking sets the lead's owner with an UPDATE.
     lead = Lead.objects.select_related('owner_bde').get(pk=booking.lead_id)
     booking.lead = lead
     slot = booking.slot
     owner = lead.owner_bde
-    # (active from, due, expires): the call opens 15 minutes before and is
-    # Missed at the start without an outcome (close_expired); the after-activity
-    # step's are set on completion. A booking made within 12 hours of its start has its
-    # confirmation request due now, never at a moment already past.
+    # (active from, due, expires): the call is a reminder in the BDE's
+    # follow-ups from 15 minutes before until the start, when it closes by
+    # itself (close_expired); the after-activity step's are set on completion.
+    # A booking made within 12 hours of its start has its confirmation request
+    # due now, never at a moment already past.
     times = {
         Step.ACKNOWLEDGEMENT: (now, now + ACKNOWLEDGEMENT_TARGET, slot.starts_at),
         Step.CONFIRMATION_REQUEST: (now, max(now, slot.starts_at - CONFIRMATION_REQUEST_LEAD), slot.starts_at),
@@ -168,10 +177,10 @@ def parent_confirmed(booking, now, actor=None):
 def refresh_messages(booking, now):
     """
     Something ``booking``'s unsent messages need changed -- the parent's
-    answer, its tutor, its Meet link: check each of them again now. The caller
-    holds the booking's lock (booking_service), but the jobs and the sender
-    change messages without it: each is locked first, in id order, and
-    checked as it is then -- one cancelled meanwhile is left cancelled.
+    answer, its tutor, its Meet link: check each of them again now. Neither
+    the outbox nor the jobs hold the booking's lock, nor does the sender
+    while it records a result: each message is locked first, in id order,
+    and checked as it is then -- one cancelled meanwhile is left cancelled.
     """
     with transaction.atomic():
         messages = Message.objects.select_for_update(of=('self',)).filter(
@@ -201,8 +210,9 @@ def sender_contact_changed(bde, now):
 
 def lead_owner_changed(lead, now):
     """
-    ``lead`` has a new owner BDE (bookings.ownership, which holds the lead's
-    lock): its bookings' open tasks become theirs, and their unsent messages,
+    ``lead`` has a new owner BDE (bookings.ownership, through the outbox):
+    its bookings' open tasks become theirs -- the owner as the lead has it
+    when this runs -- and their unsent messages,
     which sign with the owner, are checked again. Messages are locked before
     tasks, in id order, as everywhere here.
     """
@@ -218,7 +228,7 @@ def lead_owner_changed(lead, now):
 def lead_timezone_changed(lead, now):
     """
     ``lead``'s student time zone was corrected (bookings.student_timezones,
-    which holds the lead's lock): its bookings' unsent messages, which show
+    through the outbox): its bookings' unsent messages, which show
     the booking at the student's time, are checked again -- written again
     with the zone now, not only when one is sent. Nothing handed over changes.
     """
@@ -226,7 +236,7 @@ def lead_timezone_changed(lead, now):
 
 
 def lead_details_changed(lead, now):
-    """Admin corrected names/contact under the lead lock: refresh only unsent messages."""
+    """The lead's names or contact were corrected (an outbox event, communications.outbox): refresh only unsent messages."""
     _refresh_lead_messages(lead, now)
 
 
@@ -248,9 +258,9 @@ def refresh_waiting(now, limit=1000):
     the fallback for a change no hook sees, such as a mobile number edited in
     the Django admin or a row changed by hand. The soonest due come first,
     ``limit`` of them per type, in short transactions of REFRESH_CHUNK, so a
-    booking change never waits long behind this. Each is locked first,
-    skipping one a booking change holds (that change refreshes it itself), so
-    nothing a change is closing is written back; only a message that changed
+    booking change's event never waits long behind this. Each is locked
+    first, skipping one an applying event or a sender holds (that one
+    refreshes or closes it itself), so nothing being closed is written back; only a message that changed
     is saved, and one that cannot be checked is logged and skipped, never
     stopping the rest. Returns how many became Pending.
     """
@@ -347,7 +357,10 @@ def booking_completed(booking, now):
     if task.status == TaskStatus.OPEN and task.active_from is None:
         task.active_from = now
         task.due_at = now + AFTER_ACTIVITY_TARGET
-        task.save(update_fields=['active_from', 'due_at', 'updated_at'])
+        # It runs out with its message's window: unsent by then, the step is Missed (close_expired), never
+        # left open and Overdue for good.
+        task.expires_at = now + AFTER_ACTIVITY_WINDOW
+        task.save(update_fields=['active_from', 'due_at', 'expires_at', 'updated_at'])
     existing = Message.objects.filter(**field, template__step=Step.AFTER_ACTIVITY).first()
     return existing or _add_message(booking, task, now, scheduled_for=now, send_before=now + AFTER_ACTIVITY_WINDOW)
 
@@ -356,28 +369,34 @@ def close_expired(now, booking=None):
     """
     Tasks whose time ran out are Missed, and unsent messages past their window
     -- a retry left Pending included -- cancelled as expired; for ``booking``,
-    or all. The 15-minute call closes at the booking's scheduled start (its
-    due_at), not at the end of its window: with no outcome recorded by then
-    (services.record_call_outcome) it is Missed, as of that moment however
-    late this runs -- never done -- and the booking itself is not touched:
-    only its tutor's Start starts it. A message being sent, or one whose
-    outcome is unknown, is left as it is (_cancel_messages). Returns (tasks
-    missed, messages expired).
+    or all. The pre-activity BDE call is a reminder only: it closes at the
+    booking's scheduled start (its due_at), not at the end of its window, as
+    done -- REMINDED, as of that moment however late this runs -- and never
+    Missed, whether or not the BDE called, which nothing tracks. The booking
+    itself is not touched: only its tutor's Start starts it. A message being
+    sent, or one whose outcome is unknown, is left as it is
+    (_cancel_messages). Returns (tasks closed, messages expired).
     """
     call = Q(step=Step.PRE_ACTIVITY_CALL)
+    # An after-activity step written before it had an expiry of its own (expires_at NULL) runs out with its
+    # message's window, counted from when it opened.
+    unexpired_after = Q(step=Step.AFTER_ACTIVITY, expires_at__isnull=True, active_from__lte=now - AFTER_ACTIVITY_WINDOW)
     tasks = CommunicationTask.objects.filter(
-        (call & Q(due_at__lte=now)) | (~call & Q(expires_at__lte=now)), status=TaskStatus.OPEN,
+        (call & Q(due_at__lte=now)) | (~call & Q(expires_at__lte=now)) | unexpired_after, status=TaskStatus.OPEN,
     )
     messages = Message.objects.filter(send_before__lte=now)
     if booking is not None:
         tasks = tasks.filter(**booking_field(booking))
         messages = messages.filter(**booking_field(booking))
-    # Its own transaction when the scheduled job calls it; part of the booking's when completion does.
+    # Its own transaction when the scheduled job calls it; part of the completion event's when that applies it.
     with transaction.atomic():
         expired = _cancel_messages(messages, MessageCancelReason.EXPIRED, now)
         # Both kinds locked together, in id order, before either is written.
         list(tasks.select_for_update(of=('self',)).order_by('pk').values_list('pk', flat=True))
-        calls = _update_tasks(tasks.filter(call), status=TaskStatus.MISSED, resolved_at=F('due_at'), updated_at=now)
+        calls = _update_tasks(
+            tasks.filter(call), status=TaskStatus.DONE, resolution=TaskResolution.REMINDED, resolved_at=F('due_at'),
+            updated_at=now,
+        )
         others = _update_tasks(tasks.exclude(call), status=TaskStatus.MISSED, resolved_at=now, updated_at=now)
         return calls + others, expired
 
@@ -417,6 +436,51 @@ def add_message(booking, step, now, **fields):
     """
     task = CommunicationTask.objects.get(**booking_field(booking), step=step)
     return _add_message(booking, task, now, **fields)
+
+
+def record_sent_by_hand(booking, task, actor, now, message=None):
+    """
+    ``booking``'s message for ``task``'s step as ``actor`` sent it by hand,
+    from their own WhatsApp, now (communications.services): ``message`` -- its
+    row, unsent and held by no provider (Message.markable_as_sent) -- or a new
+    one, never a second. Its text is the template's current version filled in
+    from the booking, as the BDE was shown it; it is Sent (Channel.MANUAL_WHATSAPP)
+    and nothing more, as nobody can know it was delivered or read; and its task
+    is done as Sent manually. Locks: the caller holds the booking's and the
+    message's.
+    """
+    if message is None:
+        message = Message(
+            **booking_field(booking),
+            task=task,
+            template=MessageTemplate.objects.get(key=template_key(booking.booking_type, task.step)),
+            scheduled_for=now,
+            send_before=booking.slot.starts_at,
+        )
+    version = message.template.current_version()
+    values = booking_values(booking)
+    message.recipient_phone = booking.lead.phone_key
+    message.template_version = version
+    message.body = render(version.body, values)
+    message.variables = message_values(version.body, values)
+    message.status = MessageStatus.SENT
+    message.channel = Channel.MANUAL_WHATSAPP
+    # No provider ever had it: a refused attempt stays in its attempts.
+    message.provider = ''
+    message.next_attempt_at = None
+    # It was sent, by hand: what an earlier refused attempt said is history (its attempts), not the message's state.
+    message.failed_at, message.failure_code, message.failure_reason = None, '', ''
+    message.sent_at = now
+    message.sent_by = actor
+    if message.created_by_id is None:
+        message.created_by = actor
+    message.save()
+    _update_tasks(
+        CommunicationTask.objects.filter(pk=task.pk, status=TaskStatus.OPEN),
+        status=TaskStatus.DONE, resolution=TaskResolution.MARKED_SENT,
+        resolved_at=now, resolved_by=actor, updated_at=now,
+    )
+    return message
 
 
 # ---------------------------------------------------------------- helpers

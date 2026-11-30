@@ -32,7 +32,7 @@ import { EmptyState, Page, PageHeader } from '@/components/page/page';
 import { FilterSelect, SearchField } from '@/components/page/list-toolbar';
 import { ResponsiveList } from '@/components/page/responsive-list';
 import { AccessDeniedState, ErrorState } from '@/components/page/states';
-import { BalanceBadge, MonthFilter, RateSourceBadge, SyncNote } from '@/components/earnings/parts';
+import { BalanceBadge, DemoConversionCard, MonthFilter, RateSourceBadge, SyncNote } from '@/components/earnings/parts';
 import { RatesSheet } from '@/components/earnings/rates-sheet';
 import { ReviewSheet } from '@/components/earnings/review-sheet';
 
@@ -112,7 +112,10 @@ export default function TutorEarningsPage({ user }) {
   const term = q.toLowerCase();
   const rows = (data?.tutors || []).filter(
     (row) =>
-      (!term || (row.name || '').toLowerCase().includes(term) || (row.email || '').toLowerCase().includes(term)) &&
+      (!term ||
+        (row.name || '').toLowerCase().includes(term) ||
+        (row.email || '').toLowerCase().includes(term) ||
+        (row.tutor_code || '').toLowerCase().includes(term)) &&
       (!balance || row.balance_state === balance) &&
       (!rate || row.own_rates === (rate === 'tutor'))
   );
@@ -122,7 +125,7 @@ export default function TutorEarningsPage({ user }) {
   if (failure?.status === 403) {
     content = <AccessDeniedState title="You don't have access to Tutor Earnings." message={failure.message} />;
   } else if (failure && !data) {
-    content = <ErrorState message={failure.message} onRetry={reload} />;
+    content = <ErrorState message={failure.message} onRetry={reload} pending={pending} />;
   } else if (!data) {
     content = (
       <div className="flex flex-col gap-4" aria-busy="true">
@@ -152,12 +155,19 @@ export default function TutorEarningsPage({ user }) {
                 </Badge>
               )}
             </span>
-            <span className="text-muted-foreground text-xs">{row.email}</span>
+            <span className="text-muted-foreground text-xs">{[row.tutor_code, row.email].filter(Boolean).join(' · ')}</span>
           </Link>
         ),
       },
       { key: 'diagnostic', header: 'Diagnostic', cell: (row) => row.diagnostic, className: 'text-right tabular-nums', headerClassName: 'text-right' },
       { key: 'demo', header: 'Demo', cell: (row) => row.demo, className: 'text-right tabular-nums', headerClassName: 'text-right' },
+      {
+        key: 'conversions',
+        header: 'Converted',
+        cell: (row) => row.conversions ?? 0,
+        className: 'text-right tabular-nums',
+        headerClassName: 'text-right',
+      },
       { key: 'sessions', header: 'Sessions', cell: (row) => row.sessions, className: 'text-right tabular-nums', headerClassName: 'text-right' },
       {
         key: 'hours',
@@ -232,8 +242,10 @@ export default function TutorEarningsPage({ user }) {
           <Tile icon={ListChecksIcon} label="Eligible classes" value={totals.classes} hint={countsLine(totals)} />
         </div>
 
+        <DemoConversionCard counts={totals} total={totals.earned} period={period} />
+
         <div className="flex flex-wrap items-center gap-2">
-          <SearchField value={q} onSearch={(text) => update({ q: text })} label="Search tutors" placeholder="Tutor name or email…" />
+          <SearchField value={q} onSearch={(text) => update({ q: text })} label="Search tutors" placeholder="Tutor name, email or Tutor ID…" />
           <MonthFilter months={data.months} value={month} onChange={(value) => update({ month: value })} />
           <FilterSelect label="Balance" placeholder="All tutors" value={balance} onChange={(value) => update({ balance: value })} options={BALANCES} />
           <FilterSelect label="Rates" placeholder="Any rate" value={rate} onChange={(value) => update({ rate: value })} options={RATES} />
@@ -264,13 +276,15 @@ export default function TutorEarningsPage({ user }) {
             columns={columns}
             rows={rows}
             pending={pending}
-            minTableWidth={1080}
+            minTableWidth={1160}
             renderCard={(row) => (
               <Link to={`/tutor-earnings/${row.id}`} className="bg-card flex flex-col gap-2 rounded-xl border p-4">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <p className="truncate font-medium">{row.name}</p>
-                    <p className="text-muted-foreground truncate text-xs">{row.email}</p>
+                    <p className="text-muted-foreground truncate text-xs">
+                      {[row.tutor_code, row.email].filter(Boolean).join(' · ')}
+                    </p>
                   </div>
                   <BalanceBadge state={row.balance_state} outstanding={row.outstanding} />
                 </div>

@@ -162,6 +162,12 @@ window.HTMLAnchorElement.prototype.click = function click() {
 };
 
 const input = (id) => document.getElementById(id);
+// The editor's "What the PDF will print" panel, { field: line }, and its kept-wording notice,
+// { field: [as it prints now, as it would be generated] }.
+const wordingShown = () => Object.fromEntries([...document.querySelectorAll('[data-wording]')]
+  .map((line) => [line.dataset.wording, clean(line.textContent)]));
+const keptShown = () => Object.fromEntries([...document.querySelectorAll('[data-kept]')]
+  .map((line) => [line.dataset.kept, [...line.querySelectorAll('span')].map((part) => clean(part.textContent))]));
 const menuItem = (label) => [...document.querySelectorAll('[role="menuitem"]')].find((item) => clean(item.textContent) === label);
 async function openMenu(trigger) {
   trigger.focus();
@@ -272,15 +278,18 @@ test("Form: a payload carries only its structure's counts; the API's per-row err
     title: ' Grade 7 CBSE ', subtitle: '', package_title: '', grade: '7', board: 'CBSE', syllabus_version: '', structure: 'BRIDGE_COURSE',
     plan_types: ['REGULAR'], inclusions: ['A', ' '], chapters: [{ key: 'k', id: null, name: 'Ratios', regular_classes: '2', revision_classes: '1', bridge_classes: '1' }],
   };
+  // The PDF's three lines are generated from the structure, grade, board and version, and saved as they print (D6).
   assert.deepEqual(harness.payloadOf(form), {
-    title: 'Grade 7 CBSE', subtitle: '', package_title: '', grade: 7, board: 'CBSE', syllabus_version: '', structure: 'BRIDGE_COURSE',
+    title: 'Grade 7 CBSE', subtitle: 'Detailed Bridge Course Curriculum', package_title: 'Grade 7 CBSE – 1:1 Tuition Packages & Fee Details',
+    grade: 7, board: 'CBSE', syllabus_version: '', structure: 'BRIDGE_COURSE',
     plan_types: ['BRIDGE_COURSE'], inclusions: ['A'], chapters: [{ name: 'Ratios', bridge_classes: '1' }],
   });
+  // Nothing to type, so nothing to flag: only an Others syllabus's title is typed (D1).
   assert.deepEqual(harness.formErrors({ ...form, title: '', chapters: [{ ...form.chapters[0], name: '', bridge_classes: '1.25' }] }), {
-    title: 'Enter the title the PDF shows.',
     'chapters.0.name': 'Enter the chapter name.',
     'chapters.0.bridge_classes': 'Use whole or half classes, such as 2 or 1.5.',
   });
+  assert.deepEqual(harness.formErrors({ ...form, board: 'Others', title: ' ' }).title, 'Enter the title the PDF shows.');
   assert.deepEqual(harness.apiFieldErrors({ grade: ['Too high.'], chapters: { 2: { revision_classes: ['Use whole or half classes, such as 2 or 1.5.'] } } }), {
     grade: 'Too high.', 'chapters.2.revision_classes': 'Use whole or half classes, such as 2 or 1.5.',
   });
@@ -331,7 +340,10 @@ test('Syllabus & Plans: deactivating asks first; duplicating opens the copy as a
   await openMenu(button('Actions for Grade 6 CBSE'));
   await click(menuItem('Duplicate'));
   assert.equal(page.location().pathname, `/sales-syllabus/${COPY_ID}/edit`);
-  assert.equal(input('syllabus-title').value, 'Grade 6 CBSE (Copy)');
+  // The copy keeps its "(Copy)" title as saved, with the standard one offered beside it (D8).
+  assert.equal(input('syllabus-title'), null, 'no title to type');
+  assert.equal(wordingShown().title, 'Grade 6 CBSE (Copy)');
+  assert.deepEqual(keptShown(), { title: ['Grade 6 CBSE (Copy)', 'Grade 6 CBSE'] });
   assert.match(bodyText(), /Copied Grade 6 CBSE as a new draft/);
   await settle();
   assert.equal(page.location().state, null, 'the notice is shown once: Back or a reload never shows it again');
@@ -345,12 +357,22 @@ test('New syllabus: nothing is sent until the form is complete; chapters are add
     [`GET ${at()}`]: created,
   });
   const page = await open('/sales-syllabus/new', ADMIN);
+  // Structure, grade, board and version, in that order: the PDF's lines are generated, never typed.
+  const basics = [...document.querySelectorAll('#syllabus-structure-CHAPTER_WISE, #syllabus-grade, #syllabus-board, #syllabus-version')];
+  assert.deepEqual(basics.map((element) => element.id), ['syllabus-structure-CHAPTER_WISE', 'syllabus-grade', 'syllabus-board', 'syllabus-version']);
+  for (const id of ['syllabus-title', 'syllabus-subtitle', 'syllabus-package-title']) assert.equal(input(id), null, `no ${id} to type`);
+  assert.deepEqual(wordingShown(), {
+    title: 'Shown once a grade is chosen', subtitle: 'Detailed Chapter-Wise 1:1 Learning Plan', package_title: 'Shown once a grade is chosen',
+  });
   await click(button('Save draft'));
   assert.equal(calls('POST', SYLLABI).length, 0);
-  assert.match(bodyText(), /Enter the title the PDF shows\..*Choose the grade\..*Enter the chapter name\. Enter the number of classes\./);
+  assert.match(bodyText(), /Choose the grade\..*Enter the chapter name\. Enter the number of classes\./);
+  assert.doesNotMatch(bodyText(), /Enter the title the PDF shows/);
 
-  await typeInto(input('syllabus-title'), 'Grade 6 CBSE');
   await choose('syllabus-grade', 'Grade 6');
+  assert.deepEqual(wordingShown(), {
+    title: 'Grade 6 CBSE', subtitle: 'Detailed Chapter-Wise 1:1 Learning Plan', package_title: 'Grade 6 CBSE – 1:1 Tuition Packages & Fee Details',
+  });
   await typeInto(input('chapter-0-name'), 'Fractions');
   await typeInto(input('chapter-0-regular_classes'), '5');
   await typeInto(input('chapter-0-revision_classes'), '2');
@@ -375,6 +397,9 @@ test('New syllabus: nothing is sent until the form is complete; chapters are add
   ]);
   assert.deepEqual([sent.data.title, sent.data.grade, sent.data.board, sent.data.plan_types],
     ['Grade 6 CBSE', 6, 'CBSE', ['REGULAR', 'REVISION', 'REGULAR_REVISION']]);
+  // All three lines saved as generated, through the same create call (D6).
+  assert.deepEqual([sent.data.subtitle, sent.data.package_title, sent.data.syllabus_version],
+    ['Detailed Chapter-Wise 1:1 Learning Plan', 'Grade 6 CBSE – 1:1 Tuition Packages & Fee Details', '']);
   assert.equal(page.location().pathname, `/sales-syllabus/${ID}/edit`);
   assert.match(bodyText(), /Saved as a draft\. Preview it, then publish it when it is ready\./);
 });
@@ -386,7 +411,6 @@ test("New syllabus: the API's refusal of one chapter's count is shown on that ch
       fields: { chapters: { 0: { revision_classes: ['Ensure that there are no more than 1 decimal places.'] } } } }),
   });
   await open('/sales-syllabus/new', ADMIN);
-  await typeInto(input('syllabus-title'), 'Grade 6 CBSE');
   await choose('syllabus-grade', 'Grade 6');
   await typeInto(input('chapter-0-name'), 'Fractions');
   await typeInto(input('chapter-0-regular_classes'), '5');
@@ -407,8 +431,11 @@ test('New syllabus: a Bridge Course counts days of classes, is sold as itself, a
   assert.equal(input('chapter-0-regular_classes'), null);
   assert.match(bodyText(), /A Bridge Course is sold as the whole course, or by the day: BDEs choose any of its days when quoting/);
   assert.doesNotMatch(bodyText(), /sold as one plan/);
-  await typeInto(input('syllabus-title'), 'Grade 7 CBSE');
   await choose('syllabus-grade', 'Grade 7');
+  // A Bridge Course takes its own line under the title; its title and packages heading as a chapter-wise one's (D2, D7).
+  assert.deepEqual(wordingShown(), {
+    title: 'Grade 7 CBSE', subtitle: 'Detailed Bridge Course Curriculum', package_title: 'Grade 7 CBSE – 1:1 Tuition Packages & Fee Details',
+  });
   await typeInto(input('chapter-0-name'), 'Ratios');
   await typeInto(input('chapter-0-bridge_classes'), '1');
   assert.match(bodyText(), /Total classes: 1.*Bridge Course Package1 Class.*AED 35/);
@@ -430,6 +457,9 @@ test('New syllabus: a Bridge Course counts days of classes, is sold as itself, a
   assert.deepEqual(preview.params, { disposition: 'inline' });
   assert.deepEqual([preview.data.structure, preview.data.plan_types, preview.data.chapters],
     ['BRIDGE_COURSE', ['BRIDGE_COURSE'], [{ name: 'Ratios', bridge_classes: '1' }]]);
+  assert.deepEqual([preview.data.title, preview.data.subtitle, preview.data.package_title],
+    ['Grade 7 CBSE', 'Detailed Bridge Course Curriculum', 'Grade 7 CBSE – 1:1 Tuition Packages & Fee Details'],
+    'the preview draws the generated lines');
   assert.match(clean(topDialog().textContent), /PDF preview/);
   assert.ok(topDialog().querySelector('iframe[src^="blob:test/"]'), 'the PDF shows in the dialog');
 });
@@ -446,17 +476,34 @@ test("A draft of a published syllabus: saved without touching the published revi
     [`POST ${at('publish/')}`]: () => ok(detailOf({ published: revision(2, { title: 'Grade 6 CBSE 2027' }) })),
   });
   const page = await open(`/sales-syllabus/${ID}/edit`, ADMIN);
-  assert.equal(input('syllabus-title').value, 'Grade 6 CBSE (2027)');
+  // Saved with a title of its own: kept exactly as it is, the standard one offered beside it (D4).
+  assert.equal(wordingShown().title, 'Grade 6 CBSE (2027)');
+  assert.deepEqual(keptShown(), { title: ['Grade 6 CBSE (2027)', 'Grade 6 CBSE'] });
+  assert.doesNotMatch(bodyText(), /unsaved changes/, 'loading it changes nothing');
+  assert.equal(button('Save draft').disabled, true, 'nothing to save on load');
   assert.equal(input('syllabus-structure-BRIDGE_COURSE').disabled, true, 'the structure is fixed once published');
-  await typeInto(input('syllabus-title'), 'Grade 6 CBSE 2027');
+  // Changing the version never replaces the kept wording: the standard alternative follows it.
+  await choose('syllabus-version', 'Old Syllabus');
+  assert.equal(wordingShown().title, 'Grade 6 CBSE (2027)');
+  assert.deepEqual(keptShown(), { title: ['Grade 6 CBSE (2027)', 'Grade 6 CBSE (Old Syllabus)'] });
+  await choose('syllabus-version', 'New Syllabus');
+  assert.equal(button('Save draft').disabled, true, 'back as saved');
+  await click(button('Use standard wording'));
+  assert.deepEqual(keptShown(), {}, 'the notice goes once the standard wording is chosen');
+  assert.equal(wordingShown().title, 'Grade 6 CBSE');
   await click(button('Save draft'));
   const [put] = calls('PUT', at('draft/'));
   assert.equal(put.data.updated_at, '2026-11-09T05:00:02.123456+05:30', 'the save names the draft it edited');
+  assert.deepEqual([put.data.title, put.data.subtitle, put.data.package_title],
+    ['Grade 6 CBSE', 'Detailed Chapter-Wise 1:1 Learning Plan', 'Grade 6 CBSE – 1:1 Tuition Packages & Fee Details']);
   assert.match(bodyText(), /Draft revision 2 saved\. The published revision 1 is unchanged\./);
 
   await click(button('Publish…'));
   assert.equal(calls('POST', at('publish/')).length, 0);
   assert.match(clean(topDialog().textContent), /Publish revision 2\?.*becomes what BDEs sell from\. Revision 1 stays in the history, unchanged\./);
+  // The admin checks the three lines the PDF will print before anything is published.
+  assert.match(clean(topDialog().textContent), new RegExp('What the PDF will print\\s*TitleGrade 6 CBSE\\s*'
+    + 'Line under the titleDetailed Chapter-Wise 1:1 Learning Plan\\s*Packages page headingGrade 6 CBSE – 1:1 Tuition Packages & Fee Details'));
   await click(button('Publish', topDialog()));
   assert.deepEqual(calls('POST', at('publish/'))[0].data, { revision: 2, updated_at: '2026-11-09T06:00:00.654321+05:30' });
   assert.equal(page.location().pathname, `/sales-syllabus/${ID}`);
@@ -518,7 +565,185 @@ test('The editor: a failed pricing load says so and retries; starting a draft so
     [`POST ${at('draft/')}`]: () => fail(409, { error: 'DRAFT_EXISTS', message: 'This syllabus already has a draft. Open it to keep editing.' }),
   });
   await click(button('Start a draft', topDialog()));
-  assert.equal(input('syllabus-title').value, 'Theirs');
+  assert.equal(wordingShown().title, 'Theirs');
+});
+
+// ------------------------------------------------------------------ the PDF's generated wording
+
+// The ten reference PDFs (eduport-plus/syllabus), as each prints its three lines.
+const REFERENCE_WORDING = [
+  ['6th (New Syllabus)', 'CHAPTER_WISE', 6, 'New Syllabus', 'Grade 6 CBSE'],
+  ['6th (Old Syllabus)', 'CHAPTER_WISE', 6, 'Old Syllabus', 'Grade 6 CBSE (Old Syllabus)'],
+  ['7th (New Syllabus)', 'CHAPTER_WISE', 7, 'New Syllabus', 'Grade 7 CBSE'],
+  ['7th (Old Syllabus)', 'CHAPTER_WISE', 7, 'Old Syllabus', 'Grade 7 CBSE (Old Syllabus)'],
+  ['8th (New Syllabus)', 'CHAPTER_WISE', 8, 'New Syllabus', 'Grade 8 CBSE'],
+  ['8th (Old Syllabus)', 'CHAPTER_WISE', 8, 'Old Syllabus', 'Grade 8 CBSE (Old Syllabus)'],
+  ['9th Plan & Price', 'CHAPTER_WISE', 9, '', 'Grade 9 CBSE'],
+  ['10th Plan & Price', 'CHAPTER_WISE', 10, '', 'Grade 10 CBSE'],
+  ['7th Grade Bridge Course', 'BRIDGE_COURSE', 7, '', 'Grade 7 CBSE'],
+  ['9th Grade Bridge Course', 'BRIDGE_COURSE', 9, '', 'Grade 9 CBSE'],
+].map(([pdf, structure, grade, version, title]) => ({
+  pdf, form: { structure, grade: String(grade), board: 'CBSE', syllabus_version: version, title: '' },
+  printed: {
+    title,
+    subtitle: structure === 'BRIDGE_COURSE' ? 'Detailed Bridge Course Curriculum' : 'Detailed Chapter-Wise 1:1 Learning Plan',
+    package_title: `Grade ${grade} CBSE – 1:1 Tuition Packages & Fee Details`,
+  },
+}));
+
+test('Wording: the ten reference PDFs’ title, line under it and packages heading are generated exactly', () => {
+  for (const { pdf, form, printed } of REFERENCE_WORDING) {
+    assert.deepEqual(harness.generatedWording(form), printed, pdf);
+    assert.ok(!/Syllabus/.test(printed.package_title), `${pdf}: the packages heading never names the version`);
+  }
+  // An en dash with a space each side, and "Fee Details" (D7).
+  assert.ok(REFERENCE_WORDING.every(({ printed }) => printed.package_title.includes(' – 1:1 Tuition Packages & Fee Details')));
+  const title = (grade, board, version) => harness.generatedTitle({ grade, board, syllabus_version: version });
+  // Old adds its version, however it was typed; New and none add nothing; any other version is named as it is.
+  assert.deepEqual(['Old Syllabus', ' old syllabus ', 'OLD SYLLABUS'].map((version) => title('6', 'CBSE', version)),
+    ['Grade 6 CBSE (Old Syllabus)', 'Grade 6 CBSE (Old Syllabus)', 'Grade 6 CBSE (Old Syllabus)']);
+  assert.deepEqual(['New Syllabus', 'new syllabus', '', null].map((version) => title('6', 'CBSE', version)),
+    ['Grade 6 CBSE', 'Grade 6 CBSE', 'Grade 6 CBSE', 'Grade 6 CBSE']);
+  assert.equal(title('6', 'CBSE', 'Syllabus 2027'), 'Grade 6 CBSE (Syllabus 2027)');
+  // The other curricula follow the same pattern; Others names none, so its title starts from "Grade 6" (D1).
+  assert.deepEqual(['ICSE', 'IGCSE', 'IB'].map((board) => title('12', board, 'Old Syllabus')),
+    ['Grade 12 ICSE (Old Syllabus)', 'Grade 12 IGCSE (Old Syllabus)', 'Grade 12 IB (Old Syllabus)']);
+  assert.deepEqual([title('6', 'Others', ''), title('6', 'Others', 'Old Syllabus'), title('', 'CBSE', '')],
+    ['Grade 6', 'Grade 6 (Old Syllabus)', '']);
+  const others = harness.generatedWording({ structure: 'CHAPTER_WISE', grade: '6', board: 'Others', syllabus_version: 'Old Syllabus', title: ' Grade 6 Cambridge ' });
+  assert.deepEqual(others, {
+    title: 'Grade 6 Cambridge', subtitle: 'Detailed Chapter-Wise 1:1 Learning Plan', package_title: 'Grade 6 Others – 1:1 Tuition Packages & Fee Details',
+  });
+  assert.deepEqual(harness.generatedWording({ structure: 'BRIDGE_COURSE', grade: '', board: 'CBSE', syllabus_version: '', title: '' }),
+    { title: '', subtitle: 'Detailed Bridge Course Curriculum', package_title: '' });
+});
+
+test('Wording: what each reference syllabus prints today (sales.reference_syllabi, sales.wording) is exactly what is generated', () => {
+  // The loader's payloads: an empty line under the title, the Old ones' packages heading stored explicitly.
+  const stored = {
+    '6th (Old Syllabus)': 'Grade 6 CBSE – 1:1 Tuition Packages & Fee Details',
+    '7th (Old Syllabus)': 'Grade 7 CBSE – 1:1 Tuition Packages & Fee Details',
+    '8th (Old Syllabus)': 'Grade 8 CBSE – 1:1 Tuition Packages & Fee Details',
+  };
+  for (const { pdf, form, printed } of REFERENCE_WORDING) {
+    const loaded = { ...form, title: printed.title, subtitle: '', package_title: stored[pdf] ?? '' };
+    assert.deepEqual(harness.printedWording(loaded), printed, `${pdf} prints the same through the backend's defaults`);
+    assert.equal(harness.formFrom({ ...loaded, grade: Number(form.grade), plan_types: [], inclusions: [], chapters: [] }).wording, 'generated', pdf);
+  }
+  // The backend's default packages heading follows the title, so an Old one left empty would name its version: never generated.
+  assert.equal(harness.printedWording({ title: 'Grade 6 CBSE (Old Syllabus)', subtitle: '', package_title: '', structure: 'CHAPTER_WISE' }).package_title,
+    'Grade 6 CBSE (Old Syllabus) – 1:1 Tuition Packages & Fee Details');
+});
+
+test('Wording: a draft keeps its own wording exactly until "Use standard wording"; versions of its own stay', () => {
+  const saved = (extra) => harness.formFrom(revision(2, { is_draft: true, ...extra }));
+  // Stored explicitly as generated (the live revisions): nothing kept, and it saves what it shows.
+  const standard = saved({});
+  assert.equal(standard.wording, 'generated');
+  assert.deepEqual(harness.differingWording(standard), []);
+  assert.ok(harness.sameContent(standard, saved({})));
+  // A "(Copy)" title is kept as saved -- also when the grade changes -- with the standard one beside it (D8).
+  const copy = saved({ title: 'Grade 6 CBSE (Copy)' });
+  assert.equal(copy.wording, 'kept');
+  assert.deepEqual(harness.differingWording(copy), ['title']);
+  assert.equal(harness.payloadOf(copy).title, 'Grade 6 CBSE (Copy)');
+  const regraded = harness.withBasics(copy, { grade: '7' });
+  assert.deepEqual([harness.payloadOf(regraded).title, harness.generatedWording(regraded).title], ['Grade 6 CBSE (Copy)', 'Grade 7 CBSE']);
+  assert.deepEqual(harness.payloadOf(harness.withStandardWording(regraded)).title, 'Grade 7 CBSE');
+  // An Old draft with an empty packages heading prints the title's: kept, and saved back exactly as it was stored.
+  const old = saved({
+    title: 'Grade 6 CBSE (Old Syllabus)', syllabus_version: 'Old Syllabus', subtitle: '', package_title: '',
+    subtitle_display: 'Detailed Chapter-Wise 1:1 Learning Plan', package_title_display: 'Grade 6 CBSE (Old Syllabus) – 1:1 Tuition Packages & Fee Details',
+  });
+  assert.deepEqual(harness.differingWording(old), ['package_title']);
+  const { title, subtitle, package_title: packageTitle } = harness.payloadOf(old);
+  assert.deepEqual([title, subtitle, packageTitle], ['Grade 6 CBSE (Old Syllabus)', '', '']);
+  assert.deepEqual(harness.formWording(old).package_title, 'Grade 6 CBSE (Old Syllabus) – 1:1 Tuition Packages & Fee Details');
+  assert.deepEqual(harness.generatedWording(old).package_title, 'Grade 6 CBSE – 1:1 Tuition Packages & Fee Details');
+  // A version of its own (D3) is listed as saved, and its title is the standard one for it.
+  const own = saved({ syllabus_version: 'Syllabus 2027', title: 'Grade 6 CBSE (Syllabus 2027)' });
+  assert.equal(own.wording, 'generated');
+  assert.deepEqual(harness.versionOptions('Syllabus 2027').map((option) => option.label),
+    ['None', 'New Syllabus', 'Old Syllabus', 'Syllabus 2027 (as saved)']);
+  assert.deepEqual(harness.versionOptions('Old Syllabus').map((option) => option.value), ['', 'New Syllabus', 'Old Syllabus']);
+  assert.deepEqual(harness.versionOptions().map((option) => option.label), ['None', 'New Syllabus', 'Old Syllabus']);
+  // Others: the title starts from "Grade 6" and follows the grade and version until something is typed (D1).
+  const others = harness.withBasics({ ...harness.emptyForm(), grade: '6' }, { board: 'Others' });
+  assert.equal(others.title, 'Grade 6');
+  assert.equal(harness.withBasics(others, { syllabus_version: 'Old Syllabus' }).title, 'Grade 6 (Old Syllabus)');
+  const typed = harness.withBasics({ ...others, title: 'Grade 6 Cambridge' }, { grade: '7' });
+  assert.equal(typed.title, 'Grade 6 Cambridge');
+  assert.equal(harness.payloadOf(typed).title, 'Grade 6 Cambridge');
+});
+
+test('New syllabus: the PDF preview follows the structure, grade, board and version; Others takes a typed title', async () => {
+  serve({ [`GET ${PRICING_URL}`]: PRICING_ANSWER, [`POST ${SYLLABI}`]: detailOf({ draft: revision(1, { is_draft: true }) }), [`GET ${at()}`]: detailOf({ draft: revision(1, { is_draft: true }) }) });
+  await open('/sales-syllabus/new', ADMIN);
+  await choose('syllabus-grade', 'Grade 8');
+  await choose('syllabus-version', 'Old Syllabus');
+  assert.deepEqual(wordingShown(), {
+    title: 'Grade 8 CBSE (Old Syllabus)', subtitle: 'Detailed Chapter-Wise 1:1 Learning Plan',
+    package_title: 'Grade 8 CBSE – 1:1 Tuition Packages & Fee Details',
+  });
+  await choose('syllabus-board', 'ICSE');
+  assert.equal(wordingShown().title, 'Grade 8 ICSE (Old Syllabus)');
+  assert.equal(input('inclusion-1').value, 'Structured ICSE aligned learning', 'the inclusions still follow the board');
+  await click(input('syllabus-structure-BRIDGE_COURSE'));
+  assert.deepEqual(wordingShown(), {
+    title: 'Grade 8 ICSE (Old Syllabus)', subtitle: 'Detailed Bridge Course Curriculum',
+    package_title: 'Grade 8 ICSE – 1:1 Tuition Packages & Fee Details',
+  });
+  await choose('syllabus-version', 'None');
+  assert.equal(wordingShown().title, 'Grade 8 ICSE');
+  assert.deepEqual(keptShown(), {}, 'a new syllabus has nothing kept');
+  // Others: the one title still typed, prefilled from the grade (D1).
+  assert.equal(input('syllabus-title'), null);
+  await choose('syllabus-board', 'Others');
+  assert.equal(input('syllabus-title').value, 'Grade 8');
+  await choose('syllabus-grade', 'Grade 9');
+  assert.equal(input('syllabus-title').value, 'Grade 9', 'it follows the grade until something is typed');
+  await typeInto(input('syllabus-title'), '');
+  assert.equal(wordingShown().title, '—', 'an emptied title shows as missing, not as waiting for a grade');
+  await typeInto(input('syllabus-title'), 'Grade 9 Cambridge');
+  assert.equal(wordingShown().title, 'Grade 9 Cambridge');
+  await typeInto(input('chapter-0-name'), 'Ratios');
+  await typeInto(input('chapter-0-bridge_classes'), '1');
+  await click(button('Save draft'));
+  const [sent] = calls('POST', SYLLABI);
+  assert.deepEqual([sent.data.title, sent.data.subtitle, sent.data.package_title, sent.data.board, sent.data.syllabus_version],
+    ['Grade 9 Cambridge', 'Detailed Bridge Course Curriculum', 'Grade 9 Others – 1:1 Tuition Packages & Fee Details', 'Others', '']);
+});
+
+test('A draft with wording of its own: unchanged on load and on save; a version of its own stays; similar syllabuses share a name', async () => {
+  const kept = revision(1, {
+    is_draft: true, title: 'Grade 6 CBSE (Copy)', syllabus_version: 'Syllabus 2027', subtitle: 'Detailed Chapter wise 1:1 Learning Plan',
+    package_title: '', subtitle_display: 'Detailed Chapter wise 1:1 Learning Plan',
+    package_title_display: 'Grade 6 CBSE (Copy) – 1:1 Tuition Packages & Fee Details',
+  });
+  serve({
+    [`GET ${at()}`]: { ...detailOf({ draft: kept }), similar: [{ id: COPY_ID, title: 'Grade 6 CBSE (Syllabus 2027)', status: 'PUBLISHED' }] },
+    [`GET ${PRICING_URL}`]: PRICING_ANSWER,
+    [`PUT ${at('draft/')}`]: detailOf({ draft: kept }),
+  });
+  await open(`/sales-syllabus/${ID}/edit`, ADMIN);
+  assert.deepEqual(wordingShown(), {
+    title: 'Grade 6 CBSE (Copy)', subtitle: 'Detailed Chapter wise 1:1 Learning Plan',
+    package_title: 'Grade 6 CBSE (Copy) – 1:1 Tuition Packages & Fee Details',
+  });
+  assert.deepEqual(keptShown(), {
+    title: ['Grade 6 CBSE (Copy)', 'Grade 6 CBSE (Syllabus 2027)'],
+    subtitle: ['Detailed Chapter wise 1:1 Learning Plan', 'Detailed Chapter-Wise 1:1 Learning Plan'],
+    package_title: ['Grade 6 CBSE (Copy) – 1:1 Tuition Packages & Fee Details', 'Grade 6 CBSE – 1:1 Tuition Packages & Fee Details'],
+  });
+  assert.match(bodyText(), /This draft keeps wording from before/);
+  assert.equal(document.getElementById('syllabus-version').textContent.trim(), 'Syllabus 2027 (as saved)');
+  assert.match(bodyText(), /BDEs, quotes and PDFs will show these syllabuses under the same name\. You can still go ahead\./);
+  // Saving another change sends the wording and the version exactly as they were stored.
+  await typeInto(input('chapter-0-name'), 'Patterns In Mathematics!');
+  await click(button('Save draft'));
+  const [put] = calls('PUT', at('draft/'));
+  assert.deepEqual([put.data.title, put.data.subtitle, put.data.package_title, put.data.syllabus_version],
+    ['Grade 6 CBSE (Copy)', 'Detailed Chapter wise 1:1 Learning Plan', '', 'Syllabus 2027']);
 });
 
 test('The syllabus pages take the raw layout, like every page built on the design tokens', async () => {
@@ -552,7 +777,7 @@ test('A draft changed meanwhile is not overwritten: the editor says so and offer
     [`PUT ${at('draft/')}`]: () => fail(409, { error: 'DRAFT_CHANGED', message: 'This draft was changed or published meanwhile. Reload it to see the latest version.' }),
   });
   await open(`/sales-syllabus/${ID}/edit`, ADMIN);
-  await typeInto(input('syllabus-title'), 'Mine');
+  await typeInto(input('chapter-0-name'), 'Mine');
   await click(button('Save draft'));
   assert.match(bodyText(), /This draft was changed or published meanwhile\..*Reload the latest version/);
   await click(button('Reload the latest version'));
@@ -3436,6 +3661,905 @@ chartTest('Sales Dashboard: another span asks for its own dates; empty dates, a 
   serve({ [`GET ${SALES_DASHBOARD}`]: () => fail(500, {}) });
   await open('/sales-dashboard', SALES_ADMIN);
   assert.match(bodyText(), /Could not load the sales dashboard\./);
+});
+
+chartTest('Sales Dashboard dates: Today | 7 Days | This Month | All Time | Custom; All Time asks for no first date and names the one counted from', async () => {
+  const allTime = salesDashboard({ range: { from: '2025-01-03', to: indianDay(), all_time: true },
+    trend: { unit: 'month', buckets: buckets([['2025-01-03', '500', '500']]) } });
+  serve({ [`GET ${SALES_DASHBOARD}`]: (entry) => ok(entry.params.range === 'all' ? allTime : salesDashboard()) });
+  const page = await open('/sales-dashboard?range=30d', SALES_ADMIN);
+  const labels = [...document.querySelectorAll('button[aria-pressed]')].map((element) => clean(element.textContent));
+  assert.deepEqual(labels, ['Today', '7 Days', 'This Month', 'All Time', 'Custom']);
+  assert.equal(pressed('This Month').getAttribute('aria-pressed'), 'true', 'an old 30 Days link opens on the default');
+  assert.deepEqual(calls('GET', SALES_DASHBOARD)[0].params, { from: `${indianDay().slice(0, 8)}01`, to: indianDay() }, 'this month up to today');
+
+  await click(pressed('All Time'));
+  assert.deepEqual(calls('GET', SALES_DASHBOARD).at(-1).params, { range: 'all' });
+  assert.equal(page.location().search, '?range=all');
+  assert.match(bodyText(), /All time: 3 Jan 2025 – .* · Indian dates \(IST\)/);
+  assert.match(bodyText(), /month by month \(IST\)/);
+  // Its counts open their lists on the dates the API counted.
+  assert.equal(link('View all').getAttribute('href'), `/leads?from=2025-01-03&to=${indianDay()}`);
+  await click(pressed('All Time'));
+  assert.equal(calls('GET', SALES_DASHBOARD).length, 2, 'the span already shown is not read again');
+});
+
+chartTest('Sales Dashboard dates: figures read for other dates are not shown once the new dates fail to load', async () => {
+  let failing = false;
+  serve({ [`GET ${SALES_DASHBOARD}`]: () => (failing ? fail(500, {}) : ok(salesDashboard())) });
+  await open('/sales-dashboard', SALES_ADMIN);
+  assert.match(bodyText(), /Sales ValueAED 10,362/);
+  failing = true;
+  await click(pressed('All Time'));
+  assert.match(bodyText(), /Could not load the sales dashboard\./);
+  assert.ok(!bodyText().includes('AED 10,362'), "this month's figures are not offered as All Time's");
+  // A failed refresh of the same dates keeps them, with the error above.
+  failing = false;
+  await click(pressed('This Month'));
+  failing = true;
+  await click(document.querySelector('button[aria-label="Refresh"]'));
+  assert.match(bodyText(), /Could not load the sales dashboard\..*Sales ValueAED 10,362/);
+});
+
+// ------------------------------------------------------------------ additional hours (deferred payment)
+const HOURS = `/api/sales/students/${PURCHASE_STUDENT}/additional-hours/`;
+const ELIGIBILITY = `${HOURS}eligibility/`;
+const ALLOCATION_ID = 'alloc-1';
+const ALLOCATION = `/api/sales/additional-hours/${ALLOCATION_ID}/`;
+const HOURS_PERMISSIONS = ['accounts.collect_additional_hours_payments', 'accounts.manage_additional_hours'];
+const HOURS_ADMIN = { id: 'admin-h', role: 'ADMIN', permissions: ['accounts.view_all_students', 'accounts.create_additional_purchases', ...HOURS_PERMISSIONS] };
+const HOURS_MENTOR = { ...BUYING_MENTOR, permissions: [...BUYING_MENTOR.permissions, 'accounts.collect_additional_hours_payments'] };
+const hoursSummary = (extra = {}) => ({ hours_added: '3', payment_pending_hours: '3', amount: '150', received: '50', outstanding: '100',
+  waived: '0', overdue_count: 0, overdue_amount: '0', ...extra });
+const hoursPayment = (extra = {}) => ({ id: 'pay-1', amount: '50', currency: 'AED', method: 'TRANSFER', method_label: 'Account Transfer',
+  payment_date: '2026-11-20', transaction_reference: 'UTR-11', notes: '', recorded_by: { id: 'mentor-1', name: 'Meera Mentor' },
+  recorded_at: '2026-11-20T06:30:00+00:00', proof_name: 'receipt.png', proof_url: `${ALLOCATION}payments/pay-1/proof/`, voided: false, void: null, ...extra });
+const allocation = (extra = {}) => ({ id: ALLOCATION_ID, reference: 'AH-000001',
+  student: { id: PURCHASE_STUDENT, student_code: 'EDP00018', full_name: 'Arjun' },
+  plan: { purchase_id: 'purchase-1', sale_id: 'initial-sale', kind: 'NEW', quote_reference: 'Q-000007', syllabus: 'Grade 6 CBSE',
+    plan_type: 'REGULAR', plan_type_label: 'Regular' },
+  chapter: { id: 'chapter-3', position: 3, name: 'Number Play' }, hours: '3', hours_status: 'ACTIVE', amount: '150', currency: 'AED',
+  due_date: '2026-12-10', reason: 'Extra practice before the finals.', quota_before: '10', quota_after: '13',
+  created_by: { id: 'admin-h', name: 'Asha Admin' }, created_at: '2026-11-20T05:00:00+00:00', status: 'PARTIALLY_PAID', paid_amount: '50',
+  outstanding_amount: '100', waived_amount: '0', overdue: false, days_overdue: 0, last_payment_date: '2026-11-20', waived: null, withdrawn: null,
+  can_record_payment: true, can_manage: true, can_void_payments: true, payments: [hoursPayment()], ...extra });
+const hoursOverview = (extra = {}) => ({ student: { id: PURCHASE_STUDENT, student_code: 'EDP00018', full_name: 'Arjun', quota_source: 'PAYMENTS' },
+  summary: hoursSummary(), allocations: [allocation()], can_create: true, ...extra });
+const eligiblePlan = (extra = {}) => ({ id: 'purchase-1', sale_id: 'initial-sale', kind: 'NEW', kind_label: 'Initial enrollment',
+  quote_reference: 'Q-000007', syllabus: 'Grade 6 CBSE', revision: 1, grade: 6, board: 'CBSE', plan_type: 'REGULAR', plan_type_label: 'Regular',
+  class_mode: null, collection_mode: 'FULL', autopay_status: null, purchased_at: '2026-11-09T06:30:00+00:00', classes: '10', paid_classes: '10',
+  credited_classes: '10', uncredited_classes: '0', unpaid_classes: '0', package_amount: '500', outstanding_amount: '0', payment_link_pending: false,
+  rate_per_class: '50', additional_hours: '0', chapters: [{ id: 'chapter-1', position: 1, name: 'Patterns', classes: '4' },
+    { id: 'chapter-3', position: 3, name: 'Number Play', classes: '4' }], uncredited_payments: [], ...extra });
+const eligibility = (extra = {}) => ({ student: { id: PURCHASE_STUDENT, student_code: 'EDP00018', full_name: 'Arjun' }, eligible: true, problems: [],
+  quota: { quota: '10', credited_plan_classes: '10', additional_hours: '0', expected_quota: '10', reconciles: true },
+  plans: [eligiblePlan(), eligiblePlan({ id: 'purchase-2', kind: 'ADDITIONAL', kind_label: 'Additional purchase', quote_reference: 'Q-000020',
+    syllabus: 'Grade 7 CBSE', plan_type: 'BRIDGE_COURSE', plan_type_label: 'Bridge Course', chapters: [] })], today: '2026-11-26', ...extra });
+const hoursPage = (results, extra = {}) => ({ results, count: results.length, page: 1, page_size: 25,
+  summary: hoursSummary(), ...extra });
+const submitForm =(id) => fire(document.getElementById(id), new window.Event('submit', { bubbles: true, cancelable: true }));
+const financeServe = (extra = {}) => ({
+  [`GET /api/students/${PURCHASE_STUDENT}/profile/`]: studentProfile(), [`GET ${FINANCE}`]: financeOverview(),
+  [`GET ${STUDENT_PAYMENTS}`]: paymentsPage([historyRow()]), [`GET ${HOURS}`]: hoursOverview(), ...extra,
+});
+
+test('Additional hours: on the Finance tab, apart from every tuition figure; an administrator adds hours after the API’s eligibility check', async () => {
+  let created;
+  serve(financeServe({
+    [`GET ${ELIGIBILITY}`]: eligibility(),
+    [`POST ${HOURS}`]: ({ data }) => { created = data; return ok(allocation({ id: 'alloc-2', reference: 'AH-000002', status: 'PENDING', paid_amount: '0',
+      outstanding_amount: '150', payments: [] })); },
+  }));
+  await open(financePath, HOURS_ADMIN);
+  // Its own card, own figures: the tuition summary still reads the purchases only.
+  assert.match(bodyText(), /Total classes purchased10.*Purchases overview.*Additional hours.*None of these figures is part of the purchases, payment history or AutoPay above/);
+  assert.match(bodyText(), /Hours added3 hrsPayment pending3 hrsAmountAED 150ReceivedAED 50OutstandingAED 100OverdueNone/);
+  assert.match(bodyText(), /AH-000001.*Q-000007 · Grade 6 CBSE3\. Number Play3 hrsAED 150AED 50AED 100.*Partially paid/);
+  await click(button('Add additional hours'));
+  assert.equal(calls('GET', ELIGIBILITY).length, 1);
+  const dialog = topDialog();
+  assert.match(clean(dialog.textContent), /Initial enrollment · Q-000007.*Additional purchase · Q-000020/);
+  assert.equal(button('Review', dialog).disabled, true, 'a plan, hours, amount, due date and reason first');
+  await click(radio('Initial enrollment · Q-000007'));
+  await pickOption('hours-chapter', 'chapter-3');
+  await typeText(input('hours-hours'), '3');
+  await typeText(input('hours-amount'), '150');
+  assert.match(clean(dialog.textContent), /A guide only: at this plan’s AED 50 a class, AED 150/);
+  await typeText(input('hours-due'), '2026-12-10');
+  await typeText(input('hours-reason'), 'Extra practice before the finals.');
+  await submitForm('add-hours-form');
+  assert.match(clean(topDialog().textContent), /Add these hours now\?.*Arjun · EDP00018.*Q-000007 · Grade 6 CBSE · Regular.*3\. Number Play.*3 hrs · quota 10 hrs → 13 hrs now.*AED 150 due by/);
+  await click(button('Add hours', topDialog()));
+  const { request_id: requestId, ...rest } = created;
+  assert.match(requestId, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(rest, { purchase: 'purchase-1', chapter: 'chapter-3', hours: '3', amount: '150', due_date: '2026-12-10',
+    reason: 'Extra practice before the finals.', confirm_duplicate: false });
+  assert.match(bodyText(), /3 hrs added to the quota \(AH-000002\); AED 150 due by/);
+  assert.equal(calls('GET', HOURS).length, 2, 'the card reloads its own figures');
+  assert.equal(calls('GET', FINANCE).length, 1, 'the tuition figures are not touched');
+});
+
+test('Additional hours: whatever keeps hours from being added is shown as the API states it; a likely duplicate is confirmed once', async () => {
+  const problems = [
+    { code: 'PAID_CLASSES_NOT_CREDITED', message: '4 paid classes (4 hrs) were never added to this student’s quota. Resolve this payment/quota mismatch before adding hours.',
+      payments: [{ payment_id: 'p-9', payment_date: '2026-11-15', amount: '200', classes: '4', payment_type: 'BALANCE', quote_reference: 'Q-000007' }] },
+    { code: 'PLAN_CLASSES_UNPAID', message: 'A plan still has unpaid classes.', plans: [{ quote_reference: 'Q-000020', syllabus: 'Grade 7 CBSE',
+      kind: 'ADDITIONAL', unpaid_classes: '10', outstanding_amount: '333', autopay_status: null, collection_mode: 'FULL' }] },
+  ];
+  serve(financeServe({ [`GET ${ELIGIBILITY}`]: eligibility({ eligible: false, problems }) }));
+  await open(financePath, HOURS_ADMIN);
+  await click(button('Add additional hours'));
+  const text = clean(topDialog().textContent);
+  assert.match(text, /Paid classes not added to the quota4 paid classes \(4 hrs\) were never added.*Nov 15, 2026 · AED 200 · 4 classes · Balance payment · Q-000007/);
+  assert.match(text, /A plan still has unpaid classes.*Q-000020 · Grade 7 CBSE · 10 classes unpaid · AED 333 outstanding/);
+  assert.equal(button('Review', topDialog()), undefined, 'no form while the API refuses');
+  assert.ok(button('Close', topDialog()));
+  await mounted.pop().unmount();
+
+  const bodies = [];
+  serve(financeServe({
+    [`GET ${ELIGIBILITY}`]: eligibility({ plans: [eligiblePlan()] }),
+    [`POST ${HOURS}`]: ({ data }) => {
+      bodies.push(data);
+      return data.confirm_duplicate ? ok(allocation({ id: 'alloc-3', reference: 'AH-000003' }))
+        : fail(409, { error: 'POSSIBLE_DUPLICATE', message: '3 hrs were already added against this plan on 20 Nov 2026 by Asha Admin (AH-000001).' });
+    },
+  }));
+  await open(financePath, HOURS_ADMIN);
+  await click(button('Add additional hours'));
+  assert.equal(radio('Initial enrollment · Q-000007').checked, true, 'one plan is chosen for you');
+  await typeText(input('hours-hours'), '3');
+  await typeText(input('hours-amount'), '150');
+  await typeText(input('hours-due'), '2026-12-10');
+  await typeText(input('hours-reason'), 'More practice.');
+  await submitForm('add-hours-form');
+  await click(button('Add hours', topDialog()));
+  assert.match(clean(topDialog().textContent), /Possible duplicate3 hrs were already added against this plan/);
+  assert.equal(button('Add hours', topDialog()).disabled, true);
+  await click(checkbox('These are further hours'));
+  await click(button('Add hours', topDialog()));
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[1].request_id, bodies[0].request_id, 'the same request, confirmed');
+  assert.deepEqual([bodies[0].confirm_duplicate, bodies[1].confirm_duplicate, bodies[1].chapter], [false, true, null]);
+  assert.match(bodyText(), /added to the quota \(AH-000003\)/);
+});
+
+test('Additional hours: a mentor reads their student’s hours and records a payment with its receipt -- never adds, changes or voids', async () => {
+  let posted;
+  const mentorView = { can_manage: false, can_void_payments: false };
+  serve(financeServe({
+    [`GET ${HOURS}`]: hoursOverview({ can_create: false, allocations: [allocation(mentorView)] }),
+    [`GET ${ALLOCATION}`]: allocation(mentorView),
+    [`POST ${ALLOCATION}payments/`]: ({ data }) => { posted = data; return ok({ payment: hoursPayment({ id: 'pay-2', amount: '60' }),
+      allocation: allocation({ ...mentorView, paid_amount: '110', outstanding_amount: '40', payments: [hoursPayment(), hoursPayment({ id: 'pay-2', amount: '60' })] }) }); },
+  }));
+  await open(financePath, HOURS_MENTOR);
+  assert.equal(button('Add additional hours'), undefined);
+  await click(button('View AH-000001'));
+  assert.match(bodyText(), /Additional hours AH-000001.*Partially paid.*Hours in the quota/);
+  assert.match(bodyText(), /Chapter3\. Number PlayFor reference: the hours belong to the overall quota\./);
+  assert.match(bodyText(), /Quota 10 hrs → 13 hrs when added/);
+  for (const label of ['Change due date or amount', 'Waive what is due', 'Withdraw hours', 'Void payment of AED 50']) {
+    assert.equal(button(label), undefined, `${label} is the administrators'`);
+  }
+  await click(button('Record payment'));
+  const form = topDialog();
+  assert.equal(button('Record payment', form).disabled, true, 'an amount, a receipt and the confirmation first');
+  await click(button('Pay the full AED 100 still due', form));
+  assert.equal(input('hours-payment-amount').value, '100');
+  await typeText(input('hours-payment-amount'), '60');
+  await pickOption('hours-payment-method', 'AJAS_UAE');
+  // Stripe is a method of its own here (a link the parent pays), never a receipt recorded by hand.
+  assert.deepEqual([...input('hours-payment-method').options].map((option) => option.value), ['STRIPE', 'TRANSFER', 'AJAS_UAE', 'AJAS_INDIA']);
+  await typeText(input('hours-payment-reference'), 'UTR-22');
+  const receipt = new File(['test PNG bytes'], 'receipt.png', { type: 'image/png' });
+  Object.defineProperty(input('hours-payment-proof'), 'files', { configurable: true, value: [receipt] });
+  await fire(input('hours-payment-proof'), new window.Event('change', { bubbles: true }));
+  assert.equal(button('Record payment', form).disabled, true);
+  await click(checkbox('actually been received'));
+  await submitForm('hours-payment-form');
+  assert.deepEqual(Object.fromEntries([...posted.entries()].filter(([key]) => !['request_id', 'proof', 'payment_date'].includes(key))), {
+    amount: '60', method: 'AJAS_UAE', transaction_reference: 'UTR-22', notes: '', received_confirmed: 'true', confirm_duplicate: 'false' });
+  assert.equal(posted.get('proof').name, 'receipt.png');
+  assert.match(bodyText(), /Payment recorded\. AED 40 still due\./);
+  assert.match(bodyText(), /AED 60/);
+});
+
+test('Additional hours: an administrator changes the due date, voids a payment with its kind and reason, and the API’s refusals are shown', async () => {
+  let changed, voided;
+  serve(financeServe({
+    [`GET ${ALLOCATION}`]: allocation(),
+    [`PATCH ${ALLOCATION}`]: ({ data }) => { changed = data; return ok(allocation({ due_date: '2026-12-20' })); },
+    [`POST ${ALLOCATION}payments/pay-1/void/`]: ({ data }) => { voided = data; return ok(allocation({ status: 'PENDING', paid_amount: '0',
+      outstanding_amount: '150', payments: [hoursPayment({ voided: true, void: { at: '2026-11-21T05:00:00+00:00', by: { id: 'admin-h', name: 'Asha Admin' },
+        kind: 'REFUNDED', kind_label: 'Refunded to the payer', reason: 'Money returned.' } })] })); },
+    [`POST ${ALLOCATION}withdraw/`]: () => fail(409, { error: 'HOURS_IN_USE', message: 'Only 2 hrs of the student’s quota are unbooked, so these 3 hrs cannot be withdrawn. Waive the payment instead.' }),
+  }));
+  // Opened straight from the pending list's link.
+  await open(`${financePath}&hours=${ALLOCATION_ID}`, HOURS_ADMIN);
+  assert.match(bodyText(), /Additional hours AH-000001/);
+  assert.equal(calls('GET', ALLOCATION).length, 1);
+
+  await click(button('Change due date or amount'));
+  assert.equal(input('change-hours-due').value, '2026-12-10');
+  assert.equal(input('change-hours-amount').value, '150');
+  await typeText(input('change-hours-due'), '2026-12-20');
+  await typeText(input('change-hours-reason'), 'The parent asked for ten more days.');
+  await submitForm('change-hours-form');
+  assert.deepEqual(changed, { due_date: '2026-12-20', change_reason: 'The parent asked for ten more days.' }, 'only what changed');
+  assert.match(bodyText(), /Change saved\./);
+
+  await click(button('Void payment of AED 50'));
+  assert.match(clean(topDialog().textContent), /AED 50 recorded on Nov 20, 2026 stops counting and AED 50 is due again/);
+  await pickOption('void-hours-kind', 'REFUNDED');
+  assert.equal(button('Void payment', topDialog()).disabled, true, 'a reason first');
+  await typeText(input('void-hours-reason'), 'Money returned.');
+  await click(button('Void payment', topDialog()));
+  assert.deepEqual(voided, { kind: 'REFUNDED', reason: 'Money returned.' });
+  assert.match(bodyText(), /Payment voided\. AED 150 still due\..*Voided.*Refunded to the payer · Money returned\./);
+  assert.equal(button('Void payment of AED 50'), undefined, 'a voided payment is never voided again');
+
+  await click(button('Withdraw hours'));
+  await typeText(input('close-hours-reason'), 'Given by mistake.');
+  await click(button('Withdraw hours', topDialog()));
+  assert.match(clean(topDialog().textContent), /Only 2 hrs of the student’s quota are unbooked, so these 3 hrs cannot be withdrawn/);
+});
+
+test('Additional hours: the pending list opens on what is still owed, filters by status and due dates, and opens each on its student’s Finance tab', async () => {
+  const overdue = allocation({ overdue: true, days_overdue: 3, due_date: '2026-11-23', status: 'PENDING', paid_amount: '0', outstanding_amount: '150' });
+  serve({ [`GET /api/sales/additional-hours/`]: ({ params }) => ok(hoursPage(params.overdue ? [overdue] : [allocation()],
+    params.overdue ? { summary: hoursSummary({ overdue_count: 1, overdue_amount: '150' }) } : {})) });
+  const page = await open('/additional-hours', HOURS_MENTOR);
+  assert.deepEqual(calls('GET', '/api/sales/additional-hours/')[0].params, { page: 1, page_size: 25, status: 'OPEN' });
+  assert.match(bodyText(), /Additional Hours.*Still dueAED 100OverdueNoneHours with payment pending3 hrsReceivedAED 50/);
+  // The totals are the API's for every matching allocation, not this page's rows alone, and say so.
+  assert.ok(document.querySelector('dl[aria-label="Totals for all additional hours matching these filters, across every page"]'));
+  assert.match(bodyText(), /ArjunEDP00018AH-000001Q-000007 · Grade 6 CBSE3\. Number Play3 hrsAED 150AED 50AED 100/);
+  assert.equal(link('Arjun').getAttribute('href'), `/students/${PURCHASE_STUDENT}?tab=finance&hours=${ALLOCATION_ID}`);
+  await choose('Filter by status', 'Overdue');
+  assert.deepEqual(calls('GET', '/api/sales/additional-hours/').at(-1).params, { page: 1, page_size: 25, overdue: 'true' });
+  assert.match(page.location().search, /view=OVERDUE/);
+  assert.match(bodyText(), /Overdue1 · AED 150.*overdue 3 days/);
+  await typeText(input('hours-due-from'), '2026-11-01');
+  assert.deepEqual(calls('GET', '/api/sales/additional-hours/').at(-1).params, { page: 1, page_size: 25, overdue: 'true', due_from: '2026-11-01' });
+  await click(button('Clear all filters'));
+  assert.deepEqual(calls('GET', '/api/sales/additional-hours/').at(-1).params, { page: 1, page_size: 25, status: 'OPEN' });
+  await mounted.pop().unmount();
+
+  serve({ [`GET /api/sales/additional-hours/`]: hoursPage([], { summary: hoursSummary({ outstanding: '0', received: '0', payment_pending_hours: '0' }) }) });
+  await open('/additional-hours', HOURS_MENTOR);
+  assert.match(bodyText(), /Nothing is owed for additional hours/);
+  await mounted.pop().unmount();
+  serve({ [`GET /api/sales/additional-hours/`]: () => fail(403, { detail: 'You do not have permission to perform this action.' }) });
+  await open('/additional-hours', HOURS_MENTOR);
+  assert.match(bodyText(), /You don't have access to additional hours\./);
+  await mounted.pop().unmount();
+  serve({ [`GET /api/sales/additional-hours/`]: () => fail(500, {}) });
+  await open('/additional-hours', HOURS_MENTOR);
+  assert.match(bodyText(), /Could not load the additional hours\./);
+});
+
+test('Additional hours: the pending list is the Admin Hub’s (Sales & Finance) and a mentor’s, on either permission; no one else’s', () => {
+  const adminSection = harness.workspaceFor(HOURS_ADMIN).sections.find((part) => part.label === 'Sales & Finance');
+  assert.ok(adminSection.items.some((item) => item.url === '/additional-hours' && item.title === 'Additional Hours'));
+  const mentorItems = harness.workspaceFor(HOURS_MENTOR).sections.flatMap((part) => part.items);
+  assert.ok(mentorItems.some((item) => item.url === '/additional-hours'));
+  assert.equal(canOpenPage(HOURS_ADMIN, '/additional-hours'), true);
+  assert.equal(canOpenPage(HOURS_MENTOR, '/additional-hours'), true);
+  assert.equal(canOpenPage(BUYING_MENTOR, '/additional-hours'), false, 'not on the purchases permission');
+  assert.equal(canOpenPage({ id: 't', role: 'TUTOR', permissions: ['accounts.view_tutored_students'] }, '/additional-hours'), false);
+  assert.equal(canOpenPage({ id: 'b', role: 'BDE', permissions: ['accounts.manage_initial_sales'] }, '/additional-hours'), false);
+  assert.ok(!harness.workspaceFor(BUYING_MENTOR).sections.flatMap((part) => part.items).some((item) => item.url === '/additional-hours'));
+  assert.equal(harness.describeActivity({ action: 'additional_hours.create', context: { hours: '3', amount: '150', due_date: '2026-12-10' } }),
+    'Added 3 hrs to the quota, AED 150 due by 2026-12-10');
+  assert.equal(harness.actionLabels['additional_hours.payment_void'], 'Additional hours payment voided');
+});
+
+test('Additional hours: the profile says the class quota includes them, and how much is still to be paid for; no card for an account the API does not answer', async () => {
+  const profile = studentProfile({ additional_hours: { active_hours: '3', payment_pending_hours: '3' },
+    learning_plan: { syllabus: 'Grade 6 CBSE', revision: 1, plan_type: 'REGULAR', class_mode: null, purchased_classes: '10', paid_classes: '13', chapters: [] } });
+  profile.stats = { ...profile.stats, quota: { purchased: 13, used_hours: 2, remaining_hours: 11 } };
+  serve({ [`GET /api/students/${PURCHASE_STUDENT}/profile/`]: profile });
+  await open(`/students/${PURCHASE_STUDENT}`, HOURS_ADMIN);
+  assert.match(bodyText(), /Class quota13 hrs.*Includes 3 additional hrs, 3 hrs with payment pending\./);
+  assert.match(bodyText(), /of 13 hrs, incl\. 3 additional/);
+  assert.match(bodyText(), /Class quota \(hrs\)13 · incl\. 3 additional hrs, 3 payment pending/);
+  assert.doesNotMatch(bodyText(), /Paid quota/);
+  await mounted.pop().unmount();
+
+  // Without additional hours, the profile reads as it always has.
+  const plain = studentProfile({ learning_plan: { ...profile.student.learning_plan, paid_classes: '10' } });
+  plain.stats = { ...plain.stats, quota: { purchased: 10, used_hours: 2, remaining_hours: 8 } };
+  serve({ [`GET /api/students/${PURCHASE_STUDENT}/profile/`]: plain });
+  await open(`/students/${PURCHASE_STUDENT}`, HOURS_ADMIN);
+  assert.match(bodyText(), /of 10 hrs paid/);
+  assert.match(bodyText(), /Paid quota10 hrs/);
+  assert.match(bodyText(), /Paid class quota10/);
+  await mounted.pop().unmount();
+
+  serve(financeServe({ [`GET ${HOURS}`]: () => fail(403, { detail: 'You do not have permission to perform this action.' }) }));
+  await open(financePath, BUYING_MENTOR);
+  assert.match(bodyText(), /Purchases overview/);
+  assert.doesNotMatch(bodyText(), /Additional hours/);
+});
+
+test('Additional hours: a due date the API finds past is shown under the due-date field, in both dialogs; other refusals stay general', async () => {
+  const PAST = 'Choose today or a later due date.';
+  const occurrences = (root, text) => clean(root.textContent).split(text).length - 1;
+  let creates = 0;
+  serve(financeServe({
+    [`GET ${ELIGIBILITY}`]: eligibility({ plans: [eligiblePlan()] }),
+    [`POST ${HOURS}`]: () => (++creates === 1 ? fail(400, { error: 'DUE_DATE_PAST', message: PAST })
+      : fail(409, { error: 'PLAN_NOT_STUDENTS', message: 'Choose one of this student’s own plans.' })),
+    [`GET ${ALLOCATION}`]: allocation(),
+    [`PATCH ${ALLOCATION}`]: () => fail(400, { error: 'DUE_DATE_PAST', message: PAST }),
+  }));
+  await open(financePath, HOURS_ADMIN);
+  await click(button('Add additional hours'));
+  await typeText(input('hours-hours'), '3');
+  await typeText(input('hours-amount'), '150');
+  await typeText(input('hours-due'), '2026-11-01');
+  await typeText(input('hours-reason'), 'More practice.');
+  await submitForm('add-hours-form');
+  await click(button('Add hours', topDialog()));
+  // Back on the form, the message under the due date -- once, and not as the dialog's own error.
+  assert.ok(input('hours-due'), 'the form is shown again');
+  assert.match(clean(input('hours-due').parentElement.textContent), /Choose today or a later due date\./);
+  assert.equal(occurrences(topDialog(), PAST), 1);
+  assert.equal([...topDialog().querySelectorAll('[role="alert"]')].some((node) => node.textContent.includes(PAST)), false);
+  // Any other refusal is still the dialog's own error.
+  await submitForm('add-hours-form');
+  await click(button('Add hours', topDialog()));
+  assert.ok([...topDialog().querySelectorAll('[role="alert"]')].some((node) => node.textContent.includes('Choose one of this student’s own plans.')));
+  assert.equal(occurrences(topDialog(), PAST), 0, 'the earlier field error is cleared');
+  await mounted.pop().unmount();
+
+  await open(`${financePath}&hours=${ALLOCATION_ID}`, HOURS_ADMIN);
+  await click(button('Change due date or amount'));
+  await typeText(input('change-hours-due'), '2026-11-01');
+  await typeText(input('change-hours-reason'), 'Parent asked.');
+  await submitForm('change-hours-form');
+  assert.match(clean(input('change-hours-due').parentElement.textContent), /Choose today or a later due date\./);
+  assert.equal(occurrences(topDialog(), PAST), 1, 'under the field only, not repeated as the dialog’s error');
+});
+
+// ------------------------------------------------------------------ additional hours · Stripe links
+const LINK_URL = 'https://checkout.stripe.com/c/pay/hours1';
+const stripeCheckout = (extra = {}) => ({ id: 'link-1', amount: '100', currency: 'AED', status: 'OPEN', status_label: 'Open', checkout_url: LINK_URL,
+  message: null, created_by: { id: 'admin-h', name: 'Asha Admin' }, created_at: '2026-11-26T05:00:00+00:00', closed_at: null, ...extra });
+const linkable = (extra = {}) => allocation({ can_generate_link: true, stripe_configured: true, open_checkout: null, checkouts: [], ...extra });
+const withLink = (checkout = stripeCheckout(), extra = {}) => allocation({ can_record_payment: false, can_generate_link: false, stripe_configured: true,
+  open_checkout: checkout, checkouts: [checkout], ...extra });
+const linkSection = (root = document) => root.querySelector('[aria-label="Stripe payment link"]');
+const linkHistory = (root = document) => root.querySelector('[aria-label="Stripe link history"]');
+// The page itself, without the dialog's portal: no Stripe link card or history of its own.
+const assertNoStripeOnPage = () => {
+  assert.equal(topDialog(), undefined, 'the dialog is closed');
+  assert.equal(linkSection(), null, 'no open-link card on the page');
+  assert.equal(linkHistory(), null, 'no Stripe link history on the page');
+  assert.equal(button('Generate Stripe payment link'), undefined, 'no separate Stripe action on the page');
+};
+const methodOptions = () => [...input('hours-payment-method').options].map((option) => [option.value, option.disabled]);
+const DIRECT_FIELDS = ['hours-payment-amount', 'hours-payment-date', 'hours-payment-proof', 'hours-payment-reference', 'hours-payment-notes'];
+
+test('Additional hours · Stripe: one Record payment action; Stripe there generates a link, shows its controls and history, and expiring it frees the hours again', async () => {
+  let linked, expired = false;
+  const copiedTexts = [];
+  Object.defineProperty(window.navigator, 'clipboard', { configurable: true, value: { writeText: async (text) => { copiedTexts.push(text); } } });
+  serve(financeServe({
+    [`GET ${ALLOCATION}`]: linkable(),
+    [`POST ${ALLOCATION}stripe-links/`]: ({ data }) => { linked = data; return ok({ checkout: stripeCheckout(), allocation: withLink() }); },
+    [`POST ${ALLOCATION}stripe-links/link-1/expire/`]: () => { expired = true;
+      return ok(linkable({ checkouts: [stripeCheckout({ status: 'EXPIRED', status_label: 'Expired', checkout_url: null, message: 'Expired by Asha Admin.' })] })); },
+  }));
+  await open(`${financePath}&hours=${ALLOCATION_ID}`, HOURS_ADMIN);
+  assertNoStripeOnPage();
+  await click(button('Record payment'));
+  assert.deepEqual(methodOptions(), [['STRIPE', false], ['TRANSFER', false], ['AJAS_UAE', false], ['AJAS_INDIA', false]]);
+  assert.equal(input('hours-payment-method').value, 'TRANSFER', 'a direct method first, as before');
+  await pickOption('hours-payment-method', 'STRIPE');
+  // Stripe: no receipt, date, reference, notes or received confirmation -- what is due and the amount to collect.
+  for (const id of DIRECT_FIELDS) assert.equal(input(id), null, `${id} is hidden for Stripe`);
+  assert.equal(checkbox('actually been received'), undefined);
+  assert.match(clean(topDialog().textContent), /Send the parent a Stripe payment link\..*OutstandingAED 100.*recorded only when Stripe confirms it, and the student’s quota does not change/);
+  assert.equal(input('stripe-link-amount').value, '100', 'all that is still due by default');
+  assert.equal(button('Record payment', topDialog()), undefined);
+  await click(button('Generate Stripe payment link', topDialog()));
+  assert.match(linked.request_id, /^[0-9a-f-]{36}$/);
+  assert.equal(linked.amount, '100');
+  assert.equal(calls('POST', `${ALLOCATION}payments/`).length, 0, 'generating a link records no payment');
+  assert.match(bodyText(), /Stripe payment link for AED 100 ready to share\./);
+  // The link's controls, in the dialog only.
+  const inDialog = linkSection(topDialog());
+  assert.match(clean(inDialog.textContent), /Stripe payment link · AED 100Open.*Created by Asha Admin/);
+  assert.equal(inDialog.querySelector('input[aria-label="Payment link"]').value, LINK_URL);
+  assert.equal(document.querySelectorAll('[aria-label="Stripe payment link"]').length, 1, 'not repeated on the page');
+  await click(button('Copy link', inDialog));
+  assert.deepEqual(copiedTexts, [LINK_URL]);
+  assert.ok(button('Copied', inDialog));
+  assert.equal([...inDialog.querySelectorAll('a')].find((a) => clean(a.textContent) === 'Open').getAttribute('href'), LINK_URL);
+  assert.match([...inDialog.querySelectorAll('a')].find((a) => clean(a.textContent) === 'WhatsApp').href, /wa\.me\/\?text=.*AH-000001.*checkout\.stripe\.com/);
+  await click(button('Expire link', inDialog));
+  await click(button('Expire link', topDialog()));
+  assert.equal(expired, true);
+  assert.match(bodyText(), /Payment link expired\./);
+  assert.ok(button('Generate Stripe payment link', topDialog()), 'a new link may be generated');
+  assert.match(clean(linkHistory(topDialog()).textContent), /Earlier Stripe links.*Expired.*AED 100 · Asha Admin.*Expired by Asha Admin\./);
+  await click(button('Close', topDialog()));
+  assertNoStripeOnPage();
+  assert.doesNotMatch(bodyText(), /Earlier Stripe links|Expired by Asha Admin/);
+  // The history is back in the dialog, under Stripe -- never beside a direct method.
+  await click(button('Record payment'));
+  assert.equal(linkHistory(topDialog()), null, 'a direct method shows only its own form');
+  await pickOption('hours-payment-method', 'STRIPE');
+  assert.match(clean(linkHistory(topDialog()).textContent), /Expired.*Expired by Asha Admin\./);
+});
+
+test('Additional hours · Stripe: switching between Stripe and a direct method starts the other side clean; between direct methods what was typed stays', async () => {
+  serve(financeServe({
+    [`GET ${ALLOCATION}`]: linkable(),
+    [`POST ${ALLOCATION}payments/`]: () => fail(400, { error: 'VALIDATION_ERROR', message: 'Check the payment.', fields: { amount: ['Ensure this value is greater than or equal to 1.'] } }),
+    [`POST ${ALLOCATION}stripe-links/`]: () => fail(409, { error: 'EXCEEDS_OUTSTANDING', message: 'The link can be for at most the AED 100 still due.', outstanding: '100' }),
+  }));
+  await open(`${financePath}&hours=${ALLOCATION_ID}`, HOURS_ADMIN);
+  await click(button('Record payment'));
+  await typeText(input('hours-payment-amount'), '30');
+  await typeText(input('hours-payment-reference'), 'UTR-30');
+  await pickOption('hours-payment-method', 'AJAS_UAE');
+  assert.deepEqual([input('hours-payment-amount').value, input('hours-payment-reference').value], ['30', 'UTR-30'], 'kept between direct methods');
+  const receipt = new File(['test PNG bytes'], 'receipt.png', { type: 'image/png' });
+  Object.defineProperty(input('hours-payment-proof'), 'files', { configurable: true, value: [receipt] });
+  await fire(input('hours-payment-proof'), new window.Event('change', { bubbles: true }));
+  await click(checkbox('actually been received'));
+  await submitForm('hours-payment-form');
+  assert.match(clean(topDialog().textContent), /Ensure this value is greater than or equal to 1\..*Check the payment\./);
+  // To Stripe: the direct form, its errors and its warning go.
+  await pickOption('hours-payment-method', 'STRIPE');
+  assert.doesNotMatch(clean(topDialog().textContent), /Check the payment\.|greater than or equal/);
+  await typeText(input('stripe-link-amount'), '500');
+  await click(button('Generate Stripe payment link', topDialog()));
+  assert.match(clean(input('stripe-link-amount').parentElement.textContent), /at most the AED 100 still due/);
+  // Back to a direct method: a clean form, and none of Stripe's error.
+  await pickOption('hours-payment-method', 'TRANSFER');
+  assert.deepEqual([input('hours-payment-amount').value, input('hours-payment-reference').value, checkbox('actually been received').checked],
+    ['', '', false]);
+  assert.doesNotMatch(clean(topDialog().textContent), /at most the AED 100 still due|Check the payment\./);
+  assert.equal(button('Record payment', topDialog()).disabled, true, 'the receipt and the confirmation again first');
+  // And to Stripe again: the amount starts at what is still due.
+  await pickOption('hours-payment-method', 'STRIPE');
+  assert.equal(input('stripe-link-amount').value, '100');
+});
+
+test('Additional hours · Stripe: with a link open the dialog opens on it; a mentor shares it, and a direct payment waits; review and verified payments shown', async () => {
+  const mentorView = { can_manage: false, can_void_payments: false };
+  const stripePaid = hoursPayment({ id: 'pay-s', amount: '60', method: 'STRIPE', method_label: 'Stripe', source: 'STRIPE', transaction_reference: 'pi_123',
+    proof_url: null, proof_name: '', stripe_payment_intent_id: 'pi_123', stripe_checkout_id: 'cs_1' });
+  const review = stripeCheckout({ id: 'link-0', status: 'REQUIRES_REVIEW', status_label: 'Needs review', checkout_url: null, amount: '150',
+    message: 'Paid at Stripe (pi_999) after what was still due was waived: not recorded. Refund or resolve it in Stripe.' });
+  const live = stripeCheckout({ amount: '40', created_by: { id: 'mentor-1', name: 'Meera Mentor' } });
+  serve(financeServe({ [`GET ${ALLOCATION}`]: withLink(live, { ...mentorView, payments: [hoursPayment(), stripePaid], checkouts: [live, review] }) }));
+  await open(`${financePath}&hours=${ALLOCATION_ID}`, HOURS_MENTOR);
+  assert.match(bodyText(), /Paid on Stripe · link by Meera Mentor.*AED 60Stripepi_123Verified by StripeNot needed/);
+  assert.match(bodyText(), /Stripe link open/, 'the status badge stays');
+  assertNoStripeOnPage();
+  assert.doesNotMatch(bodyText(), /Needs review|pi_999/);
+  assert.match(clean(paymentsSection().textContent), /Not counted here: AED 150 taken on Stripe needs review and was never recorded as a payment\./);
+  for (const label of ['Change due date or amount', 'Waive what is due', 'Withdraw hours', 'Generate Stripe payment link']) assert.equal(button(label), undefined);
+  // The one payment action stays, to reach the open link.
+  await click(button('Record payment'));
+  assert.equal(input('hours-payment-method').value, 'STRIPE', 'opens on the open link');
+  const inDialog = linkSection(topDialog());
+  assert.match(clean(inDialog.textContent), /Stripe payment link · AED 40Open.*Created by Meera Mentor/);
+  assert.ok(button('Copy link', inDialog));
+  assert.ok(button('Expire link', inDialog));
+  assert.equal(button('Generate Stripe payment link', topDialog()), undefined, 'one open link at a time');
+  assert.match(clean(linkHistory(topDialog()).textContent), /Needs review.*AED 150 · Asha Admin.*Paid at Stripe \(pi_999\) after what was still due was waived: not recorded/);
+  assert.doesNotMatch(clean(linkHistory(topDialog()).textContent), /AED 40/, 'the open link is shown above, not in the history');
+  await pickOption('hours-payment-method', 'TRANSFER');
+  assert.match(clean(topDialog().textContent), /A Stripe payment link is open for these hours\. Choose Stripe above to share or expire it/);
+  assert.equal(linkHistory(topDialog()), null);
+  assert.equal(linkSection(topDialog()), null);
+  assert.equal(button('Record payment', topDialog()).disabled, true);
+});
+
+test('Additional hours · Stripe: closed hours keep the dialog only for a Stripe payment that needs review; nothing new can be paid there', async () => {
+  const review = stripeCheckout({ id: 'link-0', status: 'REQUIRES_REVIEW', status_label: 'Needs review', checkout_url: null, amount: '100',
+    message: 'Paid at Stripe (pi_777) after only AED 0 was still due: not recorded. Refund or resolve it in Stripe.' });
+  const paid = { status: 'PAID', paid_amount: '150', outstanding_amount: '0', can_record_payment: false, can_generate_link: false, stripe_configured: true, open_checkout: null };
+  // Paid, nothing to review: no payment action at all.
+  serve(financeServe({ [`GET ${ALLOCATION}`]: allocation({ ...paid, checkouts: [stripeCheckout({ status: 'PAID', status_label: 'Paid' })] }) }));
+  await open(`${financePath}&hours=${ALLOCATION_ID}`, HOURS_ADMIN);
+  assert.equal(button('Record payment'), undefined);
+  assertNoStripeOnPage();
+  // Paid, with a Stripe payment that could not be applied: the dialog opens on Stripe to show it.
+  await mounted.pop().unmount();
+  serve(financeServe({ [`GET ${ALLOCATION}`]: allocation({ ...paid, checkouts: [review] }) }));
+  await open(`${financePath}&hours=${ALLOCATION_ID}`, HOURS_ADMIN);
+  assertNoStripeOnPage();
+  await click(button('Record payment'));
+  assert.equal(input('hours-payment-method').value, 'STRIPE');
+  assert.match(clean(topDialog().textContent), /These hours are paid: no new link can be generated\./);
+  assert.equal(button('Generate Stripe payment link', topDialog()), undefined);
+  assert.equal(input('stripe-link-amount'), null);
+  assert.match(clean(linkHistory(topDialog()).textContent), /Needs review.*AED 100.*Paid at Stripe \(pi_777\)/);
+  await pickOption('hours-payment-method', 'TRANSFER');
+  assert.match(clean(topDialog().textContent), /These hours are paid: no further payment can be recorded\./);
+  assert.equal(button('Record payment', topDialog()).disabled, true);
+  assert.equal(calls('POST', `${ALLOCATION}payments/`).length + calls('POST', `${ALLOCATION}stripe-links/`).length, 0);
+});
+
+test('Additional hours · Stripe: a link Stripe has not confirmed is tried again from the dialog with the same request; refusals are shown', async () => {
+  const unknown = stripeCheckout({ id: 'link-9', status: 'UNKNOWN', status_label: 'Awaiting Stripe confirmation', checkout_url: null, amount: '100' });
+  let detail = linkable();
+  const bodies = [];
+  serve(financeServe({
+    [`GET ${ALLOCATION}`]: () => ok(detail),
+    [`POST ${ALLOCATION}stripe-links/`]: ({ data }) => {
+      bodies.push(data);
+      if (bodies.length === 1) {
+        detail = withLink(unknown);
+        return fail(503, { error: 'STRIPE_UNAVAILABLE', message: 'Stripe has not confirmed the link yet. Try again: the same link is recovered, never a second one.' });
+      }
+      return ok({ checkout: stripeCheckout({ id: 'link-9' }), allocation: withLink(stripeCheckout({ id: 'link-9' })) });
+    },
+  }));
+  await open(`${financePath}&hours=${ALLOCATION_ID}`, HOURS_ADMIN);
+  await click(button('Record payment'));
+  await pickOption('hours-payment-method', 'STRIPE');
+  await click(button('Generate Stripe payment link', topDialog()));
+  // The hours as they now stand: the unconfirmed link, to try again -- in the dialog too.
+  const inDialog = linkSection(topDialog());
+  assert.match(clean(inDialog.textContent), /Awaiting Stripe.*Stripe has not confirmed this link yet/);
+  await click(button('Try again', inDialog));
+  assert.deepEqual(bodies.at(-1), { request_id: 'link-9', amount: '100' }, 'the same link, never a second one');
+  assert.match(bodyText(), /Stripe confirmed the payment link\./);
+  assert.equal(linkSection(topDialog()).querySelector('input').value, LINK_URL);
+  assert.equal(calls('POST', `${ALLOCATION}payments/`).length, 0);
+});
+
+// ------------------------------------------------------------------ additional hours · one payment history
+const paymentsSection = () => document.querySelector('section[aria-label="Payments"]');
+const paymentRows = () => [...paymentsSection().querySelectorAll('tbody tr')].map((row) => clean(row.textContent));
+const paymentTotals = () => clean(document.querySelector('[aria-label="Payment totals"]')?.textContent ?? '');
+const stripePayment = (extra = {}) => hoursPayment({ id: 'pay-s', amount: '80', method: 'STRIPE', method_label: 'Stripe', source: 'STRIPE',
+  payment_date: '2026-11-21', recorded_at: '2026-11-21T09:00:00+00:00', transaction_reference: 'pi_abc', proof_url: null, proof_name: '',
+  recorded_by: { id: 'admin-h', name: 'Asha Admin' }, stripe_payment_intent_id: 'pi_abc', stripe_checkout_id: 'cs_abc', ...extra });
+const voidOf = (reason) => ({ at: '2026-11-24T05:00:00+00:00', by: { id: 'admin-h', name: 'Asha Admin' }, kind: 'ERROR', kind_label: 'Recorded in error', reason });
+
+test('Additional hours · payments: one history for every method, in date order, with partial and voided payments and the API’s totals; Stripe links are never payments', async () => {
+  // As the API lists them (by when they were recorded): two were recorded days after the money arrived.
+  const payments = [
+    hoursPayment({ id: 'pay-t', amount: '50', payment_date: '2026-11-18', recorded_at: '2026-11-18T06:00:00+00:00', transaction_reference: 'UTR-11' }),
+    stripePayment(),
+    hoursPayment({ id: 'pay-u', amount: '30', method: 'AJAS_UAE', method_label: 'AJAS – CEO UAE Account', payment_date: '2026-11-19',
+      recorded_at: '2026-11-22T06:00:00+00:00', transaction_reference: 'UAE-9', proof_name: 'uae.png', proof_url: `${ALLOCATION}payments/pay-u/proof/`,
+      voided: true, void: voidOf('Entered twice.') }),
+    hoursPayment({ id: 'pay-i', amount: '40', method: 'AJAS_INDIA', method_label: 'AJAS – CEO Indian Account', payment_date: '2026-11-20',
+      recorded_at: '2026-11-23T06:00:00+00:00', transaction_reference: '', proof_name: 'india.pdf', proof_url: `${ALLOCATION}payments/pay-i/proof/` }),
+  ];
+  const checkouts = [
+    stripeCheckout({ id: 'link-r', status: 'REQUIRES_REVIEW', status_label: 'Needs review', checkout_url: null, amount: '60',
+      message: 'Paid at Stripe (pi_rev) after the link was no longer open: not recorded. Refund or resolve it in Stripe.' }),
+    stripeCheckout({ id: 'link-p', status: 'PAID', status_label: 'Paid', checkout_url: null, amount: '80' }),
+    stripeCheckout({ id: 'link-f', status: 'FAILED', status_label: 'Failed', checkout_url: null, amount: '70' }),
+    stripeCheckout({ id: 'link-e', status: 'EXPIRED', status_label: 'Expired', checkout_url: null, amount: '90' }),
+  ];
+  serve(financeServe({ [`GET ${ALLOCATION}`]: linkable({ amount: '300', paid_amount: '170', outstanding_amount: '130', payments, checkouts }) }));
+  await open(`${financePath}&hours=${ALLOCATION_ID}`, HOURS_ADMIN);
+  assertNoStripeOnPage();
+  assert.deepEqual(paymentRows().map((text) => text.replace(/ · [A-Z][a-z]{2} \d+, 2026, \d+:\d+ [AP]M/, '')), [
+    'Nov 18, 2026Recorded by Meera MentorAED 50Account TransferUTR-11ReceivedConfirmed with receiptVoid',
+    'Nov 19, 2026Recorded by Meera MentorAED 30AJAS – CEO UAE AccountUAE-9VoidedRecorded in error · Entered twice.',
+    'Nov 20, 2026Recorded by Meera MentorAED 40AJAS – CEO Indian AccountNo referenceReceivedConfirmed with receiptVoid',
+    'Nov 21, 2026Paid on Stripe · link by Asha AdminAED 80Stripepi_abcVerified by StripeNot neededVoid',
+  ], 'every method together, oldest payment first; links are not rows');
+  assert.ok(button('Download receipt receipt.png') && button('Download receipt uae.png') && button('Download receipt india.pdf'));
+  assert.equal(paymentsSection().querySelectorAll('[aria-label^="Download receipt"]').length, 3, 'no receipt asked of Stripe');
+  assert.ok([...paymentsSection().querySelectorAll('.line-through')].some((node) => clean(node.textContent) === 'AED 30'), 'voided, struck through');
+  assert.equal(paymentsSection().querySelectorAll('[aria-label^="Void payment of"]').length, 3, 'a voided payment is never voided again');
+  assert.equal(paymentTotals(), 'Total received AED 170Still due AED 1301 voided payment not counted');
+  assert.match(clean(paymentsSection().textContent), /Not counted here: AED 60 taken on Stripe needs review and was never recorded as a payment\./);
+  assert.doesNotMatch(clean(paymentsSection().textContent), /AED 70|AED 90|Expired|Failed/, 'failed and expired links are not payments');
+  // The links themselves, the paid one included, are in the dialog, under Stripe.
+  await click(button('Record payment'));
+  await pickOption('hours-payment-method', 'STRIPE');
+  assert.match(clean(linkHistory(topDialog()).textContent), /Needs review.*AED 60.*Paid.*AED 80.*Failed.*AED 70.*Expired.*AED 90/);
+});
+
+test('Additional hours · payments: a Stripe link adds nothing to the history; the payment appears once the API has recorded it from Stripe', async () => {
+  let detail = linkable();
+  serve(financeServe({
+    [`GET ${ALLOCATION}`]: () => ok(detail),
+    [`POST ${ALLOCATION}stripe-links/`]: () => { detail = withLink(); return ok({ checkout: stripeCheckout(), allocation: detail }); },
+  }));
+  await open(`${financePath}&hours=${ALLOCATION_ID}`, HOURS_ADMIN);
+  await click(button('Record payment'));
+  await pickOption('hours-payment-method', 'STRIPE');
+  await click(button('Generate Stripe payment link', topDialog()));
+  await click(button('Close', topDialog()));
+  assert.equal(paymentRows().length, 1, 'only the transfer: a link is not a payment');
+  assert.equal(paymentTotals(), 'Total received AED 50Still due AED 100');
+  // Stripe's verified webhook recorded it: the API now lists it with the others.
+  detail = allocation({ status: 'PAID', paid_amount: '150', outstanding_amount: '0', can_record_payment: false, can_generate_link: false,
+    stripe_configured: true, open_checkout: null, payments: [hoursPayment(), stripePayment({ amount: '100', payment_date: '2026-11-26' })],
+    checkouts: [stripeCheckout({ status: 'PAID', status_label: 'Paid', checkout_url: null })] });
+  await mounted.pop().unmount();
+  await open(`${financePath}&hours=${ALLOCATION_ID}`, HOURS_ADMIN);
+  assert.equal(paymentRows().length, 2);
+  assert.match(paymentRows()[1], /Nov 26, 2026Paid on Stripe · link by Asha Admin.*AED 100Stripepi_abcVerified by StripeNot needed/);
+  assert.equal(paymentTotals(), 'Total received AED 150Still due AED 0');
+  assert.equal(button('Record payment'), undefined, 'paid in full');
+  assert.equal(calls('POST', `${ALLOCATION}payments/`).length, 0);
+});
+
+test('Additional hours · payments: closed hours keep their whole history, readable without any payment action', async () => {
+  const mentorView = { can_manage: false, can_void_payments: false };
+  // Waived after two payments: a mentor still reads both, with their receipt.
+  serve(financeServe({ [`GET ${ALLOCATION}`]: allocation({ ...mentorView, status: 'WAIVED', paid_amount: '90', outstanding_amount: '0', waived_amount: '60',
+    can_record_payment: false, waived: { at: '2026-11-25T05:00:00+00:00', by: { id: 'admin-h', name: 'Asha Admin' }, reason: 'Goodwill.' },
+    payments: [hoursPayment(), stripePayment({ amount: '40' })], checkouts: [stripeCheckout({ status: 'PAID', status_label: 'Paid', checkout_url: null, amount: '40' })] }) }));
+  await open(`${financePath}&hours=${ALLOCATION_ID}`, HOURS_MENTOR);
+  assert.match(bodyText(), /Additional hours AH-000001.*Waived/);
+  assert.equal(button('Record payment'), undefined);
+  assert.equal(paymentRows().length, 2);
+  assert.match(paymentRows()[0], /AED 50Account TransferUTR-11ReceivedConfirmed with receipt/);
+  assert.match(paymentRows()[1], /AED 40Stripepi_abcVerified by Stripe/);
+  assert.ok(button('Download receipt receipt.png'), 'a receipt still downloads');
+  assert.equal(paymentsSection().querySelectorAll('[aria-label^="Void payment of"]').length, 0);
+  assert.equal(paymentTotals(), 'Total received AED 90Waived AED 60');
+  // Withdrawn once its only payment was voided: the voided payment stays, struck through.
+  await mounted.pop().unmount();
+  serve(financeServe({ [`GET ${ALLOCATION}`]: allocation({ status: 'CANCELLED', hours_status: 'WITHDRAWN', paid_amount: '0', outstanding_amount: '0',
+    can_record_payment: false, can_manage: false, withdrawn: { at: '2026-11-25T05:00:00+00:00', by: { id: 'admin-h', name: 'Asha Admin' }, reason: 'Given by mistake.' },
+    payments: [hoursPayment({ voided: true, void: voidOf('Money returned.') })] }) }));
+  await open(`${financePath}&hours=${ALLOCATION_ID}`, HOURS_ADMIN);
+  assert.match(bodyText(), /Withdrawn.*Hours withdrawn/);
+  assert.equal(button('Record payment'), undefined);
+  assert.match(paymentRows()[0], /AED 50Account TransferUTR-11VoidedRecorded in error · Money returned\./);
+  assert.equal(paymentsSection().querySelectorAll('[aria-label^="Void payment of"]').length, 0);
+  assert.equal(paymentTotals(), 'Total received AED 0Still due AED 01 voided payment not counted');
+});
+
+// ------------------------------------------------------------------ Refresh & Try again (Refresh audit A1, A2, B3, C3)
+// Every Refresh and Try again here reads what it shows once more: disabled and
+// turning while that read is under way (a second click sends nothing), enabled
+// again once it is answered or has failed, and a failed read keeps what was
+// shown with the error above it.
+
+/** An answer held until `release(data)` or `refuse(status)`; every call made meanwhile waits on it. */
+function held() {
+  const waiting = [];
+  const answer = () => new Promise((resolve, reject) => waiting.push({ resolve, reject }));
+  answer.release = async (data) => { for (const call of waiting.splice(0)) call.resolve({ status: 200, data }); await settle(); };
+  answer.refuse = async (status = 500, data = { message: 'Server error.' }) => {
+    for (const call of waiting.splice(0)) call.reject(Object.assign(new Error(`HTTP ${status}`), { response: { status, data } }));
+    await settle();
+  };
+  answer.waiting = () => waiting.length;
+  return answer;
+}
+/** Answers the first call with `first`, and every later one with `later` (a function of the call). */
+const thenHeld = (first, later) => { let n = 0; return (entry) => (n++ === 0 ? ok(first) : later(entry)); };
+const spinning = (element) => Boolean(element?.querySelector('svg.animate-spin'));
+const busy = (element) => Boolean(element?.disabled) && spinning(element);
+
+test('Refresh audit A1: Add purchase — Try again after a failed syllabus read reads it once more and shows its plans', async () => {
+  let reads = 0;
+  const again = held();
+  serve(financeServe({
+    [`GET ${PURCHASES}`]: ({ params }) => {
+      if (params?.syllabus !== BRIDGE_ID) return ok(purchasesOverview());
+      reads += 1;
+      return reads === 1 ? fail(500, { message: 'The syllabus could not be read.' }) : again();
+    },
+  }));
+  await open(financePath, BUYING_MENTOR);
+  await click(button('New purchase'));
+  await pickOption('purchase-syllabus', BRIDGE_ID);
+  assert.equal(reads, 1);
+  assert.match(bodyText(), /The syllabus could not be read\./);
+  await click(button('Try again'));
+  assert.equal(reads, 2, 'Try again reads the syllabus again (it read nothing before the fix)');
+  assert.doesNotMatch(bodyText(), /The syllabus could not be read\./, 'the error goes while it reads');
+  assert.ok(document.querySelector('[aria-busy="true"]'), 'its skeleton shows meanwhile');
+  await again.release(purchasesOverview({ syllabus: bridgeOnSale() }));
+  assert.ok(radio('Full Bridge Course'), "the syllabus's plans show");
+  assert.equal(reads, 2);
+});
+
+test('Refresh audit A1: a second failure shows the error again, and Try again still reads', async () => {
+  let reads = 0;
+  serve(financeServe({
+    [`GET ${PURCHASES}`]: ({ params }) => {
+      if (params?.syllabus !== BRIDGE_ID) return ok(purchasesOverview());
+      reads += 1;
+      return reads < 3 ? fail(503, { message: 'Try later.' }) : ok(purchasesOverview({ syllabus: bridgeOnSale() }));
+    },
+  }));
+  await open(financePath, BUYING_MENTOR);
+  await click(button('New purchase'));
+  await pickOption('purchase-syllabus', BRIDGE_ID);
+  await click(button('Try again'));
+  assert.equal(reads, 2);
+  assert.match(bodyText(), /Try later\./);
+  await click(button('Try again'));
+  assert.equal(reads, 3);
+  assert.ok(radio('Full Bridge Course'));
+});
+
+test('Refresh audit A2: Finance Refresh reads the overview, payment history and additional hours once each, turning until all three answer', async () => {
+  const hours = held();
+  serve(financeServe({ [`GET ${HOURS}`]: thenHeld(hoursOverview(), () => hours()) }));
+  await open(financePath, HOURS_ADMIN);
+  const counts = () => [calls('GET', FINANCE).length, calls('GET', STUDENT_PAYMENTS).length, calls('GET', HOURS).length];
+  assert.deepEqual(counts(), [1, 1, 1]);
+  assert.equal(busy(button('Refresh')), false);
+  await click(button('Refresh'));
+  assert.deepEqual(counts(), [2, 2, 2], 'the additional hours are read again with the rest');
+  assert.ok(busy(button('Refresh')), 'disabled and turning while the hours are still on their way');
+  await click(button('Refresh'));
+  assert.deepEqual(counts(), [2, 2, 2], 'a second click sends nothing');
+  await hours.release(hoursOverview({ summary: hoursSummary({ received: '150', outstanding: '0' }) }));
+  assert.equal(busy(button('Refresh')), false, 'enabled again once every part has answered');
+  assert.equal(button('Refresh').disabled, false);
+  assert.match(bodyText(), /ReceivedAED 150OutstandingAED 0/, 'the card shows the fresh figures');
+});
+
+test('Refresh audit A2: a failed refresh keeps the additional hours shown with the error above them; its Try again turns while it reads', async () => {
+  const again = held();
+  let reads = 0;
+  serve(financeServe({ [`GET ${HOURS}`]: () => { reads += 1; return reads === 1 ? ok(hoursOverview()) : reads === 2 ? fail(500, { message: 'Hours are unavailable.' }) : again(); } }));
+  await open(financePath, HOURS_ADMIN);
+  await click(button('Refresh'));
+  assert.equal(reads, 2);
+  assert.equal(button('Refresh').disabled, false, 'the refresh ends on the failure too');
+  assert.match(bodyText(), /Hours are unavailable\..*Hours added3 hrs/, 'the figures loaded before stay, the error above them');
+  await click(button('Try again'));
+  assert.equal(reads, 3);
+  assert.ok(busy(button('Try again')), 'Try again is disabled and turning while it reads');
+  await click(button('Try again'));
+  assert.equal(reads, 3, 'a second click sends nothing');
+  await again.release(hoursOverview({ summary: hoursSummary({ hours_added: '5' }) }));
+  assert.equal(Boolean(button('Try again')), false, 'the error goes with the answer');
+  assert.match(bodyText(), /Hours added5 hrs/);
+});
+
+test('Refresh audit A2: with an allocation open in the card, Refresh reads it again too and waits for it', async () => {
+  const detail = held();
+  serve(financeServe({ [`GET ${ALLOCATION}`]: thenHeld(allocation(), () => detail()) }));
+  await open(`${financePath}&hours=${ALLOCATION_ID}`, HOURS_ADMIN);
+  assert.equal(calls('GET', ALLOCATION).length, 1);
+  await click(button('Refresh'));
+  assert.deepEqual([calls('GET', HOURS).length, calls('GET', ALLOCATION).length], [2, 2]);
+  assert.ok(busy(button('Refresh')));
+  await detail.release(allocation({ paid_amount: '150', outstanding_amount: '0', status: 'PAID' }));
+  assert.equal(busy(button('Refresh')), false);
+});
+
+test('Refresh audit A2: a failure of every part still ends the refresh; the overview keeps its figures with the error', async () => {
+  serve(financeServe({
+    [`GET ${FINANCE}`]: thenHeld(financeOverview(), () => fail(500, { message: 'Finance is unavailable.' })),
+    [`GET ${STUDENT_PAYMENTS}`]: thenHeld(paymentsPage([historyRow()]), () => fail(500, { message: 'Payments are unavailable.' })),
+    [`GET ${HOURS}`]: thenHeld(hoursOverview(), () => fail(500, { message: 'Hours are unavailable.' })),
+  }));
+  await open(financePath, HOURS_ADMIN);
+  await click(button('Refresh'));
+  assert.equal(button('Refresh').disabled, false);
+  assert.match(bodyText(), /Finance is unavailable\./);
+  assert.match(bodyText(), /Payments are unavailable\./);
+  assert.match(bodyText(), /Hours are unavailable\./);
+  assert.match(bodyText(), /Total classes purchased10/, 'the overview loaded before stays');
+});
+
+test('Refresh audit B3: a purchase’s Refresh is disabled and turning while it reads; a failure keeps the purchase with the error above it', async () => {
+  const read = held();
+  serve(financeServe({
+    [`GET ${FINANCE}`]: financeOverview({ purchases: [financeRow({ id: 'additional-sale', kind: 'ADDITIONAL', quote_reference: 'Q-000020' })] }),
+    [`GET ${PURCHASE}`]: thenHeld(purchaseState({ can_collect: false }), () => read()),
+  }));
+  await open(financePath, BUYING_MENTOR);
+  await click(button('View details'));
+  assert.equal(calls('GET', PURCHASE).length, 1);
+  assert.match(bodyText(), /Outstanding balanceAED 333/);
+  await click(button('Refresh'));
+  assert.equal(calls('GET', PURCHASE).length, 2);
+  assert.ok(busy(button('Refresh')));
+  await click(button('Refresh'));
+  assert.equal(calls('GET', PURCHASE).length, 2, 'a second click sends nothing');
+  await read.refuse(500, { message: 'The purchase could not be read.' });
+  assert.equal(busy(button('Refresh')), false, 'enabled again after the failure');
+  assert.match(bodyText(), /The purchase could not be read\..*Outstanding balanceAED 333/, 'the purchase stays, the error above it');
+  await click(button('Try again'));
+  assert.equal(calls('GET', PURCHASE).length, 3);
+  assert.ok(busy(button('Try again')));
+  await read.release(purchaseState({ can_collect: false, totals: { ...purchaseState().totals, outstanding_amount: '0', paid_amount: '333' } }));
+  assert.equal(Boolean(button('Try again')), false);
+  assert.match(bodyText(), /Outstanding balanceAED 0/);
+});
+
+test('Refresh audit B3: Sales & Payment’s Refresh is disabled and turning while it reads; a failure keeps the sale with the error', async () => {
+  const read = held();
+  studentApi({ [`GET ${SALE_URL}`]: thenHeld(saleState(), () => read()) });
+  await open(paymentPath, PAYMENT_BDE);
+  assert.equal(calls('GET', SALE_URL).length, 1);
+  const enquiryReads = calls('GET', `${ENQUIRIES}${RIYA.id}/`).length;
+  await click(button('Refresh'));
+  assert.equal(calls('GET', SALE_URL).length, 2);
+  assert.equal(calls('GET', `${ENQUIRIES}${RIYA.id}/`).length, enquiryReads + 1, 'the enquiry header is read with it, as before');
+  assert.ok(busy(button('Refresh')));
+  await click(button('Refresh'));
+  assert.equal(calls('GET', SALE_URL).length, 2, 'a second click sends nothing');
+  await read.refuse(500, { message: 'The sale could not be read.' });
+  assert.equal(busy(button('Refresh')), false);
+  assert.match(bodyText(), /The sale could not be read\..*Purchased classes10/, 'the sale stays, the error above it');
+  await click(button('Try again'));
+  assert.ok(busy(button('Try again')));
+  await read.release(saleState());
+  assert.equal(Boolean(button('Try again')), false);
+});
+
+test('Refresh audit C3: Try again turns and is disabled while it reads on the plans on sale, a quote, the pricing, a syllabus and a plan', async () => {
+  const pages = [
+    { path: financePath, user: BUYING_MENTOR, url: PURCHASES, setup: () => click(button('New purchase')), ready: /Choose a syllabus/ },
+    { path: `/quotes/${QUOTE_ID}`, user: QUOTER, url: `${QUOTES}${QUOTE_ID}/`, ready: /Q-0000/ },
+    { path: '/sales-pricing', user: ADMIN, url: '/api/sales/pricing/', ready: /Pricing/ },
+    { path: `/sales-syllabus/${BRIDGE_ID}`, user: ADMIN, url: `${SYLLABI}${BRIDGE_ID}/`, ready: null },
+    { path: `/plans/${BRIDGE_ID}`, user: QUOTER, url: onSale(BRIDGE_ID), ready: null },
+  ];
+  for (const { path, user, url, setup } of pages) {
+    const again = held();
+    let reads = 0;
+    serve(financeServe({ [`GET ${url}`]: () => { reads += 1; return reads === 1 ? fail(500, { message: 'Unavailable for now.' }) : again(); } }));
+    await open(path, user);
+    if (setup) await setup();
+    assert.match(bodyText(), /Unavailable for now\./, `${path}: the error`);
+    await click(button('Try again'));
+    assert.equal(reads, 2, `${path}: Try again reads once`);
+    assert.ok(busy(button('Try again')), `${path}: disabled and turning while it reads`);
+    await click(button('Try again'));
+    assert.equal(reads, 2, `${path}: a second click sends nothing`);
+    await again.refuse(500, { message: 'Still unavailable.' });
+    assert.equal(busy(button('Try again')), false, `${path}: enabled again after a failure`);
+    assert.match(bodyText(), /Still unavailable\./);
+    await mounted.pop().unmount();
+  }
+});
+
+test('Refresh audit C3: a plan whose Reload fails keeps the plan shown and says why', async () => {
+  let reads = 0;
+  serve({
+    [`GET ${onSale(BRIDGE_ID)}`]: () => { reads += 1; return reads === 1 ? ok(bridgeOnSale()) : fail(503, { message: 'The plan could not be read.' }); },
+    [`POST ${onSale(BRIDGE_ID, 'selection/pdf/')}`]: () => fail(409, { error: 'REVISION_CHANGED', message: 'Updated.', revision: 2 }),
+  });
+  await open(`/plans/${BRIDGE_ID}`, QUOTER);
+  await click(dayBox(1));
+  await click(button('Preview PDF'));
+  assert.match(bodyText(), /This plan was updated to revision 2/);
+  await click(button('Reload'));
+  assert.equal(reads, 2);
+  assert.match(bodyText(), /The plan could not be read\./, 'the failure is said (before, nothing was)');
+  assert.match(bodyText(), /of 10 days chosen/, 'the plan stays');
+  assert.ok(button('Try again'));
+});
+
+chartTest('Refresh audit B1: the Sales Dashboard Refresh is disabled and turning while it reads; a failure keeps the figures with the error', async () => {
+  const later = held();
+  let holding = false;
+  serve({ [`GET ${SALES_DASHBOARD}`]: () => (holding ? later() : ok(salesDashboard())) });
+  await open('/sales-dashboard', SALES_ADMIN);
+  const refresh = () => button('Refresh');
+  assert.equal(busy(refresh()), false);
+  assert.equal(refresh().getAttribute('aria-label'), 'Refresh', 'still the icon button it was, named for screen readers');
+  holding = true;
+  await click(refresh());
+  assert.equal(calls('GET', SALES_DASHBOARD).length, 2);
+  assert.ok(busy(refresh()), 'disabled and turning (the icon stood still before)');
+  await click(refresh());
+  assert.equal(calls('GET', SALES_DASHBOARD).length, 2, 'a second click sends nothing');
+  await later.refuse(500, { message: 'The dashboard could not be read.' });
+  assert.equal(busy(refresh()), false);
+  assert.match(bodyText(), /The dashboard could not be read\./);
+  assert.match(bodyText(), /Bala BDE/, 'the figures shown before stay');
 });
 
 // ------------------------------------------------------------------ run

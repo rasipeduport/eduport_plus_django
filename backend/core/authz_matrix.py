@@ -653,6 +653,7 @@ SCENARIOS = [
     # A BDE's follow-ups and activity (BDE Hub redesign, Phase 6): their own leads' only.
     Scenario('bde.follow_ups.list', 'get', '/api/bde/follow-ups/'),
     Scenario('bde.activity.list', 'get', '/api/bde/activity/'),
+    # Retired (accounts.0031): kept so every caller's refusal stays pinned -- a BDE is answered 410.
     Scenario('bde.enquiries.create', 'post', '/api/bde/enquiries/', {
         'parent_name': 'Matrix Caller', 'phone_dial_code': '+91', 'phone_number': '9800000001',
         'student_name': 'Matrix Walk-in', 'grade': 'Class 6', 'source': 'WALK_IN'}),
@@ -692,13 +693,13 @@ SCENARIOS = [
     Scenario('communications.booking', 'get', '/api/communications/bookings/demo/{booking_a}/'),
     Scenario('communications.preview', 'get',
              '/api/communications/bookings/demo/{booking_a}/preview/?step=CONFIRMATION_REQUEST'),
+    # Retired (410): the request is sent from the BDE's own WhatsApp and marked as sent below.
     Scenario('communications.request_confirmation', 'post',
              '/api/communications/bookings/demo/{booking_a}/confirmation-request/'),
+    Scenario('communications.confirmation_request_sent', 'post',
+             '/api/communications/bookings/demo/{booking_a}/confirmation-request/mark-sent/'),
     Scenario('communications.parent_confirmation', 'post',
              '/api/communications/bookings/demo/{booking_a}/parent-confirmation/', {'outcome': 'CONFIRMED'}),
-    # How the 15-minute call went, recorded from a BDE's follow-ups (or by the Admin).
-    Scenario('communications.call_outcome', 'post',
-             '/api/communications/bookings/demo/{booking_a}/call-outcome/', {'outcome': 'CALLED'}),
 
     # --- booking slots (administrators) ----------------------------------------
     # A date that stays ahead of the clock, so it is always one that may change.
@@ -909,6 +910,36 @@ SCENARIOS += [
 ]
 
 
+# Additional hours with deferred payment (sales.additional_hours): administrators
+# add and manage them; an administrator or the student's own mentor reads them
+# and records payments. The matrix students are managed in the enrolment sheet
+# and have none, so adding is refused NOT_ELIGIBLE (rolled back) and an
+# allocation or payment ({stu_a} stands in for its ID) is NOT_FOUND.
+SCENARIOS += [
+    Scenario('additional_hours.student', 'get', '/api/sales/students/{stu_a}/additional-hours/'),
+    Scenario('additional_hours.foreign', 'get', '/api/sales/students/{stu_b}/additional-hours/'),
+    Scenario('additional_hours.create', 'post', '/api/sales/students/{stu_a}/additional-hours/', lambda w: {
+        'request_id': str(fixed_id('additional_hours_request')), 'purchase': str(fixed_id('additional_hours_plan')),
+        'hours': '2', 'amount': '100', 'due_date': '2099-01-01', 'reason': 'Matrix additional hours.'}),
+    Scenario('additional_hours.eligibility', 'get', '/api/sales/students/{stu_a}/additional-hours/eligibility/'),
+    Scenario('additional_hours.register', 'get', '/api/sales/additional-hours/'),
+    Scenario('additional_hours.read', 'get', '/api/sales/additional-hours/{stu_a}/'),
+    Scenario('additional_hours.change', 'patch', '/api/sales/additional-hours/{stu_a}/',
+             {'due_date': '2099-01-02', 'change_reason': 'Matrix change.'}),
+    Scenario('additional_hours.waive', 'post', '/api/sales/additional-hours/{stu_a}/waive/', {'reason': 'Matrix waiver.'}),
+    Scenario('additional_hours.withdraw', 'post', '/api/sales/additional-hours/{stu_a}/withdraw/', {'reason': 'Matrix withdrawal.'}),
+    Scenario('additional_hours.payment', 'post', '/api/sales/additional-hours/{stu_a}/payments/', lambda w: {
+        'request_id': str(fixed_id('additional_hours_payment')), 'amount': '50', 'method': 'TRANSFER'}),
+    Scenario('additional_hours.payment_void', 'post', '/api/sales/additional-hours/{stu_a}/payments/{stu_a}/void/',
+             {'kind': 'ERROR', 'reason': 'Matrix void.'}),
+    Scenario('additional_hours.proof', 'get', '/api/sales/additional-hours/{stu_a}/payments/{stu_a}/proof/'),
+    # Paid through Stripe: a Checkout link, generated or expired by an administrator or the student's mentor.
+    Scenario('additional_hours.stripe_link', 'post', '/api/sales/additional-hours/{stu_a}/stripe-links/', lambda w: {
+        'request_id': str(fixed_id('additional_hours_stripe_link'))}),
+    Scenario('additional_hours.stripe_expire', 'post', '/api/sales/additional-hours/{stu_a}/stripe-links/{stu_a}/expire/', {}),
+]
+
+
 # Tutor Earnings (earnings app): every tutor's earnings, the rates, payments
 # and ledger corrections are the administrators' (and the superusers'); a
 # tutor reads their own under /me/. The matrix world has the activation (its
@@ -921,7 +952,7 @@ SCENARIOS += [
     Scenario('earnings.rates', 'get', '/api/earnings/rates/'),
     Scenario('earnings.rates_change', 'post', '/api/earnings/rates/', {'rates': {'SESSION': '410'}, 'reason': 'Matrix'}),
     Scenario('earnings.rates_initial', 'post', '/api/earnings/rates/initial/', {
-        'global': {'DIAGNOSTIC': '300', 'DEMO': '300', 'SESSION': '400'}, 'confirm': True}),
+        'global': {'DIAGNOSTIC': '300', 'DEMO': '300', 'SESSION': '400', 'DEMO_CONVERSION': '450'}, 'confirm': True}),
     Scenario('earnings.review', 'get', '/api/earnings/review/'),
     Scenario('earnings.tutor', 'get', '/api/earnings/tutors/{tutor_a}/'),
     Scenario('earnings.tutor_entries', 'get', '/api/earnings/tutors/{tutor_a}/entries/'),
