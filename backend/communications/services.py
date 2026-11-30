@@ -4,8 +4,7 @@ message before it goes and ask the parent to confirm. The Hub asks by hand:
 it opens the BDE's own WhatsApp with the confirmation request filled in,
 which writes nothing, and the BDE then says they sent it
 (mark_confirmation_request_sent) -- the request is never sent through a
-provider from the Hub any more (request_confirmation stays for the system's
-own use; its endpoint answers 410). Recording the parent's
+provider (the former automated endpoint answers 410). Recording the parent's
 answer changes the booking, so it lives with the other booking writes
 (bookings.booking_service.record_parent_confirmation). The 15-minute call
 before a class is a reminder only (communications.followups): nothing is
@@ -150,11 +149,9 @@ def preview(booking, step, now=None):
 
 def request_confirmation(booking, *, actor, owner_bde=None, now=None):
     """
-    The system asks to send ``booking``'s confirmation request through the
-    provider, on ``actor``'s behalf. No longer reached from the Hub: its
-    endpoint answers 410, and the BDE sends the request from their own
-    WhatsApp (mark_confirmation_request_sent). Returns (message, created): asking
-    again returns the message already written, so it never goes twice.
+    Create a confirmation request in the legacy Pending format. The Hub uses
+    mark_confirmation_request_sent and the dispatcher ignores these records.
+    Returns (message, created), reusing an existing request for the booking.
 
     Refused once the booking is no longer upcoming (BookingNotUpcoming): no
     longer booked, its scheduled time come, or started by its tutor, however
@@ -164,8 +161,7 @@ def request_confirmation(booking, *, actor, owner_bde=None, now=None):
     still being written (CommunicationPlanPending) or could not be
     (CommunicationPlanFailed), and while the
     message lacks something it needs, such as the BDE's name (MessageBlocked).
-    The message is written Pending; the sending engine sends it. Writing it is
-    logged once (activity ``booking.confirmation_request``); asking again, or
+    Writing it is logged once (activity ``booking.confirmation_request``); asking again, or
     being refused, logs nothing.
     """
     now = now or timezone.now()

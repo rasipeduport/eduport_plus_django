@@ -1,11 +1,13 @@
 # WhatsApp parent messaging — setup, go-live and operations
 
 Eduport Plus sends parents WhatsApp messages about their child's Demo or Diagnostic
-(acknowledgement, confirmation request, confirmed details, after-class message) through
+(acknowledgement, confirmed details, after-class message) through
 **Meta's WhatsApp Cloud API**. The code is complete; what is left is Meta's side (an account,
 a number, approved templates) and putting its values in the environment. Nothing in this
 repository was ever run against Meta's real servers — every Meta call in the tests is a mock —
 so the first live test below is the one real proof, and you should do it before enabling every number.
+
+Use the [outgoing-only handover](whatsapp-outgoing-only-setup.md) for the exact template bodies, Lead request, and restricted-test environment examples.
 
 ## 1. How it works
 
@@ -14,20 +16,21 @@ booking made ─► outbox event ─► planner writes tasks + messages ─► d
                                                                       │  sends one approved TEMPLATE per message
                                                                       ▼
 parent's WhatsApp ◄───────────────────────── Meta Cloud API ◄── worker (Celery)
-        │
-        └─ replies / Sent · Delivered · Read · Failed ─► webhook /api/communications/webhooks/whatsapp/ (backend)
+
+Meta status callback ── Sent · Delivered · Read · Failed ─► /api/communications/webhooks/whatsapp/ (backend)
 ```
 
-* **Templates, not free text.** WhatsApp only lets a business start a conversation with an
-  *approved template*. The eight messages (Demo and Diagnostic × acknowledgement, confirmation request,
-  confirmed, after-activity) must be approved by Meta once. Their wording is exactly the PRD's.
+* **Automated templates.** WhatsApp uses an
+  *approved template*. The six automated messages (Demo and Diagnostic × acknowledgement, confirmed,
+  after-activity) must be approved by Meta. Their wording comes from the PRD.
 * **Which process needs what.** The **worker** sends (needs the token and phone-number id); the
   **backend** receives the webhook (needs the app secret and verify token). All read the same `.env`.
+  The Hub shows a Meta-accepted message as Queued until Meta reports a later status.
 * **Safe by default.** Out of the box nothing is sent: sending is off, the provider is `none`, and only
   allow-listed numbers can ever receive a message. A wrong or missing value never stops the app — it only holds
   sending back and says why (`manage.py check`, `manage.py whatsapp_check`).
-* **Replies.** What a parent writes back is saved and shown to the lead's BDE and the Admin in the
-  booking's **Replies** tab. It is never acted on: the BDE records "Confirmed / Not confirmed" themselves.
+* **Manual confirmation request.** The Hub opens WhatsApp with the request prefilled. The BDE sends it,
+  marks it as sent in the Hub, and separately records the parent's confirmation outcome.
 
 ## 2. Values you must provide
 
@@ -37,11 +40,11 @@ parent's WhatsApp ◄───────────────────�
 | `COMMUNICATIONS_SENDING_ENABLED` | yes — `True` when you are ready | no | you |
 | `COMMUNICATIONS_META_ACCESS_TOKEN` | yes | **yes** | Meta system user token |
 | `COMMUNICATIONS_META_PHONE_NUMBER_ID` | yes | no | WhatsApp Manager → API Setup |
-| `COMMUNICATIONS_META_APP_SECRET` | yes, for delivery statuses and replies | **yes** | Meta app → Settings → Basic |
-| `COMMUNICATIONS_META_VERIFY_TOKEN` | yes, for delivery statuses and replies | **yes** | a random string you invent |
+| `COMMUNICATIONS_META_APP_SECRET` | for signed delivery status callbacks | **yes** | Meta app → Settings → Basic |
+| `COMMUNICATIONS_META_VERIFY_TOKEN` | for callback URL verification | **yes** | a random string you generate |
 | `COMMUNICATIONS_META_WABA_ID` | only for `whatsapp_templates`/`whatsapp_check` template checks | no | WhatsApp Manager → API Setup |
 | `COMMUNICATIONS_RECIPIENT_ALLOWLIST` | for the first live test | no | your own number(s), `+971…` |
-| `COMMUNICATIONS_ALLOW_ALL_RECIPIENTS` | `True` in production once the test passed | no | you |
+| `COMMUNICATIONS_ALLOW_ALL_RECIPIENTS` | keep `False` for an allow-list-only rollout | no | you |
 | `COMMUNICATIONS_META_API_VERSION` | no (default `v25.0`) | no | bump when Meta retires a version |
 | `COMMUNICATIONS_META_TEMPLATE_LANGUAGE` | no (default `en`) | no | the language the templates are approved in |
 | `COMMUNICATIONS_META_PARAMETER_FORMAT` | no (default `named`) | no | `named` or `positional` |
@@ -86,8 +89,10 @@ immediately, and refuses to save it otherwise).
 1. App dashboard → *WhatsApp → Configuration → Webhook → Edit*.
 2. **Callback URL:** `https://<your API host>/api/communications/webhooks/whatsapp/`
    **Verify token:** the string from §3.7 → *Verify and save*.
-3. *Webhook fields → Manage*: subscribe to **`messages`** (delivery statuses and parents' replies) and, if
-   offered, **`message_template_status_update`** (approved / rejected / paused — logged for you).
+3. In *Webhook fields → Manage*, select **`messages`** to receive delivery statuses. Meta uses this
+   field for both delivery status and incoming message callbacks. Eduport processes only
+   `value.statuses[]` and ignores `value.messages[]`.
+   [Meta's messages webhook reference](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/messages)
 4. If nothing arrives later, subscribe the app to the account once:
    `curl -X POST "https://graph.facebook.com/v25.0/<WABA_ID>/subscribed_apps" -H "Authorization: Bearer <token>"`.
 
@@ -101,17 +106,18 @@ callback for up to seven days; repeats are recognised and ignored.
 
 ## 5. Templates — one-time approval
 
-Meta must approve each of the eight messages. The exact text to submit is generated from the live wording:
+Meta must approve the six automated templates. The commands generate the exact text from the latest template versions.
 
 ```bash
-docker compose exec backend python manage.py whatsapp_templates            # read the 8 as Meta will see them
+docker compose exec backend python manage.py whatsapp_templates            # view the six automated templates
 docker compose exec backend python manage.py whatsapp_templates --json      # exact create-template JSON
 docker compose exec backend python manage.py whatsapp_templates --status    # where each stands at Meta
 docker compose exec backend python manage.py whatsapp_templates --submit    # submit the ones Meta lacks
 ```
 
-* Names are the template key in lower case: `demo_acknowledgement`, `demo_confirmation_request`,
-  `demo_confirmed`, `demo_after_activity`, and the four `diagnostic_…`. Language `en`, category **UTILITY**.
+* The six defaults are `demo_acknowledgement`, `demo_confirmed`, `demo_after_activity`,
+  `diagnostic_acknowledgement`, `diagnostic_confirmed`, and `diagnostic_after_activity`.
+  Language defaults to `en` and category to **UTILITY**.
   A reworded version 2 uses `<name>_v2`, or set `provider_refs["meta"]` on that version (name, language, parameters).
 * `--submit` is the **only** command that writes to Meta's side (it creates templates for review). It never
   messages anyone and skips templates that already exist. Its request format follows Meta's documentation but,
@@ -128,28 +134,27 @@ docker compose exec backend python manage.py whatsapp_templates --submit    # su
 ## 6. Turn it on and verify
 
 ```bash
-# 1. Set the variables (§2) with  COMMUNICATIONS_WHATSAPP_PROVIDER=meta,  COMMUNICATIONS_SENDING_ENABLED=True,
+# 1. Set the variables (§2) with  COMMUNICATIONS_WHATSAPP_PROVIDER=meta,  COMMUNICATIONS_SENDING_ENABLED=False,
 #    COMMUNICATIONS_ALLOW_ALL_RECIPIENTS=False and COMMUNICATIONS_RECIPIENT_ALLOWLIST=+<your own number>.
-# 2. Redeploy backend, worker AND beat (all three read the same env; the entrypoint applies migration 0010).
+# 2. Redeploy backend, worker AND beat (all three read the same env).
 # 3. Check:
 docker compose exec backend python manage.py whatsapp_check
 ```
 
 `whatsapp_check` prints every setting (secrets as "set"/"NOT SET"), whether the safety gate is open, then — calling
 Meta read-only — the sending number's name and quality rating and each template's approval status, and finally
-the current backlog (messages by status, stuck sends, kept statuses, outbox). It ends with **Ready.** or exits
-non-zero saying exactly what is wrong. `--offline` skips Meta.
+the current backlog (messages by status, stuck sends, kept statuses, outbox). Online readiness requires a WABA ID
+and approval for all six templates. `--offline` checks the local setup without verifying Meta approvals.
 
-**First live test (do this before opening it to parents):**
+**First live test.** After all six templates show Approved and the callback is configured,
+enable sending with the test allow-list still in place.
 
 1. Make a Demo booking on the marketing site using **your own** phone number (the allow-list is the guard:
    any other number is blocked as `RECIPIENT_NOT_ALLOWED`).
 2. Within about a minute the Hub's booking → Communication → *Messages* shows the acknowledgement go
    *Pending → Sending → Sent → Delivered → Read* and your phone receives it. That is the real end-to-end proof
    of token, number id, template, parameters, and the webhook.
-3. Reply from your phone: the text appears in the booking's **Replies** tab.
-4. In the Hub record the parent's answer and assign a tutor with a Meet link: the *confirmed* message follows.
-5. Only then set `COMMUNICATIONS_ALLOW_ALL_RECIPIENTS=True` (and clear the allow-list) and redeploy.
+3. In the Hub, record the parent's answer and assign a tutor with a Meet link. Verify the *confirmed* message arrives.
 
 **Turning sending on releases the backlog.** Messages are planned and kept Pending while sending is off. The moment it
 is on (and the recipient allowed), everything still inside its window goes out, up to 100 a minute: acknowledgements and
@@ -163,9 +168,8 @@ Unsent messages stay safely Pending/Waiting and go out later if still in time.
 
 ## 7. Operations
 
-* **Watch:** worker logs (`WhatsApp dispatch:` once a minute when it does something, `WhatsApp (Meta) refused …`),
-  `manage.py whatsapp_check`, and the Hub's message states. Logs never contain the token, secrets, a phone number
-  or what a parent wrote.
+* **Watch** worker logs (`WhatsApp dispatch:` and `WhatsApp (Meta) refused …`),
+  `manage.py whatsapp_check`, and the Hub's message states.
 * **Meta refusals.** Transient (rate limit, outage, network down before connecting) → retried after 1, 5, 15
   minutes. *Operator-fixable* — expired/invalid token (190), missing permission (200–299, 10, 3), wrong phone-number
   id (100/33), template not approved or paused (132001/132015), billing (131042), account restricted (368, 131031)
@@ -201,10 +205,9 @@ Unsent messages stay safely Pending/Waiting and go out later if still in time.
 
 * **Opt-in.** WhatsApp policy expects the parent to have agreed to be messaged. The booking forms live in the
   marketing repository and were not changed; confirm their consent wording covers WhatsApp.
-  A parent who replies "STOP" is not auto-unsubscribed — the BDE sees it in Replies.
-* **Replies are shown, never acted on.** No automatic confirm/cancel from a reply (a "no" would cancel the booking).
-  Photos/voice notes are listed by type only; nothing is downloaded. There is no push when a reply arrives — BDEs see it
-  when they open the booking's communication.
+* **Historical storage.** Migration `communications.0011_retire_inbound_messages` removes the old reply
+  model from Django and detaches its outgoing-message foreign key. It preserves the table and any rows.
+  Rolling back the migration requires any referenced outgoing-message IDs to still exist.
 * **A confirmed message that already went is not re-sent if the tutor or Meet link changes afterwards.** Only unsent
   messages follow the booking. If an Admin reassigns the tutor (or a tutor's permanent Meet link changes) after the parent
   got the confirmed message, the parent still has the old tutor and link and nothing flags it: the BDE has to tell them.

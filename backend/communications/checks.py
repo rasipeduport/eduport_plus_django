@@ -12,7 +12,10 @@ from .safety import WABA_PROBLEM, WEBHOOK_PROBLEM, blocks_sending, configuration
 
 HELD_BACK = 'No WhatsApp message is sent until this is fixed (held back as MISCONFIGURED); nothing else is affected.'
 NOT_READ = 'The allow-list is not read while COMMUNICATIONS_ALLOW_ALL_RECIPIENTS is on, so nothing is held back for it.'
-SENDING_GOES_ON = 'Messages still go out; set both from Meta\'s app dashboard (see docs/whatsapp-messaging-setup.md).'
+SENDING_GOES_ON = (
+    'Sending can run independently. Get the app secret from Meta and configure a matching verify token '
+    'in the backend and Meta (see docs/whatsapp-messaging-setup.md).'
+)
 OPTIONAL_ID = 'Messages still go out; only `manage.py whatsapp_templates` and `whatsapp_check` read this id.'
 
 

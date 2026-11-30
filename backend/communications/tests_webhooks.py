@@ -12,7 +12,8 @@ import json
 from datetime import datetime, timedelta, timezone as dt_timezone
 from unittest import mock
 
-from django.db import OperationalError
+from django.apps import apps
+from django.db import OperationalError, connection
 from django.test import SimpleTestCase, override_settings
 
 from django.utils import timezone
@@ -158,6 +159,42 @@ class SignatureTests(WebhookTestCase):
 
 
 class StatusTests(WebhookTestCase):
+    def parent_message(self, payload, ack):
+        value = payload['entry'][0]['changes'][0]['value']
+        value['messages'] = [{
+            'from': ack.recipient_phone.lstrip('+'), 'id': 'wamid.PARENT_REPLY',
+            'context': {'id': ack.provider_message_id}, 'timestamp': str(T2),
+            'type': 'text', 'text': {'body': 'Please confirm'},
+        }]
+
+    def assert_reply_not_stored(self):
+        with self.assertRaises(LookupError):
+            apps.get_model('communications', 'InboundMessage')
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT count(*) FROM communication_inbound_messages WHERE provider_message_id = %s',
+                           ['wamid.PARENT_REPLY'])
+            self.assertEqual(cursor.fetchone(), (0,))
+
+    def test_a_signed_parent_message_is_ignored(self):
+        ack = self.accepted()
+        payload = callback()
+        self.parent_message(payload, ack)
+        payload['entry'][0]['changes'][0]['value'].pop('statuses')
+        with self.assertNumQueries(0):
+            res = self.post(payload)
+        self.assertEqual((res.status_code, res.json()), (200, {'received': 0}))
+        self.assertEqual(self.fresh(ack).status, MessageStatus.QUEUED)
+        self.assert_reply_not_stored()
+
+    def test_delivery_status_is_applied_when_the_same_callback_contains_a_parent_message(self):
+        ack = self.accepted()
+        payload = callback(status(ack.provider_message_id, 'delivered', T1))
+        self.parent_message(payload, ack)
+        res = self.post(payload)
+        self.assertEqual((res.status_code, res.json()), (200, {'received': 1}))
+        self.assertEqual(self.fresh(ack).status, MessageStatus.DELIVERED)
+        self.assert_reply_not_stored()
+
     def test_sent_delivered_read_move_the_message_forward(self):
         ack = self.accepted()
         self.assertEqual((ack.task.status, ack.task.resolution), (TaskStatus.DONE, TaskResolution.ACCEPTED))

@@ -832,8 +832,10 @@ class StaleMessageTests(OutboxTestCase):
         self.drain()
         ask, _ = request_confirmation(booking, actor=self.bde, now=NOW)
         record_parent_confirmation(booking, ParentConfirmation.CONFIRMED, actor=self.bde, now=NOW)
-        self.assertEqual(send_message(ask.pk, now=NOW).outcome, SendOutcome.CANCELLED)
+        self.assertEqual(send_message(ask.pk, now=NOW).outcome, SendOutcome.MANUAL_ONLY)
         self.drain()
+        ask.refresh_from_db()
+        self.assertEqual(ask.status, MessageStatus.CANCELLED)
         confirmed = self.message(booking, Step.PARENT_CONFIRMATION)
         self.assertEqual(confirmed.status, MessageStatus.PENDING)
         # Started early, while the message is still within its window: started is enough to hold it.

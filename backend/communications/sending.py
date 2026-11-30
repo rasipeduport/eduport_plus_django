@@ -90,6 +90,7 @@ from bookings.models import BookingStatus, ParentConfirmation
 from . import outbox, planner, status_updates
 from .formatting import whatsapp_message, whatsapp_number
 from .models import (
+    AUTOMATED_MESSAGE_STEPS,
     OUTCOME_UNKNOWN,
     AttemptOutcome,
     Channel,
@@ -140,6 +141,7 @@ class SendOutcome(TextChoices):
     BLOCKED = 'BLOCKED', 'Held back by the safety settings'
     WAITING = 'WAITING', 'Something it needs is missing'
     NOT_PENDING = 'NOT_PENDING', 'Not Pending, or already being sent'
+    MANUAL_ONLY = 'MANUAL_ONLY', 'Confirmation request requires a manual send'
     NOT_DUE = 'NOT_DUE', 'Not due'
     BUSY = 'BUSY', 'Its booking or message is busy; try again later'
     NOT_FOUND = 'NOT_FOUND', 'No such message'
@@ -164,7 +166,7 @@ class _Claim:
 
 def due_message_ids(now=None, limit=100):
     """
-    The ids of Pending messages due now that nobody is sending, the longest
+    The ids of automated Pending messages due now that nobody is sending, the longest
     due first -- by when it was scheduled, or written when it has no schedule.
     Unless every number is allowed, only those to a number on the allow-list:
     one the safety gate would hold back is never picked up, so it can never
@@ -172,7 +174,9 @@ def due_message_ids(now=None, limit=100):
     """
     now = now or timezone.now()
     messages = (
-        Message.objects.filter(status=MessageStatus.PENDING, claimed_at__isnull=True)
+        Message.objects.filter(
+            status=MessageStatus.PENDING, claimed_at__isnull=True, template__step__in=AUTOMATED_MESSAGE_STEPS,
+        )
         .filter(Q(scheduled_for__isnull=True) | Q(scheduled_for__lte=now))
         .filter(Q(send_before__isnull=True) | Q(send_before__gt=now))
         .filter(Q(next_attempt_at__isnull=True) | Q(next_attempt_at__lte=now))
@@ -225,6 +229,8 @@ def _claim(message_id, now):
                 return SendReport(SendOutcome.BUSY)
             if message.status != MessageStatus.PENDING or message.claimed_at is not None:
                 return SendReport(SendOutcome.NOT_PENDING)
+            if message.template.step not in AUTOMATED_MESSAGE_STEPS:
+                return SendReport(SendOutcome.MANUAL_ONLY)
             reason = _no_longer_needed(message, booking, now, expired=False)
             if reason:
                 _cancel(message, reason, now)

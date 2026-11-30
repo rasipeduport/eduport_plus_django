@@ -447,7 +447,8 @@ class ConfigurationTests(SimpleTestCase):
             with self.subTest(missing=missing), override_settings(**{**THROUGH_META, missing: ''}):
                 [(check_id, problem)] = configuration_problems()
                 self.assertEqual(check_id, 'communications.W005')
-                self.assertIn('callbacks are refused', problem)
+                self.assertIn('Delivery status webhooks', problem)
+                self.assertIn(missing, problem)
                 self.assertFalse(blocks_sending(check_id))
                 self.assertIsNone(sending_block_for_all())
 

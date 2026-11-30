@@ -209,6 +209,10 @@ class MarkSentTests(ActionTestCase):
         booking = self.live()
         asked, _created = request_confirmation(booking, actor=self.admin, now=timezone.now())
         self.assertEqual(asked.status, MessageStatus.PENDING)
+        FakeProvider.reset()
+        with use_fake_provider(), override_settings(**SENDING):
+            self.assertNotIn(asked.pk, due_message_ids())
+            self.assertEqual(send_message(asked.pk).outcome, SendOutcome.MANUAL_ONLY)
         data = self.marked(self.bde, booking)
         message = self.requests_for(booking).get()
         # The same row, now the BDE's send by hand; who asked first is kept.
@@ -216,7 +220,6 @@ class MarkSentTests(ActionTestCase):
                          (asked.pk, MessageStatus.SENT, Channel.MANUAL_WHATSAPP, self.bde, self.admin))
         self.assertEqual(self.by_step(data['tasks'])['CONFIRMATION_REQUEST']['resolution'], 'MARKED_SENT')
         # The sending engine never picks it up again.
-        FakeProvider.reset()
         with use_fake_provider(), override_settings(**SENDING):
             self.assertNotIn(message.pk, due_message_ids())
             self.assertEqual(send_message(message.pk).outcome, SendOutcome.NOT_PENDING)

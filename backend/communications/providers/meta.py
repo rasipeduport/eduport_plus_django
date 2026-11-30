@@ -7,8 +7,8 @@ callback URL is set up, the signature on every callback and the delivery statuse
 Meta signs each callback's raw body with the app secret, HMAC-SHA256, in
 ``X-Hub-Signature-256: sha256=<hex>`` (COMMUNICATIONS_META_APP_SECRET); the
 subscription check echoes ``hub.challenge`` only when ``hub.verify_token`` is
-ours (COMMUNICATIONS_META_VERIFY_TOKEN). With either unset, nothing is
-accepted. Neither secret, the access token, nor anything a callback says about
+ours (COMMUNICATIONS_META_VERIFY_TOKEN). Each method requires its own
+credential. Neither secret, the access token, nor anything a callback says about
 the parent, is ever logged by the application (gunicorn's access log is set to
 the path only, so the verify token in the query string of Meta's subscription
 check stays out of it; a proxy in front may log it -- see docs/whatsapp-messaging-setup.md).
@@ -16,9 +16,8 @@ check stays out of it; a proxy in front may log it -- see docs/whatsapp-messagin
 A callback's ``entry[].changes[]`` with ``field == "messages"`` carries
 ``value.statuses[]``: one per message status, with the message's WAMID
 (``id``), ``status`` (sent, delivered, read, failed), a Unix ``timestamp``
-and, for failed, ``errors[]`` with Meta's code, title and details. Anything
-else in it is skipped here (what parents write back is read by
-communications.providers.meta_inbound).
+and, for failed, ``errors[]`` with Meta's code, title and details. Other callback
+data, including ``value.messages[]``, is ignored.
 """
 import hashlib
 import hmac
@@ -165,7 +164,7 @@ def _moment(timestamp):
 
 
 class MetaCloudProvider(WhatsAppProvider):
-    """Meta's WhatsApp Cloud API: approved templates out, statuses and replies in."""
+    """Meta's WhatsApp Cloud API: approved templates out, delivery statuses in."""
     name = PROVIDER_NAME
     statuses = frozenset({MessageStatus.QUEUED, MessageStatus.SENT, MessageStatus.DELIVERED,
                           MessageStatus.READ, MessageStatus.FAILED})

@@ -64,6 +64,8 @@ class Step(models.TextChoices):
 STEP_NUMBERS = {step: number for number, step in enumerate(Step, start=1)}
 # The steps that send the parent a message; the 15-minute call sends none.
 MESSAGE_STEPS = (Step.ACKNOWLEDGEMENT, Step.CONFIRMATION_REQUEST, Step.PARENT_CONFIRMATION, Step.AFTER_ACTIVITY)
+# Confirmation requests are rendered in the Hub and sent by the BDE.
+AUTOMATED_MESSAGE_STEPS = (Step.ACKNOWLEDGEMENT, Step.PARENT_CONFIRMATION, Step.AFTER_ACTIVITY)
 # Template keys are <BOOKING TYPE>_<this>: DEMO_ACKNOWLEDGEMENT ... DIAGNOSTIC_AFTER_ACTIVITY.
 TEMPLATE_KEY_SUFFIXES = {
     Step.ACKNOWLEDGEMENT: 'ACKNOWLEDGEMENT',
@@ -725,53 +727,6 @@ class UnmatchedStatusEvent(models.Model):
 
     def __str__(self):
         return f'{self.get_status_display()} for an unknown message ({self.received_at:%Y-%m-%d %H:%M})'
-
-
-class InboundMessage(models.Model):
-    """
-    A message a parent sent to the WhatsApp number -- most often a reply to
-    one of ours -- as the provider's webhook reported it (communications.
-    inbound) -- only one that answers a message of ours or comes from a
-    lead's number; from anyone else it is never stored. Kept for the lead's
-    BDE and the Admin to read beside the booking's own messages; nothing is
-    ever done with one automatically,
-    since recording the parent's answer is the BDE's (booking_service.
-    record_parent_confirmation). Unlike the status reports it holds what the
-    parent wrote and their number, so it is read by the same people as a
-    message's text, and removed after INBOUND_RETENTION.
-    """
-    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    provider = models.CharField(max_length=50)
-    provider_message_id = models.CharField(max_length=255)
-    # "+<country code><number>": what a lead's phone_key holds, so it finds the lead.
-    sender_phone = models.CharField(max_length=20)
-    # text, button, interactive, image, ...: the provider's own word for it.
-    message_type = models.CharField(max_length=30)
-    text = models.TextField(blank=True, default='')
-    # When the parent sent it, by the provider's clock; when we learnt of it.
-    sent_at = models.DateTimeField(null=True, blank=True)
-    received_at = models.DateTimeField(default=timezone.now)
-    # Our message it answers, when the parent used WhatsApp's reply on it.
-    in_reply_to = models.ForeignKey(
-        Message, on_delete=models.SET_NULL, null=True, blank=True, related_name='replies',
-    )
-
-    class Meta:
-        db_table = 'communication_inbound_messages'
-        verbose_name = 'Inbound message'
-        verbose_name_plural = 'Inbound messages'
-        ordering = ['received_at']
-        constraints = [
-            # Meta delivers a callback again when it thinks it failed: a reply is kept once.
-            models.UniqueConstraint(fields=['provider', 'provider_message_id'], name='communication_inbound_one_per_id'),
-        ]
-        indexes = [
-            models.Index(fields=['sender_phone', 'received_at'], name='comm_inbound_sender_idx'),
-            models.Index(fields=['received_at'], name='comm_inbound_received_idx'),
-        ]
-
-    def __str__(self):
-        return f'Reply ({self.message_type}, {self.received_at:%Y-%m-%d %H:%M})'
 
 
 # ---------------------------------------------------------------- outbox

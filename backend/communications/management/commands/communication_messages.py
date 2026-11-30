@@ -53,7 +53,7 @@ from django.utils import timezone
 
 from accounts.models import User
 from activity.utils import log_activity
-from communications.models import OUTCOME_UNKNOWN, AttemptOutcome, Message, MessageStatus
+from communications.models import AUTOMATED_MESSAGE_STEPS, OUTCOME_UNKNOWN, AttemptOutcome, Message, MessageStatus
 from communications.providers import meta_api
 from communications.sending import INVALID_RECIPIENT, MAX_ATTEMPTS
 
@@ -76,6 +76,7 @@ DOUBTFUL_OUTCOMES = (AttemptOutcome.UNKNOWN, AttemptOutcome.ACCEPTED)
 
 class Verdict(TextChoices):
     ELIGIBLE = 'ELIGIBLE', 'may be requeued'
+    MANUAL_ONLY = 'MANUAL_ONLY', 'confirmation requests are sent by hand'
     BEING_SENT = 'BEING_SENT', 'a sender is handling it now'
     META_HAS_IT = 'META_HAS_IT', 'failed after the provider took it'
     UNKNOWN_OUTCOME = 'UNKNOWN_OUTCOME', 'unknown outcome: check WhatsApp'
@@ -88,7 +89,7 @@ class Verdict(TextChoices):
 
 def failed_messages():
     """The Failed messages, oldest failure first, each with the facts the verdict needs counted in one query."""
-    return Message.objects.filter(status=MessageStatus.FAILED).annotate(
+    return Message.objects.filter(status=MessageStatus.FAILED).select_related('template').annotate(
         tries=Count('attempts', distinct=True),
         doubtful=Count('attempts', filter=Q(attempts__outcome__in=DOUBTFUL_OUTCOMES), distinct=True),
         reports=Count('status_events', distinct=True),
@@ -105,11 +106,14 @@ def facts(message):
 
 def verdict(message, now=None):
     """
-    Whether Failed ``message`` may be put back, and if not why not -- a Verdict. Uncertainty is judged first and
+    Whether Failed ``message`` may be put back, and if not why not -- a Verdict. For automated messages,
+    uncertainty is judged
     from three independent sources (the message's own record, every try's result, Meta's reports): any hint that
     Meta may have the message makes it ineligible.
     """
     now = now or timezone.now()
+    if message.template.step not in AUTOMATED_MESSAGE_STEPS:
+        return Verdict.MANUAL_ONLY
     tries, doubtful, reports = facts(message)
     if message.claimed_at is not None:
         return Verdict.BEING_SENT
@@ -209,7 +213,9 @@ class Command(BaseCommand):
         """Put message ``pk`` back, with its audit record, in one transaction; returns 1 if it did, else 0."""
         with transaction.atomic():
             # Locked, and judged again on what it is now: a sender or a webhook may have moved it since it was listed.
-            message = Message.objects.select_for_update().filter(pk=pk, status=MessageStatus.FAILED).first()
+            message = Message.objects.select_for_update(of=('self',)).select_related('template').filter(
+                pk=pk, status=MessageStatus.FAILED,
+            ).first()
             if message is None:
                 return 0
             found = verdict(message)
