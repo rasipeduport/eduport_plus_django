@@ -152,6 +152,11 @@ class DateOutOfWindow(BookingError):
     message = 'That date is not available for booking. Please pick another.'
 
 
+class InvalidReferral(BookingError):
+    code = 'INVALID_REFERRAL'
+    message = 'This booking referral is invalid. Please ask for a new link.'
+
+
 class SlotUnavailable(BookingError):
     code = 'SLOT_UNAVAILABLE'
     http_status = 409
@@ -531,6 +536,8 @@ def create_booking(request, now=None):
     _check_offered(request.booking_type, request.date, request.time, now)
     _dial, _national, phone_key = normalize_phone(request.phone_dial_code, request.phone_number)
     referral = resolve_referral(request.ref, request.booking_type)
+    if referral.status not in (ReferralStatus.NO_REF, ReferralStatus.ATTRIBUTED):
+        raise InvalidReferral()
 
     try:
         with transaction.atomic():
