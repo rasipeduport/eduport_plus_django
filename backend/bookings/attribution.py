@@ -3,8 +3,8 @@ Resolving a booking's ``ref`` token to the BDE it credits.
 
 Only the token decides: it is looked up in BookingLink (DEVT-5934) and the
 link's owner must still be an active BDE (bookings.services.owns_booking_links).
-Nothing the parent submits names a BDE. A token that cannot attribute the
-booking never blocks it: the booking is kept unattributed, with the reason.
+Nothing the parent submits names a BDE. The booking service rejects supplied
+tokens that cannot attribute the booking.
 """
 import re
 from dataclasses import dataclass
@@ -28,9 +28,9 @@ class Referral:
 
 
 def resolve_referral(ref, booking_type):
-    if ref is None or ref == '':
+    if ref is None:
         return Referral(ReferralStatus.NO_REF)
-    if not isinstance(ref, str) or not TOKEN_RE.match(ref):
+    if not isinstance(ref, str) or not TOKEN_RE.fullmatch(ref):
         return Referral(ReferralStatus.INVALID_REF)
     link = BookingLink.objects.select_related('bde').filter(token=ref).first()
     if link is None:

@@ -74,8 +74,8 @@ class PublicBookingCreateView(APIView):
     """
     Book one slot: 201 for a new booking, 200 for a repeated submission, which
     gets the booking it already made. ``ref`` is the BDE link token from the
-    page's URL; nothing else names a BDE, and a token that cannot attribute
-    the booking never blocks it.
+    page's URL; nothing else names a BDE. An unusable token is refused with
+    INVALID_REFERRAL before any Lead or booking is written.
     """
     authentication_classes = [BookingServiceAuthentication]
     permission_classes = [IsBookingService]

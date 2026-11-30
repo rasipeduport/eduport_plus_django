@@ -23,6 +23,7 @@ from .booking_service import (
     BookingBusy,
     BookingRequest,
     DateOutOfWindow,
+    InvalidReferral,
     SlotFull,
     SlotUnavailable,
     TooManyBookings,
@@ -317,7 +318,7 @@ class AttributionTests(BookingTestCase):
         deactivated = link(account('bde_three', is_active=False, deactivated_at=timezone.now()))
         former = link(account('bde_four', role='MENTOR'))
         cases = [
-            (None, ReferralStatus.NO_REF), ('', ReferralStatus.NO_REF),
+            (None, ReferralStatus.NO_REF), ('', ReferralStatus.INVALID_REF),
             (42, ReferralStatus.INVALID_REF), ('not a token!', ReferralStatus.INVALID_REF),
             ('x' * 65, ReferralStatus.INVALID_REF), ('A' * 22, ReferralStatus.UNKNOWN_REF),
             (revoked.token, ReferralStatus.REVOKED_LINK), (deactivated.token, ReferralStatus.INACTIVE_BDE),
@@ -415,16 +416,16 @@ class BookingServiceTests(BookingTestCase):
         # Each booking is still credited to the link it came through.
         self.assertEqual((second.attributed_bde, third.attributed_bde), (self.bde, other))
 
-    def test_a_token_that_cannot_attribute_never_blocks_the_booking(self):
-        wrong_type = link(self.bde, DIAGNOSTIC)
-        cases = [(None, ReferralStatus.NO_REF), ('??', ReferralStatus.INVALID_REF),
-                 ('B' * 22, ReferralStatus.UNKNOWN_REF), (wrong_type.token, ReferralStatus.WRONG_TYPE)]
-        for offset, (ref, expected) in enumerate(cases):
-            with self.subTest(expected=expected):
-                booking, created = book(student=f'Child {offset}', day=DAY + timedelta(days=offset), ref=ref)
-                self.assertTrue(created)
-                self.assertEqual((booking.referral_status, booking.attributed_bde), (expected, None))
-                self.assertIsNone(Lead.objects.get(pk=booking.lead_id).owner_bde)
+    def test_an_invalid_referral_leaves_an_existing_lead_and_booking_untouched(self):
+        booking, _ = book()
+        with self.assertRaises(InvalidReferral):
+            book(ref='??', parent_name='Another parent')
+
+        booking.refresh_from_db()
+        self.assertEqual(booking.lead.parent_name, 'Asha Nair')
+        self.assertEqual(booking.referral_status, ReferralStatus.NO_REF)
+        self.assertIsNone(booking.lead.owner_bde_id)
+        self.assertEqual(booking_count(), 1)
 
     @override_settings(BOOKING_PHONE_DAILY_LIMIT=2)
     def test_one_phone_number_has_a_daily_limit(self):
