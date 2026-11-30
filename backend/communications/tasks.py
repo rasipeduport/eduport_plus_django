@@ -8,17 +8,29 @@ communications.sending and communications.planner, which these only call.
                                   each due Pending message to an allowed number
                                   handed to send_message -- which makes every
                                   check again under its locks, the safety gate
-                                  included; none at all while sending is off or
-                                  the provider sends nothing
+                                  included; none at all while sending is off,
+                                  the WhatsApp settings are invalid (logged as
+                                  a warning on each run) or the provider sends
+                                  nothing
     recover_stuck_sends           every 5 minutes: messages claimed for more than
                                   5 minutes taken back as unknown
     close_expired_communications  every 5 minutes: tasks whose time ran out
-                                  Missed, unsent messages past their window --
+                                  Missed -- the pre-activity call's reminder
+                                  done instead, never Missed -- unsent
+                                  messages past their window --
                                   a retry left Pending included -- cancelled,
-                                  never one whose outcome is unknown
+                                  never one whose outcome is unknown; a run
+                                  that meets a lock past the outbox's lock
+                                  timeout does nothing, the next one does it
     reconcile_status_updates      every 5 minutes: statuses kept for a message id
                                   a message now holds applied to it; ones no
                                   message took within a week forgotten
+    process_communication_events  every 15 seconds: the business changes the
+                                  outbox recorded applied to the plan, in
+                                  order, stuck claims taken back first
+                                  (communications.outbox)
+    purge_communication_events    nightly: applied events older than 30 days removed,
+                                  and parents' replies older than 180 days
 
 Each job runs once at a time across every worker and process: a run holds a
 PostgreSQL advisory lock for its job, and a run that cannot take it does
@@ -34,11 +46,13 @@ from collections import Counter
 from contextlib import contextmanager
 
 from celery import shared_task
-from django.db import connection
+from django.db import OperationalError, connection, transaction
 from django.utils import timezone
 
-from . import planner, sending, status_updates
-from .safety import sending_block_for_all
+from bookings.booking_service import BUSY_SQLSTATES
+
+from . import inbound, outbox, planner, sending, status_updates
+from .safety import SendBlock, sending_block_for_all, sending_problems
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +117,9 @@ def run_dispatch(now=None, time_budget=DISPATCH_TIME_BUDGET):
         logger.exception('WhatsApp dispatch: Waiting messages could not be checked again.')
     outcomes = Counter()
     summary['held_back'] = sending_block_for_all() or ''
+    if summary['held_back'] == SendBlock.MISCONFIGURED:
+        logger.warning('WhatsApp dispatch: nothing sent, the WhatsApp settings are invalid -- %s',
+                       '; '.join(f'{check_id}: {problem}' for check_id, problem in sending_problems()))
     due = [] if summary['held_back'] else sending.due_message_ids(now or timezone.now(), limit=DISPATCH_BATCH)
     for message_id in due:
         if time.monotonic() - started > time_budget:
@@ -137,9 +154,20 @@ def close_expired_communications():
         if not only_run:
             logger.info('Expiry sweep skipped: another run is in progress.')
             return {'skipped': True}
-        missed, expired = planner.close_expired(timezone.now())
+        try:
+            # One transaction, giving up at the outbox's lock timeout: a message or task another
+            # transaction holds is left for the next run, never waited for without end.
+            with transaction.atomic():
+                outbox._set_lock_timeout()
+                missed, expired = planner.close_expired(timezone.now())
+        except OperationalError as exc:
+            if getattr(exc.__cause__, 'sqlstate', None) not in BUSY_SQLSTATES:
+                raise
+            logger.info('Expiry sweep skipped: a message or task is locked; the next run does it.')
+            return {'busy': True}
         if missed or expired:
-            logger.info('Expiry sweep: %d task(s) missed, %d message(s) expired.', missed, expired)
+            # ``missed`` counts every task closed: the call reminders closed as done among them.
+            logger.info('Expiry sweep: %d task(s) closed, %d message(s) expired.', missed, expired)
         return {'missed': missed, 'expired': expired}
 
 
@@ -162,3 +190,26 @@ def reconcile_status_updates():
         if applied or purged:
             logger.info('Status reconciliation: %d kept status(es) applied, %d forgotten.', applied, purged)
         return {'applied': applied, 'purged': purged}
+
+
+@shared_task(name='communications.tasks.process_communication_events')
+def process_communication_events():
+    with single_run('process_communication_events') as only_run:
+        if not only_run:
+            logger.info('Communication events skipped: another run is in progress.')
+            return {'skipped': True}
+        return outbox.run()
+
+
+@shared_task(name='communications.tasks.purge_communication_events')
+def purge_communication_events():
+    with single_run('purge_communication_events') as only_run:
+        if not only_run:
+            return {'skipped': True}
+        purged = outbox.purge_done()
+        if purged:
+            logger.info('Communication events: %d applied event(s) purged.', purged)
+        replies = inbound.purge(timezone.now())
+        if replies:
+            logger.info('Parent replies: %d older than the retention period removed.', replies)
+        return {'purged': purged, 'replies_purged': replies}

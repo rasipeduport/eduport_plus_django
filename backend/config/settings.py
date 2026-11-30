@@ -11,6 +11,8 @@ https://docs.djangoproject.com/en/6.0/ref/settings/
 """
 
 import os
+from datetime import timedelta
+
 import environ
 from celery.schedules import crontab
 from pathlib import Path
@@ -524,6 +526,19 @@ CELERY_BEAT_SCHEDULE = {
         'schedule': crontab(minute='2-59/5'),
         'options': {'expires': 240},
     },
+    # The communication outbox (communications.outbox): the business changes
+    # recorded with each booking write applied to the parent communication
+    # plan, every 15 seconds. A tick no worker takes in time expires; events
+    # wait in the table, so a worker or beat that was down loses none.
+    'process-communication-events': {
+        'task': 'communications.tasks.process_communication_events',
+        'schedule': timedelta(seconds=15),
+        'options': {'expires': 14},
+    },
+    'purge-communication-events': {
+        'task': 'communications.tasks.purge_communication_events',
+        'schedule': crontab(minute='40', hour='3'),
+    },
     # WhatsApp statuses that came before their message's id was recorded.
     'reconcile-whatsapp-statuses': {
         'task': 'communications.tasks.reconcile_status_updates',
@@ -596,11 +611,35 @@ COMMUNICATIONS_SENDING_ENABLED = env.bool('COMMUNICATIONS_SENDING_ENABLED', defa
 COMMUNICATIONS_WHATSAPP_PROVIDER = env('COMMUNICATIONS_WHATSAPP_PROVIDER', default='none')
 COMMUNICATIONS_RECIPIENT_ALLOWLIST = env.list('COMMUNICATIONS_RECIPIENT_ALLOWLIST', default=[])
 COMMUNICATIONS_ALLOW_ALL_RECIPIENTS = env.bool('COMMUNICATIONS_ALLOW_ALL_RECIPIENTS', default=False)
-# Seconds one provider call may take (1-60).
-COMMUNICATIONS_PROVIDER_TIMEOUT = env.int('COMMUNICATIONS_PROVIDER_TIMEOUT', default=10)
+# Seconds one provider call may take (1-60). A value that is not a whole
+# number is kept as given rather than stopping every process here: the system
+# check reports it and WhatsApp sending is held back (communications.safety).
+_provider_timeout = env('COMMUNICATIONS_PROVIDER_TIMEOUT', default='10')
+try:
+    COMMUNICATIONS_PROVIDER_TIMEOUT = int(_provider_timeout)
+except ValueError:
+    COMMUNICATIONS_PROVIDER_TIMEOUT = _provider_timeout
+# Tests only: apply each communication event as it is recorded, in a savepoint
+# of the business transaction (communications.outbox). Never set in a deployment.
+COMMUNICATIONS_OUTBOX_INLINE = False
 # Meta's WhatsApp Cloud API webhook (communications.webhooks): the app secret
 # every callback is signed with, and the token Meta's subscription check
 # presents. Both from the platform's secret store, never a tracked file; while
 # either is unset the webhook refuses everything.
-COMMUNICATIONS_META_APP_SECRET = env('COMMUNICATIONS_META_APP_SECRET', default='')
-COMMUNICATIONS_META_VERIFY_TOKEN = env('COMMUNICATIONS_META_VERIFY_TOKEN', default='')
+# Stripped: a trailing newline pasted with a secret would make every signature fail without a word.
+COMMUNICATIONS_META_APP_SECRET = env('COMMUNICATIONS_META_APP_SECRET', default='').strip()
+COMMUNICATIONS_META_VERIFY_TOKEN = env('COMMUNICATIONS_META_VERIFY_TOKEN', default='').strip()
+# Sending through Meta's WhatsApp Cloud API (COMMUNICATIONS_WHATSAPP_PROVIDER=meta,
+# communications.providers.meta). The access token is a System User token and
+# the phone number id the sending number's -- both from the platform's secret
+# store, never a tracked file; while either is unset or malformed no message is
+# sent (held back as MISCONFIGURED). The WhatsApp Business Account id is only
+# read by the operator commands that list and create templates; the API
+# version and template language have working defaults. Parameters of an
+# approved template are sent by name ("named", the default) or by position.
+COMMUNICATIONS_META_ACCESS_TOKEN = env('COMMUNICATIONS_META_ACCESS_TOKEN', default='')
+COMMUNICATIONS_META_PHONE_NUMBER_ID = env('COMMUNICATIONS_META_PHONE_NUMBER_ID', default='')
+COMMUNICATIONS_META_WABA_ID = env('COMMUNICATIONS_META_WABA_ID', default='')
+COMMUNICATIONS_META_API_VERSION = env('COMMUNICATIONS_META_API_VERSION', default='v25.0')
+COMMUNICATIONS_META_TEMPLATE_LANGUAGE = env('COMMUNICATIONS_META_TEMPLATE_LANGUAGE', default='en')
+COMMUNICATIONS_META_PARAMETER_FORMAT = env('COMMUNICATIONS_META_PARAMETER_FORMAT', default='named')

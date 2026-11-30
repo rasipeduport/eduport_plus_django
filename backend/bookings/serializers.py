@@ -1,10 +1,10 @@
 from rest_framework import serializers
 
 from .booking_service import REDEMO_REASON_MAX_LENGTH, REDEMO_REMARKS_MAX_LENGTH
-from .leads import InvalidLeadDetails, normalize_phone
+from .leads import InvalidLeadDetails, custom_source_error, normalize_phone
 from .models import (
-    MANUAL_CANCEL_REASONS, MANUAL_LEAD_SOURCES, BookingLink, BookingType, CancelReason, LeadSource, RedemoCloseReason,
-    RescheduleReason,
+    CUSTOM_SOURCE_MAX_LENGTH, MANUAL_CANCEL_REASONS, MANUAL_LEAD_SOURCES, BookingLink, BookingType, CancelReason,
+    LeadSource, RedemoCloseReason, RescheduleReason,
 )
 from .notes import NOTE_MAX_LENGTH
 from .public_serializers import CLASSES, SYLLABI
@@ -17,6 +17,11 @@ def known_timezone(value):
     """A student time zone staff pick: '' (not known) or an IANA zone the runtime knows."""
     if value and clean_student_timezone(value) != value:
         raise serializers.ValidationError(InvalidStudentTimezone.message)
+
+
+def custom_source_field(**kwargs):
+    """An Other source's own name: trimmed (DRF's default), so a blank or whitespace-only one reads ''."""
+    return serializers.CharField(max_length=CUSTOM_SOURCE_MAX_LENGTH, required=False, allow_blank=True, **kwargs)
 
 
 class BookingLinkSerializer(serializers.ModelSerializer):
@@ -58,11 +63,12 @@ class TutorAssignmentSerializer(serializers.Serializer):
     tutor_id = serializers.UUIDField()
 
 
-class EnquiryCreateSerializer(serializers.Serializer):
+class LeadCreateSerializer(serializers.Serializer):
     """
-    An enquiry a BDE adds by hand (bookings.enquiries.add_enquiry). Classes and
-    syllabi are the booking pages' own, so every lead reads the same whichever
-    way it arrived. There is no owner field: the lead is always the caller's.
+    A lead an administrator adds by hand (bookings.lead_admin.add_lead), with
+    the parent's email when known. Classes and syllabi are the booking pages'
+    own, so every lead reads the same whichever way it arrived. No owner
+    field: it is assigned afterwards (bookings.ownership).
     """
     parent_name = serializers.CharField(max_length=255)
     phone_dial_code = serializers.CharField(max_length=5)
@@ -70,6 +76,8 @@ class EnquiryCreateSerializer(serializers.Serializer):
     student_name = serializers.CharField(max_length=255)
     grade = serializers.ChoiceField(choices=CLASSES)
     source = serializers.ChoiceField(choices=MANUAL_LEAD_SOURCES)
+    # Required with Other ("Newspaper advertisement"), refused with any other source.
+    custom_source = custom_source_field(default='')
     school_name = serializers.CharField(max_length=255, required=False, allow_blank=True, default='')
     # The Diagnostic page offers every syllabus the Demo page does, and more.
     syllabus = serializers.ChoiceField(choices=SYLLABI[BookingType.DIAGNOSTIC], required=False, allow_blank=True, default='')
@@ -78,22 +86,20 @@ class EnquiryCreateSerializer(serializers.Serializer):
     student_timezone = serializers.CharField(
         max_length=64, required=False, allow_blank=True, allow_null=True, default='', validators=[known_timezone],
     )
+    parent_email = serializers.EmailField(max_length=254, required=False, allow_blank=True, default='')
 
     def validate(self, data):
+        errors = {}
         try:
             normalize_phone(data['phone_dial_code'], data['phone_number'])
         except InvalidLeadDetails as exc:
-            raise serializers.ValidationError({exc.field: [exc.message]})
+            errors[exc.field] = [exc.message]
+        problem = custom_source_error(data['source'], data.get('custom_source', ''))
+        if problem:
+            errors['custom_source'] = [problem]
+        if errors:
+            raise serializers.ValidationError(errors)
         return data
-
-
-class LeadCreateSerializer(EnquiryCreateSerializer):
-    """
-    A lead an administrator adds by hand (bookings.lead_admin.add_lead): an
-    enquiry's details and, when known, the parent's email. No owner field: it
-    is assigned afterwards (bookings.ownership).
-    """
-    parent_email = serializers.EmailField(max_length=254, required=False, allow_blank=True, default='')
 
 
 class LeadDetailsUpdateSerializer(serializers.Serializer):
@@ -108,6 +114,9 @@ class LeadDetailsUpdateSerializer(serializers.Serializer):
     school_name = serializers.CharField(max_length=255, required=False, allow_blank=True)
     syllabus = serializers.ChoiceField(choices=SYLLABI[BookingType.DIAGNOSTIC], required=False, allow_blank=True)
     source = serializers.ChoiceField(choices=LeadSource.choices, required=False)
+    # An Other source's own name. With ``source`` it is checked here; alone it
+    # renames the lead's current Other source (bookings.lead_admin.update_lead_details).
+    custom_source = custom_source_field()
 
     def to_internal_value(self, data):
         values = super().to_internal_value(data)
@@ -115,6 +124,13 @@ class LeadDetailsUpdateSerializer(serializers.Serializer):
         if unknown:
             raise serializers.ValidationError({field: ['This field cannot be edited here.'] for field in sorted(unknown)})
         return values
+
+    def validate(self, data):
+        if 'source' in data:
+            problem = custom_source_error(data['source'], data.get('custom_source', ''))
+            if problem:
+                raise serializers.ValidationError({'custom_source': [problem]})
+        return data
 
 
 class StudentTimezoneSerializer(serializers.Serializer):

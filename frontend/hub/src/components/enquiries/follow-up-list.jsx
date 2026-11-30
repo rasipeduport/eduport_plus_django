@@ -15,12 +15,12 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ResponsiveList } from '@/components/page/responsive-list';
 import { BookingTypeBadge } from '@/components/enquiries/enquiry-badges';
-import { RecordOutcomeDialog } from '@/components/enquiries/follow-up-dialogs';
 import { ConfirmationRequestDialog } from '@/components/communications/confirmation-request-dialog';
 import { ParentAnswerDialog } from '@/components/communications/parent-answer-dialog';
-import { confirmationRequestNotice, istMoment, istParts, joined, parentAnswerNotice } from '@/lib/communications';
+import { istMoment, istParts, joined, parentAnswerNotice, requestSentNotice } from '@/lib/communications';
 import { phoneLinks, slotLabel, whatsAppUrl } from '@/lib/enquiries';
 import { FOLLOW_UP_STATE_VARIANTS, followUpPath, followUpTask } from '@/lib/follow-ups';
+import { useClockTick } from '@/hooks/use-clock-tick';
 
 const TYPE_ICONS = {
   NEW_ENQUIRY_CALL: UserPlusIcon,
@@ -87,7 +87,9 @@ function Due({ value }) {
  * What the BDE does on a reminder -- each action offered only when the API
  * says the caller may take it, or the page where it is done: the enquiry, or
  * its tutor feedback, where the report is sent -- with calling or messaging
- * the parent. A Re-Demo's confirmation is the BDE's by hand: WhatsApp opens
+ * the parent. The call before a class is a reminder only: calling or
+ * messaging the parent is all it offers, and nothing is recorded on it. A
+ * Re-Demo's confirmation is the BDE's by hand: WhatsApp opens
  * with the confirmation request's own wording filled in for it (the API's
  * `parent_messages`), its time on the student's clock, for the BDE to send.
  */
@@ -104,10 +106,18 @@ function Actions({ followUp, from, inEnquiry, onAct, className }) {
   const act = (kind) => () => onAct(kind, followUp);
 
   const buttons = [];
-  if (actions.request_confirmation) {
+  // The confirmation request is sent from the BDE's own WhatsApp: the dialog opens it, then marks it as sent.
+  if (actions.open_whatsapp) {
     buttons.push(
-      <Button key="request" size="sm" onClick={act('request')} aria-label={`Request confirmation for ${whose}`}>
-        Request confirmation
+      <Button
+        key="request"
+        size="sm"
+        variant={actions.mark_request_sent ? 'default' : 'outline'}
+        onClick={act('request')}
+        aria-label={`Open WhatsApp to send the confirmation request for ${whose}`}
+      >
+        <MessageCircleIcon />
+        Open WhatsApp
       </Button>
     );
   }
@@ -116,18 +126,11 @@ function Actions({ followUp, from, inEnquiry, onAct, className }) {
       <Button
         key="answer"
         size="sm"
-        variant={actions.request_confirmation ? 'outline' : 'default'}
+        variant={actions.mark_request_sent ? 'outline' : 'default'}
         onClick={act('answer')}
         aria-label={`Record the parent’s answer for ${whose}`}
       >
         Record answer
-      </Button>
-    );
-  }
-  if (actions.record_outcome) {
-    buttons.push(
-      <Button key="outcome" size="sm" onClick={act('outcome')} aria-label={`Record the outcome of ${whose}`}>
-        Record outcome
       </Button>
     );
   }
@@ -197,13 +200,20 @@ function Actions({ followUp, from, inEnquiry, onAct, className }) {
 /**
  * Reminders as a list: a table where it fits, cards elsewhere. Each says what
  * is to be done and by when, for which booking and (unless `inEnquiry`, inside
- * the enquiry's own workspace) whose, with the action that does it -- asking
- * for or recording the parent's confirmation, or recording the call before a
- * class, in a dialog here; opening the enquiry, or its report to send it to
- * the parent. `onChanged` hears of each action taken here, with what to tell
- * the BDE; `from` is the way back from where one opens.
+ * the enquiry's own workspace) whose, with the action that does it -- sending
+ * the confirmation request from the BDE's own WhatsApp (and marking it as
+ * sent) or recording the parent's answer, in a dialog here; opening the
+ * enquiry, or its report to send it to the parent; the call before a class
+ * only reminds, with the parent's number to call or message. `onChanged`
+ * hears of each action taken here, with what to tell
+ * the BDE; `from` is the way back from where one opens. `empty` stands in for
+ * the list while it has no rows -- its dialogs stay, so one open when a fresh
+ * read leaves the list empty stays open with what was entered. `onRefused`
+ * reads the list again once a dialog closes after a 404/409.
  */
-export function FollowUpList({ rows, pending, inEnquiry = false, from = null, onChanged }) {
+export function FollowUpList({ rows, pending, inEnquiry = false, from = null, onChanged, onRefused, empty = null }) {
+  // Its time labels move with the clock while the page stays open.
+  useClockTick();
   // The dialog open now, and the follow-up it is for -- kept while it closes.
   const [dialog, setDialog] = useState({ kind: null, followUp: null });
   const onAct = (kind, followUp) => setDialog({ kind, followUp });
@@ -271,24 +281,31 @@ export function FollowUpList({ rows, pending, inEnquiry = false, from = null, on
 
   return (
     <>
-      <ResponsiveList
-        label="Follow-ups"
-        columns={columns}
-        rows={rows}
-        rowKey={rowKey}
-        pending={pending}
-        minTableWidth={inEnquiry ? 820 : 1080}
-        renderCard={renderCard}
-      />
-      <RecordOutcomeDialog followUp={dialog.followUp} onRecorded={changed} {...dialogProps('outcome')} />
+      {!rows.length && empty ? (
+        empty
+      ) : (
+        <ResponsiveList
+          label="Follow-ups"
+          columns={columns}
+          rows={rows}
+          rowKey={rowKey}
+          pending={pending}
+          minTableWidth={inEnquiry ? 820 : 1080}
+          renderCard={renderCard}
+        />
+      )}
       <ConfirmationRequestDialog
         booking={dialogBooking(dialog.followUp)}
-        onRequested={(data) => changed(confirmationRequestNotice(data))}
+        request={dialog.followUp?.request ?? null}
+        canMark={Boolean(dialog.followUp?.actions?.mark_request_sent)}
+        onMarked={(data) => changed(requestSentNotice(data))}
+        onRefused={onRefused}
         {...dialogProps('request')}
       />
       <ParentAnswerDialog
         booking={dialogBooking(dialog.followUp)}
         onRecorded={(data, outcome) => changed(parentAnswerNotice(data, outcome))}
+        onRefused={onRefused}
         {...dialogProps('answer')}
       />
     </>

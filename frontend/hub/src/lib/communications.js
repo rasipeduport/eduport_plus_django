@@ -9,13 +9,13 @@ import { formatShortDateInZone, formatTimeInZone } from './timezone';
 
 /** A booking's communication, read-only: GET /api/communications/bookings/<demo|diagnostic>/<id>/. */
 export const bookingCommunicationUrl = (type, id) => `/api/communications/bookings/${typePath(type)}/${id}/`;
-// What one of its messages would say now (GET ?step=<STEP>), asking the parent
-// to confirm (POST) and recording their answer (POST) -- Phase 3.2.
+// What one of its messages would say now (GET ?step=<STEP>) -- and the number WhatsApp opens with --
+// saying the confirmation request was sent from one's own WhatsApp (POST), and recording the parent's
+// answer (POST). The Hub never has the request sent for it: POST …/confirmation-request/ answers 410.
 export const messagePreviewUrl = (type, id) => `${bookingCommunicationUrl(type, id)}preview/`;
-export const confirmationRequestUrl = (type, id) => `${bookingCommunicationUrl(type, id)}confirmation-request/`;
+export const confirmationRequestSentUrl = (type, id) =>
+  `${bookingCommunicationUrl(type, id)}confirmation-request/mark-sent/`;
 export const parentConfirmationUrl = (type, id) => `${bookingCommunicationUrl(type, id)}parent-confirmation/`;
-// How the 15-minute call went (POST {outcome}), recorded from the BDE's follow-ups.
-export const callOutcomeUrl = (type, id) => `${bookingCommunicationUrl(type, id)}call-outcome/`;
 
 // Errors answer `{ error: CODE, message }`, as the booking API's do.
 export const communicationError = bookingError;
@@ -77,12 +77,13 @@ export function notConfirmedReasonLabel(code) {
   return NOT_CONFIRMED_REASONS.find((option) => option.value === code)?.label ?? '';
 }
 
-// The five steps (backend communications.models.Step), named as the Hub shows them.
+// The five steps (backend communications.models.Step), named as the Hub shows them. The pre-activity call is a
+// reminder to the BDE, nothing more (reminderState).
 const STEP_LABELS = {
   ACKNOWLEDGEMENT: 'Initial acknowledgement',
   CONFIRMATION_REQUEST: 'Confirmation request',
   PARENT_CONFIRMATION: 'Confirmed message',
-  PRE_ACTIVITY_CALL: 'Pre-activity BDE call',
+  PRE_ACTIVITY_CALL: 'Pre-activity BDE reminder',
   AFTER_ACTIVITY: 'After-activity message',
 };
 
@@ -91,8 +92,12 @@ export function stepLabel(row) {
   return STEP_LABELS[row.step] ?? row.step_label ?? row.step;
 }
 
-/** A task's state as a badge (backend communications.models.TaskStatus; `overdue` is still open past its target). */
-export function taskState(task) {
+/**
+ * A task's state as a badge (backend communications.models.TaskStatus; `overdue` is still open past its target);
+ * the pre-activity BDE reminder's by its own states (reminderState), for which `booking` is its booking.
+ */
+export function taskState(task, booking) {
+  if (task.step === 'PRE_ACTIVITY_CALL') return REMINDER_STATES[reminderState(task, booking)];
   switch (task.status) {
     case 'DONE':
       return { label: 'Done', variant: 'success' };
@@ -119,7 +124,24 @@ const MESSAGE_STATES = {
 };
 
 export function messageState(message) {
+  if (sentByHand(message)) return { label: 'Sent manually', variant: 'success' };
   return MESSAGE_STATES[message.status] ?? { label: message.status_label || message.status, variant: 'outline' };
+}
+
+/**
+ * Whether a message was sent by hand from someone's own WhatsApp (backend Channel.MANUAL_WHATSAPP): what they
+ * said they did -- Sent at most, never Delivered or Read, which nobody can know.
+ */
+export const sentByHand = (message) => message?.channel === 'MANUAL_WHATSAPP';
+
+/** "Sent manually by Priya at 25 Nov 2026, 10:42 AM IST" -- `who` and `when` as far as they are known. */
+function manualLine(who, when) {
+  return ['Sent manually', who && `by ${who}`, when && `at ${istMoment(when)}`].filter(Boolean).join(' ');
+}
+
+/** A message sent by hand (a booking's, or a follow-up's `request`) in a line: who sent it and when; else null. */
+export function sentByHandLine(message) {
+  return sentByHand(message) ? manualLine(message.sent_by?.full_name, message.sent_at) : null;
 }
 
 /** The parts that are there, as one line: "Sent · 28 Oct 2026, 2:31 PM IST". */
@@ -136,17 +158,9 @@ const DONE_AS = {
 
 const ACTIVITY_NAMES = { DEMO: 'Demo', DIAGNOSTIC: 'Diagnostic' };
 
-// What the BDE may record for the 15-minute call (backend communications.models.CALL_OUTCOMES).
-export const CALL_OUTCOME_CHOICES = [
-  { value: 'CALLED', label: 'Called' },
-  { value: 'MESSAGED', label: 'Messaged' },
-  { value: 'NO_ANSWER', label: 'No answer' },
-];
-
 /**
- * The 15-minute call's reminder while it is on -- from its `active_from` until
- * the start (`due_at`), when the backend closes it, Missed unless an outcome
- * was recorded -- or null.
+ * The pre-activity BDE reminder's words while it is on -- from its `active_from`, 15 minutes before the start,
+ * until the start (`due_at`), when the backend closes it by itself -- or null.
  */
 export function callReminder(task, bookingType, now = Date.now()) {
   if (task.step !== 'PRE_ACTIVITY_CALL' || !task.active_from || !task.due_at) return null;
@@ -156,17 +170,68 @@ export function callReminder(task, bookingType, now = Date.now()) {
   return `Call parent – ${ACTIVITY_NAMES[bookingType] ?? 'Booking'} starts in ${minutes} minute${minutes === 1 ? '' : 's'}.`;
 }
 
-/** A step's one line: how and when it was done, the call's reminder, or when it is due or closed. */
-export function stepLine(task, bookingType) {
+// The pre-activity BDE reminder's states (reminderState) as badges: when the BDE was reminded to call, never
+// whether they called -- nothing records that.
+const REMINDER_STATES = {
+  scheduled: { label: 'Scheduled', variant: 'outline' },
+  triggered: { label: 'Reminder triggered', variant: 'info' },
+  'not-needed': { label: 'Not needed', variant: 'outline' },
+  cancelled: { label: 'Cancelled', variant: 'outline' },
+};
+
+// A booking that is no longer to happen: its reminder goes with it, even before the backend closes its step.
+const BOOKING_GONE = new Set(['CANCELLED', 'RESCHEDULED']);
+
+/**
+ * Where the pre-activity BDE reminder (`task`, its step PRE_ACTIVITY_CALL) of `booking` stands: 'scheduled'
+ * until its time (`active_from`, 15 minutes before the start); 'triggered' from then -- in the BDE's
+ * follow-ups until the class starts, when the backend closes it by itself; 'not-needed' when the class was
+ * started before its time; 'cancelled' with its booking, cancelled or moved. Whether the BDE called is never
+ * tracked, so a call closed before as Missed, or with an outcome, reads 'triggered' too.
+ */
+export function reminderState(task, booking, now = Date.now()) {
+  if (task.status === 'CANCELLED' || (task.status === 'OPEN' && BOOKING_GONE.has(booking?.status))) return 'cancelled';
+  const from = task.active_from ? new Date(task.active_from).getTime() : null;
+  const started = booking?.started_at ? new Date(booking.started_at).getTime() : null;
+  if (from !== null && started !== null && started <= from) return 'not-needed';
+  if (from === null || now < from) return 'scheduled';
+  return 'triggered';
+}
+
+/**
+ * The pre-activity BDE reminder's one line: its words while it is on, else when it shows (or showed), why it
+ * never showed, or why it was cancelled.
+ */
+function reminderLine(task, booking, now = Date.now()) {
+  switch (reminderState(task, booking, now)) {
+    case 'cancelled':
+      return joined(task.resolution_label || booking?.status_label, istMoment(task.resolved_at)) || null;
+    case 'not-needed':
+      return 'The class started before the reminder time';
+    case 'triggered':
+      return callReminder(task, booking?.booking_type, now) ?? `Reminder at ${istMoment(task.active_from)}`;
+    default:
+      return task.active_from ? `Reminder at ${istMoment(task.active_from)}` : null;
+  }
+}
+
+/**
+ * A step's one line (`booking` is the communication's): how and when it was done, or when it is due or closed;
+ * for the pre-activity BDE reminder, when it shows or its words while it is on.
+ */
+export function stepLine(task, booking) {
+  if (task.step === 'PRE_ACTIVITY_CALL') return reminderLine(task, booking);
   switch (task.status) {
     case 'DONE':
+      // Sent by hand: who said they sent it, and when.
+      if (task.resolution === 'MARKED_SENT') return manualLine(task.resolved_by?.full_name, task.resolved_at);
       return joined(DONE_AS[task.resolution] ?? task.resolution_label, istMoment(task.resolved_at));
     case 'MISSED':
       return task.resolved_at ? `Time ran out ${istMoment(task.resolved_at)}` : null;
     case 'CANCELLED':
       return joined(task.resolution_label, istMoment(task.resolved_at));
     default:
-      return callReminder(task, bookingType) ?? (task.due_at ? `Due ${istMoment(task.due_at)}` : 'After the class');
+      return task.due_at ? `Due ${istMoment(task.due_at)}` : 'After the class';
   }
 }
 
@@ -204,11 +269,34 @@ export const MESSAGE_MOMENTS = [
   ['Not sent', 'cancelled_at'],
 ];
 
-/** What asking the parent to confirm did, in a sentence (POST …/confirmation-request/ answers `created`). */
-export function confirmationRequestNotice(data) {
-  return data.created
-    ? 'Confirmation request added. It is sent to the parent on WhatsApp.'
-    : 'A confirmation request was already added for this booking.';
+/**
+ * Why a booking that is not a Re-Demo shows no plan, in a sentence (its communication's `planned` is false):
+ * a plan still on its way from the backend's outbox, a plan whose event failed, or a booking made before
+ * parent communication began (`plan_status`, backend communications.outbox.PlanStatus).
+ */
+export function unplannedText(communication) {
+  if (communication.plan_status === 'PENDING') {
+    return 'Parent messages for this booking are being prepared and will appear here once ready.';
+  }
+  if (communication.plan_status === 'FAILED') {
+    return 'Parent messages for this booking could not be prepared. Please contact the technical team.';
+  }
+  return 'No messages were planned for this booking: it was made before parent communication began.';
+}
+
+/**
+ * What marking the confirmation request as sent did, in a sentence (POST …/confirmation-request/mark-sent/
+ * answers `changed`).
+ */
+export function requestSentNotice(data) {
+  return data.changed
+    ? 'Confirmation request marked as sent from your WhatsApp. Record the parent’s answer once they reply.'
+    : 'This confirmation request was already recorded as sent.';
+}
+
+/** The confirmation request among a booking communication's messages, or null. */
+export function confirmationRequest(communication) {
+  return (communication?.messages ?? []).find((message) => message.step === 'CONFIRMATION_REQUEST') ?? null;
 }
 
 /** What recording the parent's answer did, in a sentence (POST …/parent-confirmation/ answers `changed`). */
@@ -219,9 +307,51 @@ export function parentAnswerNotice(data, outcome) {
     : 'Recorded that the parent confirmed.';
 }
 
-// How the BDE's 15-minute call went, as they recorded it (backend communications.models.CALL_OUTCOMES);
-// the call's task shows the latest.
-export const CALL_OUTCOMES = new Set(['CALLED', 'MESSAGED', 'NO_ANSWER']);
+// What a reply that carries no text is, by the kind of message the parent sent instead (backend communications.inbound).
+const REPLY_KINDS = {
+  image: 'a photo',
+  audio: 'a voice message',
+  video: 'a video',
+  document: 'a document',
+  sticker: 'a sticker',
+  location: 'a location',
+  contacts: 'a contact',
+  button: 'a button reply',
+  interactive: 'a reply',
+};
+
+// The three helpers below never throw, whatever the API sends: with no error boundary in the Hub, a reply that could
+// not be drawn would blank the whole page, not just its card. What is missing is left out, never guessed.
+
+/** What the parent wrote back (GET …/ `replies`), or -- for one with no text -- what kind of message it was. */
+export function replyText(reply) {
+  const text = typeof reply?.text === 'string' ? reply.text : '';
+  const kind = Object.hasOwn(REPLY_KINDS, reply?.message_type) ? REPLY_KINDS[reply.message_type] : 'a message';
+  return text || `Sent ${kind}.`;
+}
+
+/** The step a reply answers, by name (as the backend's `in_reply_to` = { id, step, step_label }), or null when none is given. */
+function answeredStep(answered) {
+  if (!answered || typeof answered !== 'object' || Array.isArray(answered)) return null;
+  const label = stepLabel(answered);
+  return typeof label === 'string' && label.trim() ? label.trim().toLowerCase() : null;
+}
+
+/**
+ * When the parent sent it, in IST, and the message of ours it answers when they replied to one: "29 Oct 2026,
+ * 3:30 PM IST · Reply to the confirmation request". A reply with no time, or whose answered message is missing
+ * or incomplete, simply shows less.
+ */
+export function replyLine(reply) {
+  const step = answeredStep(reply?.in_reply_to);
+  return joined(istMoment(reply?.sent_at ?? reply?.received_at), step && `Reply to the ${step}`);
+}
+
+/** The parent's replies to a booking's communication: none for an API that sends none, and nothing but objects. */
+export function parentReplies(communication) {
+  const replies = communication?.replies;
+  return Array.isArray(replies) ? replies.filter((reply) => reply !== null && typeof reply === 'object') : [];
+}
 
 /** Each step's latest message, by step (the API lists them oldest first). */
 export function latestMessages(messages) {
@@ -235,7 +365,8 @@ const SENT_AS = new Set(['ACCEPTED', 'SENT', 'MARKED_SENT']);
 const ON_ITS_WAY = new Set(['QUEUED', 'SENT', 'DELIVERED', 'READ']);
 
 /**
- * Where one step of a booking's communication stands, from its task and the
+ * Where one message step of a booking's communication stands (the pre-activity
+ * BDE reminder's is reminderState), from its task and the
  * step's latest message, for the BDE's workflow timeline: 'failed' (its
  * message failed and nothing else closed the step), 'sent' or 'completed'
  * (done), 'missed', 'cancelled', 'overdue', 'pending' (open now) or

@@ -34,6 +34,8 @@ const PORTED_PATHS = new Set([
   '/sales-syllabus',
   '/sales-pricing',
   '/tutor-earnings',
+  // Additional hours across students (Sales & Finance), built on the design tokens.
+  '/additional-hours',
   // The Tutor Hub's My Earnings, built on the design tokens from the start.
   '/my-earnings',
   // The BDE workspace's pages, built on the design tokens from the start.
@@ -79,6 +81,8 @@ export default function SidebarLayout({ user, logout, children }) {
     avatar: user?.avatar_url || '',
     initials: getInitials(user?.full_name, user?.email),
     role: user?.role ?? null,
+    // A tutor's own Tutor ID (from /api/auth/me/), shown in their account menu.
+    tutorCode: user?.tutor_code ?? null,
     // What the sidebar offers follows these (lib/access canOpenPage).
     permissions: user?.permissions ?? [],
   };

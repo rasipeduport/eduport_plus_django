@@ -1,5 +1,6 @@
 import { Fragment, useId, useState } from 'react';
 import {
+  BellRingIcon,
   CheckCheckIcon,
   CheckIcon,
   ChevronDownIcon,
@@ -7,9 +8,8 @@ import {
   CircleDotIcon,
   ClipboardCheckIcon,
   ClockIcon,
+  MessageCircleIcon,
   MinusIcon,
-  PhoneCallIcon,
-  SendIcon,
   TimerOffIcon,
   TriangleAlertIcon,
 } from 'lucide-react';
@@ -19,21 +19,27 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsCount, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
-  CALL_OUTCOMES,
   MESSAGE_MOMENTS,
-  callReminder,
+  confirmationRequest,
   istMoment,
   joined,
   latestMessages,
   messageLine,
   messageState,
+  parentReplies,
+  reminderState,
+  replyLine,
+  replyText,
+  sentByHandLine,
   stepLabel,
   stepLine,
+  unplannedText,
   workflowState,
 } from '@/lib/communications';
 import { cn } from '@/lib/utils';
 import { MessageStateBadge, ParentConfirmationBadge, TaskStateBadge } from './communication-badges';
 import { CommunicationBody } from './communication-details';
+import { useClockTick } from '@/hooks/use-clock-tick';
 
 // Who acts on a task (backend communications.models.OwnerRole).
 const OWNER_ROLES = { BDE: 'BDE', ADMIN: 'Admin' };
@@ -64,14 +70,17 @@ export function Empty({ children }) {
 
 /**
  * The parent's answer to the confirmation request, first in the sheet: where
- * it stands, who recorded it and why not, and asking for it and recording it
- * where the API's `actions` allow -- with what the last of those did.
+ * it stands, who recorded it and why not, who sent the request by hand and
+ * when; then opening WhatsApp to send the request (and mark it as sent) and
+ * recording the answer -- two separate actions, where the API's `actions`
+ * allow -- with what the last of those did.
  */
-export function ParentConfirmationCard({ communication, notice, onRequestConfirmation, onRecordAnswer }) {
+export function ParentConfirmationCard({ communication, notice, onOpenWhatsApp, onRecordAnswer }) {
   const headingId = useId();
   const { booking, parent_confirmation: confirmation, actions = {} } = communication;
-  const canRequest = Boolean(actions.request_confirmation && onRequestConfirmation);
+  const canOpen = Boolean(actions.open_whatsapp && onOpenWhatsApp);
   const canRecord = Boolean(actions.record_confirmation && onRecordAnswer);
+  const requestSent = sentByHandLine(confirmationRequest(communication));
   return (
     <section aria-labelledby={headingId} className="bg-card rounded-xl border p-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -89,13 +98,16 @@ export function ParentConfirmationCard({ communication, notice, onRequestConfirm
             ) : null}
             {confirmation.reason ? <span className="text-xs">Reason: {confirmation.reason.label}</span> : null}
           </div>
+          {requestSent ? (
+            <p className="text-muted-foreground mt-1 text-xs">Confirmation request: {requestSent}</p>
+          ) : null}
         </div>
-        {canRequest || canRecord ? (
+        {canOpen || canRecord ? (
           <div className="flex flex-wrap gap-2 *:flex-1 sm:shrink-0 sm:*:flex-none">
-            {canRequest ? (
-              <Button variant="outline" size="sm" onClick={onRequestConfirmation}>
-                <SendIcon />
-                Request confirmation
+            {canOpen ? (
+              <Button variant="outline" size="sm" onClick={onOpenWhatsApp}>
+                <MessageCircleIcon />
+                Open WhatsApp
               </Button>
             ) : null}
             {canRecord ? (
@@ -116,8 +128,9 @@ export function ParentConfirmationCard({ communication, notice, onRequestConfirm
   );
 }
 
-// Each workflow state's badge and dot on the timeline (lib/communications workflowState): green once done,
-// red when it failed or ran out, amber while it is open or late, grey until its time comes.
+// Each workflow state's badge and dot on the timeline (lib/communications workflowState, and reminderState for
+// the pre-activity BDE reminder): green once done, red when it failed or ran out, amber while it is open or late,
+// blue once the BDE's reminder has shown, grey until its time comes.
 const STEP_LOOKS = {
   completed: { label: 'Completed', variant: 'success', icon: CheckIcon, dot: 'bg-success/15 text-success' },
   sent: { label: 'Sent', variant: 'success', icon: CheckCheckIcon, dot: 'bg-success/15 text-success' },
@@ -127,6 +140,8 @@ const STEP_LOOKS = {
   overdue: { label: 'Overdue', variant: 'warning', icon: TriangleAlertIcon, dot: 'bg-warning/15 text-warning' },
   pending: { label: 'Pending', variant: 'warning', icon: CircleDotIcon, dot: 'bg-warning/15 text-warning' },
   scheduled: { label: 'Scheduled', variant: 'outline', icon: ClockIcon, dot: 'bg-muted text-muted-foreground' },
+  triggered: { label: 'Reminder triggered', variant: 'info', icon: BellRingIcon, dot: 'bg-info/15 text-info' },
+  'not-needed': { label: 'Not needed', variant: 'outline', icon: MinusIcon, dot: 'bg-muted text-muted-foreground' },
 };
 
 /** What a step's message adds under its line: that it failed, what it waits for, or that the parent has it. */
@@ -145,9 +160,12 @@ function stepNote(state, message) {
 /**
  * The five steps of PRD 3.11 as a vertical timeline: each with its state, its
  * moment and what its message adds, the first still open highlighted as the
- * current step. Nothing to act on here.
+ * current step. The pre-activity BDE reminder reads as a reminder -- scheduled,
+ * then triggered -- never as a call made or missed. Nothing to act on here.
  */
 export function WorkflowTimeline({ communication }) {
+  // Its time labels move with the clock while the page stays open.
+  useClockTick();
   const { booking, tasks, messages } = communication;
   const latest = latestMessages(messages);
   const current = tasks.find((task) => task.status === 'OPEN');
@@ -155,9 +173,9 @@ export function WorkflowTimeline({ communication }) {
     <ol className="flex flex-col">
       {tasks.map((task, index) => {
         const message = latest[task.step];
-        const state = workflowState(task, message);
+        const state = task.step === 'PRE_ACTIVITY_CALL' ? reminderState(task, booking) : workflowState(task, message);
         const look = STEP_LOOKS[state];
-        const line = stepLine(task, booking.booking_type);
+        const line = stepLine(task, booking);
         const note = stepNote(state, message);
         const isCurrent = task === current;
         return (
@@ -209,6 +227,8 @@ function MessageDetails({ id, message }) {
     ['Attempts', message.attempt_count ? String(message.attempt_count) : null],
     ['Channel', message.channel_label],
     ['Requested by', message.created_by?.full_name],
+    // Sent by hand: who said they sent it from their own WhatsApp.
+    ['Sent by', message.sent_by?.full_name],
     ['Added', istMoment(message.created_at)],
   ];
   const attempts = message.attempts ?? [];
@@ -287,7 +307,8 @@ export function MessageRow({ message }) {
   // Why it failed, or why it is being tried again -- in the row itself.
   const failure = failed || message.next_attempt_at ? message.failure_reason || (failed ? message.problem?.label : '') : '';
   const when = messageLine(message) ?? (message.scheduled_for ? `Scheduled for ${istMoment(message.scheduled_for)}` : null);
-  const meta = joined(message.channel_label, when);
+  // Sent by hand: who said they sent it and when -- the channel says it went from their own WhatsApp.
+  const meta = sentByHandLine(message) ?? joined(message.channel_label, when);
   return (
     <li className={cn('bg-card rounded-lg border p-3', failed && 'border-destructive/40 bg-destructive/5')}>
       <div className="flex items-start justify-between gap-3">
@@ -327,93 +348,111 @@ export function MessageRow({ message }) {
 }
 
 /**
- * The 15-minute call before the class: its reminder while it is on, its time,
- * and the outcome the BDE recorded for it -- the call's task shows the latest
- * (backend communications.services.record_call_outcome) -- or that there is none.
+ * What the parent wrote back to the WhatsApp number, read-only: the BDE reads it here and records the parent's
+ * answer themselves -- a reply never confirms or cancels anything by itself.
  */
-export function CallOutcomes({ communication }) {
+export function ReplyRow({ reply }) {
+  const line = replyLine(reply);
+  return (
+    <li className="bg-card rounded-lg border p-3">
+      <p className="text-sm break-words whitespace-pre-wrap">{replyText(reply)}</p>
+      {line ? <p className="text-muted-foreground mt-1.5 text-xs">{line}</p> : null}
+    </li>
+  );
+}
+
+/** The parent's replies, newest last, or why there are none. */
+export function Replies({ communication }) {
+  const replies = parentReplies(communication);
+  if (!replies.length) return <Empty>The parent has not replied on WhatsApp.</Empty>;
+  return (
+    <ol className="flex flex-col gap-2">
+      {replies.map((reply, index) => (
+        <ReplyRow key={reply.id ?? index} reply={reply} />
+      ))}
+    </ol>
+  );
+}
+
+// What the pre-activity BDE reminder is, in its Task Details card.
+const REMINDER_TYPE = "Call reminder in the BDE's Follow-ups";
+
+/**
+ * The pre-activity BDE reminder in Task Details: whose it is, when it shows and when the class starts -- never
+ * whether the BDE called, nor a resolution, which say nothing about that. Whose: the lead's BDE now while it is
+ * still to come or on (the follow-ups follow the lead's owner), the BDE it was for once it is over.
+ */
+function ReminderDetails({ task, booking }) {
+  const bde = task.status === 'OPEN' ? booking.owner_bde : task.owner;
+  return (
+    <li className="bg-card rounded-lg border p-3">
+      <div className="flex items-start justify-between gap-2">
+        <p className="text-sm font-medium">{stepLabel(task)}</p>
+        <TaskStateBadge task={task} booking={booking} />
+      </div>
+      <Facts
+        className="mt-2"
+        keepEmpty
+        rows={[
+          ['Assigned BDE', bde?.full_name ?? 'No BDE assigned'],
+          ['Reminder time', istMoment(task.active_from)],
+          ['Class start time', istMoment(task.due_at)],
+          ['Reminder type', REMINDER_TYPE],
+        ]}
+      />
+    </li>
+  );
+}
+
+/**
+ * Each step's task in full: who acts on it, from when, by when, until when, and how it closed -- the
+ * pre-activity BDE reminder's as a reminder (ReminderDetails).
+ */
+export function TaskDetails({ communication }) {
+  // The reminder's state moves with the clock while the page stays open.
+  useClockTick();
   const { booking, tasks } = communication;
-  const calls = tasks.filter((task) => task.step === 'PRE_ACTIVITY_CALL');
-  if (!calls.length) return <Empty>No call is planned for this booking.</Empty>;
+  if (!tasks.length) return <Empty>No tasks for this booking.</Empty>;
   return (
     <ul className="flex flex-col gap-2">
-      {calls.map((task) => {
-        const reminder = callReminder(task, booking.booking_type);
-        const outcome = CALL_OUTCOMES.has(task.resolution) ? task.resolution_label : null;
-        const closed = task.status !== 'OPEN' && !outcome;
-        // In the timeline's words, as the call reads there.
-        const look = STEP_LOOKS[workflowState(task)];
-        return (
+      {tasks.map((task) =>
+        task.step === 'PRE_ACTIVITY_CALL' ? (
+          <ReminderDetails key={task.id} task={task} booking={booking} />
+        ) : (
           <li key={task.id} className="bg-card rounded-lg border p-3">
             <div className="flex items-start justify-between gap-2">
               <p className="text-sm font-medium">{stepLabel(task)}</p>
-              <Badge variant={look.variant}>{look.label}</Badge>
+              <TaskStateBadge task={task} />
             </div>
-            {reminder ? (
-              <p className="bg-warning/10 text-warning mt-2 flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium">
-                <PhoneCallIcon className="size-4 shrink-0" aria-hidden="true" />
-                {reminder}
-              </p>
-            ) : null}
             <Facts
               className="mt-2"
               keepEmpty
               rows={[
-                ['Reminder from', istMoment(task.active_from)],
+                ['Owner', joined(OWNER_ROLES[task.owner_role] ?? task.owner_role, task.owner?.full_name)],
+                ['Active from', istMoment(task.active_from)],
                 ['Due', istMoment(task.due_at)],
-                ['Outcome', outcome ? joined(outcome, istMoment(task.resolved_at)) : 'No outcome recorded'],
-                ...(outcome ? [['Recorded by', task.resolved_by?.full_name]] : []),
-                ...(closed ? [['Closed', joined(task.resolution_label || task.status_label, istMoment(task.resolved_at))]] : []),
+                ['Window closes', istMoment(task.expires_at)],
+                ...(task.status === 'OPEN'
+                  ? []
+                  : [
+                      ['Resolution', task.resolution_label || task.status_label],
+                      ['Resolved', joined(istMoment(task.resolved_at), task.resolved_by && `by ${task.resolved_by.full_name}`)],
+                    ]),
               ]}
             />
-            <p className="text-muted-foreground mt-2 text-xs">A reminder to phone the parent shortly before the class starts.</p>
           </li>
-        );
-      })}
+        )
+      )}
     </ul>
   );
 }
 
-/** Each step's task in full: who acts on it, from when, by when, until when, and how it closed. */
-export function TaskDetails({ communication }) {
-  const { tasks } = communication;
-  if (!tasks.length) return <Empty>No tasks for this booking.</Empty>;
-  return (
-    <ul className="flex flex-col gap-2">
-      {tasks.map((task) => (
-        <li key={task.id} className="bg-card rounded-lg border p-3">
-          <div className="flex items-start justify-between gap-2">
-            <p className="text-sm font-medium">{stepLabel(task)}</p>
-            <TaskStateBadge task={task} />
-          </div>
-          <Facts
-            className="mt-2"
-            keepEmpty
-            rows={[
-              ['Owner', joined(OWNER_ROLES[task.owner_role] ?? task.owner_role, task.owner?.full_name)],
-              ['Active from', istMoment(task.active_from)],
-              ['Due', istMoment(task.due_at)],
-              ['Window closes', istMoment(task.expires_at)],
-              ...(task.status === 'OPEN'
-                ? []
-                : [
-                    ['Resolution', task.resolution_label || task.status_label],
-                    ['Resolved', joined(istMoment(task.resolved_at), task.resolved_by && `by ${task.resolved_by.full_name}`)],
-                  ]),
-            ]}
-          />
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-/** The messages, the call and the tasks, a tab each, the tab bar kept in view as they scroll. */
+/** The messages and the tasks, a tab each, the tab bar kept in view as they scroll. */
 function CommunicationTabs({ communication }) {
   const { tasks, messages } = communication;
   return (
     <section
-      aria-label="Messages, call outcomes and task details"
+      aria-label="Messages and task details"
       className="min-w-0 border-t px-4 pb-4 sm:px-6 lg:overflow-y-auto lg:border-t-0"
     >
       <Tabs defaultValue="messages" className="gap-4">
@@ -422,7 +461,10 @@ function CommunicationTabs({ communication }) {
             Messages
             <TabsCount value={messages.length} />
           </TabsTrigger>
-          <TabsTrigger value="calls">Call Outcomes</TabsTrigger>
+          <TabsTrigger value="replies">
+            Replies
+            <TabsCount value={parentReplies(communication).length} />
+          </TabsTrigger>
           <TabsTrigger value="tasks">
             Task Details
             <TabsCount value={tasks.length} />
@@ -439,8 +481,8 @@ function CommunicationTabs({ communication }) {
             <Empty>No messages yet.</Empty>
           )}
         </TabsContent>
-        <TabsContent value="calls">
-          <CallOutcomes communication={communication} />
+        <TabsContent value="replies">
+          <Replies communication={communication} />
         </TabsContent>
         <TabsContent value="tasks">
           <TaskDetails communication={communication} />
@@ -474,11 +516,11 @@ function WorkspaceSkeleton() {
  * The body of the BDE's communication sheet, laid out from what
  * CommunicationPanel hands it (`communication`, `failure`, `retry`, the two
  * actions and the last action's `notice`): the parent's confirmation first,
- * then the workflow timeline beside the Messages, Call Outcomes and Task
- * Details tabs on a wide screen, one under the other on a narrow one. The
+ * then the workflow timeline beside the Messages and Task Details tabs on a
+ * wide screen, one under the other on a narrow one. The
  * columns scroll on their own on a wide screen; the whole body on a narrow one.
  */
-export function CommunicationWorkspace({ communication, failure, retry, notice, onRequestConfirmation, onRecordAnswer }) {
+export function CommunicationWorkspace({ communication, failure, retry, notice, onOpenWhatsApp, onRecordAnswer }) {
   const workflowHeadingId = useId();
   if (failure) {
     return (
@@ -495,7 +537,7 @@ export function CommunicationWorkspace({ communication, failure, retry, notice, 
         <ParentConfirmationCard
           communication={communication}
           notice={notice}
-          onRequestConfirmation={onRequestConfirmation}
+          onOpenWhatsApp={onOpenWhatsApp}
           onRecordAnswer={onRecordAnswer}
         />
       </div>
@@ -514,7 +556,7 @@ export function CommunicationWorkspace({ communication, failure, retry, notice, 
           {communication.redemo
             ? // A Re-Demo (backend bookings.redemos) has no plan: nothing is ever sent to its parent.
               'No messages are sent for a Re-Demo: the BDE contacts the parent directly with its date, time and tutor.'
-            : 'No messages were planned for this booking: it was made before parent communication began.'}
+            : unplannedText(communication)}
         </p>
       )}
     </div>

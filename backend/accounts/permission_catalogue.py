@@ -103,9 +103,9 @@ CATALOGUE = {
     # Booking slots (the public Demo/Diagnostic booking pages; bookings app)
     'accounts.manage_booking_slots': _entry('Manage booking slots', 'Booking slots', ADMIN_ONLY),
 
-    # Enquiries (the BDE workspace: the leads a BDE owns; bookings app)
+    # Enquiries (the BDE workspace: the leads a BDE owns; bookings app).
+    # accounts.add_enquiry was retired by 0031: only an administrator adds a lead.
     'accounts.view_own_enquiries': _entry('View their own enquiries', 'Enquiries', BDE_ONLY),
-    'accounts.add_enquiry': _entry('Add enquiries', 'Enquiries', BDE_ONLY),
 
     # Booking management (Admin / Coordinator: every Demo and Diagnostic
     # booking, its parent and child, and the tutor teaching it; bookings app)
@@ -193,6 +193,13 @@ CATALOGUE = {
     'accounts.manage_tutor_payments': _entry('Record and void payments to tutors', 'Earnings', ADMIN_ONLY),
     'accounts.correct_tutor_earnings': _entry('Correct tutor earnings', 'Earnings', ADMIN_ONLY),
     'accounts.view_own_earnings': _entry('View their own earnings', 'Earnings', TUTOR_ONLY),
+    # Additional hours with deferred payment (sales.additional_hours), accounts.0032:
+    # only administrators give a student additional hours and manage them (due
+    # date, amount, waiving, withdrawing, voiding a payment); an administrator or
+    # the student's own mentor records the payments -- the code checks the mentor.
+    'accounts.manage_additional_hours': _entry('Add and manage additional hours', 'Sales', ADMIN_ONLY),
+    'accounts.collect_additional_hours_payments': _entry('Record additional hours payments for their students', 'Sales',
+                                                         MENTOR_AND_ADMIN),
 }
 
 

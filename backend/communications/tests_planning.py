@@ -2,8 +2,10 @@
 Planning a booking's communication (communications.planner), driven through
 the booking writes themselves: every new Demo or Diagnostic booking gets its
 five tasks, owned by its lead's BDE (the Admin without one), with the PRD's
-deadlines, its acknowledgement and a Waiting confirmed message -- all in the
-booking's own transaction. Cancelling stops what was not sent; a reschedule
+deadlines, its acknowledgement and a Waiting confirmed message -- written from
+the booking's outbox event (communications.outbox), which these tests apply
+as it is recorded (COMMUNICATIONS_OUTBOX_INLINE) so they can read the plan
+straight after each booking write. Cancelling stops what was not sent; a reschedule
 plans the new booking afresh without a second acknowledgement; completion
 writes the after-activity message once. Nothing is ever sent here.
 """
@@ -30,7 +32,10 @@ from reports.tests_services import report_input
 
 from . import planner
 from .models import (
+    CallOutcome,
+    CommunicationEvent,
     CommunicationTask,
+    EventStatus,
     Message,
     MessageAttempt,
     MessageCancelReason,
@@ -41,7 +46,6 @@ from .models import (
     TaskStatus,
 )
 from .rendering import format_date
-from .services import record_call_outcome
 from .tests_templates import prd_text
 
 MEET_LINK = 'https://meet.google.com/abc-defg-hij'
@@ -49,6 +53,8 @@ BDE_PHONE = '+91 98470 12345'
 HOUR = timedelta(hours=1)
 
 
+# These tests read the plan straight after each business call: events applied as recorded (communications.outbox).
+@override_settings(COMMUNICATIONS_OUTBOX_INLINE=True)
 class CommunicationTestCase(TestCase):
     def setUp(self):
         schedule()
@@ -159,12 +165,14 @@ class NewBookingTests(CommunicationTestCase):
         self.assertEqual((again.pk, created), (first.pk, False))
         self.assertEqual((CommunicationTask.objects.count(), Message.objects.count()), (5, 2))
 
-    def test_a_booking_that_rolls_back_leaves_no_communication(self):
+    def test_a_planning_failure_keeps_the_booking_and_leaves_no_half_written_plan(self):
+        # F1: planning never undoes the booking; its event waits for a retry (communications.outbox).
         with mock.patch.object(planner, '_add_message', side_effect=RuntimeError('planning failed')):
-            with self.assertRaises(RuntimeError):
-                self.book()
-        self.assertFalse(DemoBooking.objects.exists())
+            booking = self.book()
+        self.assertEqual(DemoBooking.objects.get(pk=booking.pk).status, BookingStatus.BOOKED)
         self.assertEqual((CommunicationTask.objects.count(), Message.objects.count()), (0, 0))
+        event = CommunicationEvent.objects.get(subject_id=booking.pk)
+        self.assertEqual((event.status, event.attempts), (EventStatus.PENDING, 1))
 
 
 class CancellationTests(CommunicationTestCase):
@@ -266,16 +274,61 @@ class CompletionTests(CommunicationTestCase):
                     {'suggested_strategy': 'Changed.'} if booking_type == DEMO else {'teacher_remarks': 'Changed.'})), 1)
                 self.assertEqual(booking.communication_messages.filter(template_id=key).count(), 1)
 
+    def test_an_after_activity_step_that_never_sent_runs_out_with_its_message_and_is_missed(self):
+        """Not left open and Overdue for good: sending off, a contact missing or a refusal all end the same way."""
+        booking = self.ready(self.book())
+        at = self.complete(booking)
+        key = 'DEMO_AFTER_ACTIVITY'
+        task = self.tasks(booking)[Step.AFTER_ACTIVITY]
+        self.assertEqual((task.active_from, task.due_at, task.expires_at), (at, at + 3 * HOUR, at + 24 * HOUR))
+        # Before the window closes nothing changes.
+        planner.close_expired(at + 24 * HOUR - timedelta(seconds=1))
+        self.assertEqual(self.tasks(booking)[Step.AFTER_ACTIVITY].status, TaskStatus.OPEN)
+        planner.close_expired(at + 24 * HOUR)
+        task = self.tasks(booking)[Step.AFTER_ACTIVITY]
+        self.assertEqual((task.status, task.resolution, task.resolved_at), (TaskStatus.MISSED, '', at + 24 * HOUR))
+        after = self.messages(booking)[key]
+        self.assertEqual((after.status, after.cancel_reason), (MessageStatus.CANCELLED, MessageCancelReason.EXPIRED))
+
+    def test_an_after_activity_step_written_before_it_had_an_expiry_still_runs_out(self):
+        booking = self.ready(self.book())
+        at = self.complete(booking)
+        CommunicationTask.objects.filter(**planner.booking_field(booking), step=Step.AFTER_ACTIVITY).update(expires_at=None)
+        planner.close_expired(at + 24 * HOUR - timedelta(seconds=1))
+        self.assertEqual(self.tasks(booking)[Step.AFTER_ACTIVITY].status, TaskStatus.OPEN)
+        planner.close_expired(at + 24 * HOUR)
+        self.assertEqual(self.tasks(booking)[Step.AFTER_ACTIVITY].status, TaskStatus.MISSED)
+
+    def test_an_after_activity_step_not_yet_opened_is_never_missed_by_the_sweep(self):
+        booking = self.book()
+        planner.close_expired(booking.slot.ends_at + timedelta(days=30))
+        self.assertEqual(self.tasks(booking)[Step.AFTER_ACTIVITY].status, TaskStatus.OPEN)
+
+    def test_a_message_marked_sent_by_hand_carries_no_failure_of_an_earlier_refusal(self):
+        booking = self.book()
+        task = self.tasks(booking)[Step.CONFIRMATION_REQUEST]
+        message = planner.add_message(booking, Step.CONFIRMATION_REQUEST, NOW)
+        Message.objects.filter(pk=message.pk).update(
+            status=MessageStatus.FAILED, failed_at=NOW, failure_code='132001', failure_reason='Template not approved',
+            attempt_count=4)
+        message = Message.objects.get(pk=message.pk)
+        planner.record_sent_by_hand(booking, task, self.bde, NOW + HOUR, message=message)
+        sent = Message.objects.get(pk=message.pk)
+        self.assertEqual((sent.status, sent.channel, sent.failed_at, sent.failure_code, sent.failure_reason),
+                         (MessageStatus.SENT, 'MANUAL_WHATSAPP', None, '', ''))
+        self.assertEqual(self.tasks(booking)[Step.CONFIRMATION_REQUEST].resolution, TaskResolution.MARKED_SENT)
+
     def test_steps_that_can_no_longer_be_done_are_missed_at_completion(self):
         booking = self.ready(self.book())
         self.complete(booking, minutes=50)
         tasks = self.tasks(booking)
         for step in (Step.ACKNOWLEDGEMENT, Step.CONFIRMATION_REQUEST, Step.PARENT_CONFIRMATION):
             self.assertEqual(tasks[step].status, TaskStatus.MISSED, step)
-        # The call nobody recorded was Missed at the start; the after-activity step is open with its message.
+        # The call's reminder closed by itself at the start, never Missed; the after-activity step is open with
+        # its message.
         call = tasks[Step.PRE_ACTIVITY_CALL]
         self.assertEqual((call.status, call.resolution, call.resolved_at, tasks[Step.AFTER_ACTIVITY].status),
-                         (TaskStatus.MISSED, '', booking.slot.starts_at, TaskStatus.OPEN))
+                         (TaskStatus.DONE, TaskResolution.REMINDED, booking.slot.starts_at, TaskStatus.OPEN))
         messages = self.messages(booking)
         self.assertEqual((messages['DEMO_ACKNOWLEDGEMENT'].status, messages['DEMO_ACKNOWLEDGEMENT'].cancel_reason),
                          (MessageStatus.CANCELLED, MessageCancelReason.EXPIRED))
@@ -288,12 +341,14 @@ class ExpiryTests(CommunicationTestCase):
         planner.close_expired(starts - timedelta(minutes=1))
         self.assertTrue(all(t.status == TaskStatus.OPEN for t in self.tasks(booking).values()))
 
-        # The four steps before the start are Missed, the call among them: nobody recorded it.
+        # The four steps before the start close: the three message steps Missed, as ever, and the call's
+        # reminder done -- never Missed.
         self.assertEqual(planner.close_expired(starts), (4, 2))
         tasks = self.tasks(booking)
         self.assertEqual({step for step, task in tasks.items() if task.status == TaskStatus.MISSED},
-                         {Step.ACKNOWLEDGEMENT, Step.CONFIRMATION_REQUEST, Step.PARENT_CONFIRMATION,
-                          Step.PRE_ACTIVITY_CALL})
+                         {Step.ACKNOWLEDGEMENT, Step.CONFIRMATION_REQUEST, Step.PARENT_CONFIRMATION})
+        call = tasks[Step.PRE_ACTIVITY_CALL]
+        self.assertEqual((call.status, call.resolution), (TaskStatus.DONE, TaskResolution.REMINDED))
         self.assertEqual({m.cancel_reason for m in self.messages(booking).values()}, {MessageCancelReason.EXPIRED})
 
         # Nothing else is Missed, at the slot's end or later; the after-activity step waits for completion.
@@ -302,7 +357,13 @@ class ExpiryTests(CommunicationTestCase):
 
 
 class CallExpiryTests(CommunicationTestCase):
-    """The 15-minute call: open from 15 minutes before the start, Missed at it unless the BDE recorded it."""
+    """
+    The pre-activity BDE call: a reminder from 15 minutes before the start,
+    closed by itself at the start -- done as REMINDED, never Missed, with
+    nothing recorded or needed from the BDE.
+    """
+
+    REMINDED = (TaskStatus.DONE, TaskResolution.REMINDED)
 
     @staticmethod
     def call(booking):
@@ -312,7 +373,7 @@ class CallExpiryTests(CommunicationTestCase):
         call = self.call(booking)
         return call.status, call.resolution, call.resolved_at, call.resolved_by
 
-    def test_it_opens_fifteen_minutes_before_and_is_missed_at_the_start(self):
+    def test_it_reminds_from_fifteen_minutes_before_and_closes_by_itself_at_the_start(self):
         for booking_type in (DEMO, DIAGNOSTIC):
             with self.subTest(booking_type=booking_type):
                 booking = self.book(booking_type)
@@ -324,31 +385,48 @@ class CallExpiryTests(CommunicationTestCase):
                     planner.close_expired(moment)
                     self.assertEqual(self.call(booking).status, TaskStatus.OPEN)
                 planner.close_expired(starts)
-                self.assertEqual(self.closed(booking), (TaskStatus.MISSED, '', starts, None))
+                self.assertEqual(self.closed(booking), (*self.REMINDED, starts, None))
+        self.assertFalse(CallOutcome.objects.exists())
 
-    def test_missed_as_of_the_start_however_late_the_sweep_runs(self):
+    def test_closed_as_of_the_start_however_late_the_sweep_runs_and_never_missed(self):
         booking = self.book()
         starts, ends = booking.slot.starts_at, booking.slot.ends_at
         planner.close_expired(starts + timedelta(minutes=4))  # the sweep runs every 5 minutes
-        missed = (TaskStatus.MISSED, '', starts, None)
-        self.assertEqual(self.closed(booking), missed)
+        reminded = (*self.REMINDED, starts, None)
+        self.assertEqual(self.closed(booking), reminded)
         for moment in (ends, ends + timedelta(days=3)):
             planner.close_expired(moment)
-            self.assertEqual(self.closed(booking), missed)
+            self.assertEqual(self.closed(booking), reminded)
+        self.assertFalse(CommunicationTask.objects.filter(step=Step.PRE_ACTIVITY_CALL, status=TaskStatus.MISSED).exists())
 
-    def test_a_call_the_bde_recorded_stays_done_at_the_start(self):
-        booking = self.book()
-        starts = booking.slot.starts_at
-        called = starts - timedelta(minutes=10)
-        record_call_outcome(self.call(booking), TaskResolution.NO_ANSWER, actor=self.bde, now=called)
+    def test_calls_closed_before_keep_their_outcomes_and_status(self):
+        # Calls closed while the call took outcomes: one a BDE recorded (with every outcome kept), one Missed
+        # without. Neither is rewritten, and every recorded outcome stays readable with its task.
+        recorded, missed = self.book(), self.book(DIAGNOSTIC)
+        starts = recorded.slot.starts_at
+        called = starts - timedelta(minutes=8)
+        call = self.call(recorded)
+        CallOutcome.objects.create(task=call, outcome=TaskResolution.NO_ANSWER, recorded_by=self.bde,
+                                   recorded_at=called - timedelta(minutes=4))
+        CallOutcome.objects.create(task=call, outcome=TaskResolution.CALLED, recorded_by=self.bde, recorded_at=called)
+        CommunicationTask.objects.filter(pk=call.pk).update(
+            status=TaskStatus.DONE, resolution=TaskResolution.CALLED, resolved_at=called, resolved_by=self.bde)
+        CommunicationTask.objects.filter(pk=self.call(missed).pk).update(
+            status=TaskStatus.MISSED, resolved_at=missed.slot.starts_at)
+
         planner.close_expired(starts + timedelta(minutes=1))
-        self.assertEqual(self.closed(booking), (TaskStatus.DONE, TaskResolution.NO_ANSWER, called, self.bde))
+        self.assertEqual(self.closed(recorded), (TaskStatus.DONE, TaskResolution.CALLED, called, self.bde))
+        self.assertEqual(self.closed(missed), (TaskStatus.MISSED, '', missed.slot.starts_at, None))
+        self.assertEqual(
+            list(self.call(recorded).call_outcomes.order_by('recorded_at').values_list('outcome', 'recorded_by')),
+            [(TaskResolution.NO_ANSWER, self.bde.pk), (TaskResolution.CALLED, self.bde.pk)],
+        )
 
     def test_it_never_starts_the_booking(self):
         booking = self.ready(self.book())
         starts = booking.slot.starts_at
         planner.close_expired(starts + timedelta(minutes=2))
-        self.assertEqual(self.call(booking).status, TaskStatus.MISSED)
+        self.assertEqual(self.closed(booking), (*self.REMINDED, starts, None))
         booking.refresh_from_db()
         self.assertEqual((booking.status, booking.started_at, booking.started_by), (BookingStatus.BOOKED, None, None))
         self.assertFalse(booking.events.filter(kind=BookingEventKind.STARTED).exists())
@@ -356,7 +434,7 @@ class CallExpiryTests(CommunicationTestCase):
         # Only its tutor's Start starts it, and that leaves the call as it was.
         started = start(booking, minutes=3)
         self.assertEqual((started.started_at, started.started_by), (starts + timedelta(minutes=3), self.tutor))
-        self.assertEqual(self.closed(booking), (TaskStatus.MISSED, '', starts, None))
+        self.assertEqual(self.closed(booking), (*self.REMINDED, starts, None))
 
     def test_a_booking_cancelled_before_the_start_keeps_its_call_cancelled(self):
         booking = self.book()

@@ -21,6 +21,7 @@ from core.querysets import EXAM_VIEW_PERMISSIONS, scope_exams
 from sessions.models import Session, SessionStatusChoices
 from sessions.lifecycle import ClassState
 from sessions.services import apply_content_filter, calculate_credits_used, state_q
+from students.models import StatusChoices
 
 
 # Without accounts.view_full_student_record (tutors) a student row carries no
@@ -73,7 +74,12 @@ def serialize_student(student):
     """
     learning_plan = None
     autopay_summary = None
+    additional_hours = None
     if student.quota_source == 'PAYMENTS':
+        # Hours an administrator added on top of the plans (sales.additional_hours): already in
+        # total_class_quota, some perhaps still to be paid for. Absent when there are none.
+        from sales.additional_hours import quota_summary
+        additional_hours = quota_summary(student)
         from sales.payment_models import Purchase
         from sales.pricing import plain
         from sales import quotes
@@ -109,6 +115,7 @@ def serialize_student(student):
     return {
         **({'learning_plan': learning_plan} if learning_plan else {}),
         **({'autopay': autopay_summary} if autopay_summary else {}),
+        **({'additional_hours': additional_hours} if additional_hours else {}),
         "id": str(student.id),
         "student_code": student.student_code,
         "full_name": student.full_name,
@@ -154,6 +161,21 @@ def redact_student(data, user, request=None):
             kept['profile'] = {"avatar_url": kept['profile'].get('avatar_url')}
         return kept
     return data
+
+
+# The students the Hub's Enrolled Students list shows as current: every one but
+# the expired, who are listed apart in a section of their own.
+CURRENT_STATUSES = (StatusChoices.ACTIVE, StatusChoices.INACTIVE)
+
+
+def pending_assignment(students):
+    """
+    ``students`` narrowed to the current ones still waiting for a mentor, a
+    tutor or both -- each student once, whichever is missing. This is what the
+    Admin Hub sidebar counts beside Enrolled Students (GET
+    /api/students/?assignment=pending).
+    """
+    return students.filter(status__in=CURRENT_STATUSES).filter(Q(mentor__isnull=True) | Q(tutor__isnull=True))
 
 
 def _round1(value):
@@ -290,9 +312,10 @@ def build_profile_stats(student, user, request=None):
 
 def profile_highlights(student, user, request=None):
     """
-    The "Next up" strip: the next scheduled class, the last attended one and
-    the next scheduled exam. Serialized with the same serializers the list
-    endpoints use so the SPA renders them with its existing helpers.
+    The "Next up" strip: the next scheduled class (one under way included,
+    until its scheduled end), the last attended one and the next scheduled
+    exam. Serialized with the same serializers the list endpoints use so the
+    SPA renders them with its existing helpers.
     """
     from sessions.serializers import SessionSerializer
 
@@ -301,7 +324,7 @@ def profile_highlights(student, user, request=None):
         'student', 'student__profile', 'tutor', 'homework'
     ).prefetch_related('files')
     next_session = base.filter(
-        status=SessionStatusChoices.SCHEDULED, start_time__gte=now
+        status=SessionStatusChoices.SCHEDULED, end_time__gt=now
     ).order_by('start_time').first()
     last_session = base.filter(
         status=SessionStatusChoices.ATTENDED

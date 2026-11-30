@@ -23,6 +23,7 @@ import {
   earningsError,
   formatInr,
   monthLabel,
+  CONVERSION,
   rateLabel,
   reviewDetail,
   stampLabel,
@@ -83,6 +84,9 @@ function RatesPanel({ data, onEdit }) {
                     ? 'Uses the global rate'
                     : 'No rate yet'}
               </p>
+              {row.class_type === CONVERSION ? (
+                <p className="text-muted-foreground text-xs">In all, for a converted Demo; adds the difference over the Demo</p>
+              ) : null}
             </div>
             <div className="flex flex-col items-end gap-1">
               <span className="font-medium tabular-nums">{rateLabel(row.amount, row.unit)}</span>
@@ -108,7 +112,8 @@ function RatesPanel({ data, onEdit }) {
           ))}
         </ul>
         <p className="text-muted-foreground mt-2 text-xs">
-          A change applies to classes ending after it is saved. Earned classes keep the rate stored with them.
+          A change applies to classes ending, or students enrolling, after it is saved. Earned classes and conversions keep
+          the rate stored with them.
         </p>
       </details>
     </Panel>
@@ -188,7 +193,7 @@ export default function TutorEarningsDetailPage({ user }) {
   } else if (failure?.status === 404) {
     content = <AccessDeniedState title="No such tutor." message="This account is not a tutor and has no earnings." />;
   } else if (failure && !data) {
-    content = <ErrorState message={failure.message} onRetry={() => reload()} />;
+    content = <ErrorState message={failure.message} onRetry={() => reload()} pending={pending} />;
   } else if (!data) {
     content = (
       <div className="flex flex-col gap-4" aria-busy="true">
@@ -327,7 +332,7 @@ export default function TutorEarningsDetailPage({ user }) {
         description={
           data ? (
             <span className="flex flex-wrap items-center gap-2">
-              {data.tutor.email}
+              {[data.tutor.tutor_code && `Tutor ID ${data.tutor.tutor_code}`, data.tutor.email].filter(Boolean).join(' · ')}
               {data.tutor.active ? null : <Badge variant="secondary">Inactive</Badge>}
               {data.own_rates ? <Badge variant="info">Tutor-specific rates</Badge> : <Badge variant="outline">Global rates</Badge>}
             </span>

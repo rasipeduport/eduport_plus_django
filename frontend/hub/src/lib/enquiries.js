@@ -79,8 +79,19 @@ export const SOURCE_FILTERS = [
   ...MANUAL_SOURCES,
 ];
 
-export function sourceLabel(source) {
+// An Other source carries its own name ("Newspaper advertisement"), shown in
+// place of "Other" (backend Lead.custom_source; the API's source_label already does).
+export const OTHER_SOURCE = 'OTHER';
+export const CUSTOM_SOURCE_MAX_LENGTH = 100;
+
+export function sourceLabel(source, customSource) {
+  if (source === OTHER_SOURCE && customSource) return customSource;
   return SOURCE_FILTERS.find((option) => option.value === source)?.label ?? 'Booking page';
+}
+
+/** Why an Other source's name cannot be saved (Other needs one, trimmed), or null. */
+export function customSourceError(source, name) {
+  return source === OTHER_SOURCE && !String(name ?? '').trim() ? 'Enter the lead source name.' : null;
 }
 
 // The booking pages' classes and syllabi (backend public_serializers), so an
@@ -144,8 +155,7 @@ export function whatsAppUrl(dialCode, number, text) {
 /**
  * `{ status, code, message, fields, enquiryId }` from an axios error. The
  * workspace and the Leads API answer `{ error: CODE, message, fields? }`; a
- * duplicate of the BDE's own enquiry also carries `enquiry_id`, and any
- * duplicate an administrator adds `lead_id`.
+ * duplicate lead an administrator adds also carries `lead_id`.
  */
 export function enquiryError(err, fallback) {
   const response = err?.response;
@@ -157,6 +167,6 @@ export function enquiryError(err, fallback) {
       ? data.message || data.detail || fallback
       : 'Could not reach the server. Check your connection and try again.',
     fields: data.fields && typeof data.fields === 'object' && !Array.isArray(data.fields) ? data.fields : {},
-    enquiryId: [data.enquiry_id, data.lead_id].find((id) => typeof id === 'string') ?? null,
+    enquiryId: typeof data.lead_id === 'string' ? data.lead_id : null,
   };
 }
