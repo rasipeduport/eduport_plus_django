@@ -27,10 +27,9 @@ It runs in three parts, so no lock is ever held while WhatsApp is being called:
    TIMEOUT. While it runs the message stays claimed: the planner neither
    cancels nor re-renders a claimed message.
 3. The result, in a second transaction: one MessageAttempt row, and the
-   message updated from what the provider said -- Queued or Sent when it
-   accepted (and only then the step's task is Done: Accepted for a queued
-   message, Sent for a sent one -- even one marked Missed as the session
-   started during the call), Failed when it refused.
+   message updated from the provider's response: Sent once it accepts and
+   returns an ID, Failed for a final refusal. Acceptance completes the task,
+   even if it was marked Missed while the call was in progress.
    An exception -- a timeout, a crash -- means nobody knows whether WhatsApp
    took the message, so it is Failed as "outcome unknown" and never sent
    again by itself. A message whose booking was cancelled, moved or answered
@@ -47,11 +46,7 @@ It runs in three parts, so no lock is ever held while WhatsApp is being called:
    stands then: a step closed after the message was read stays closed. A
    deadlock or lock timeout here (the outbox's, which this step sets) can only
    be a moment's contention, and the provider may have taken the message, so
-   recording it is tried again (RECORD_TRIES). The statuses the provider
-   reported before the message's id was recorded are applied after that, in a
-   transaction of their own (status_updates.reconcile_message): they can reach
-   other bookings, and trouble there leaves them kept for the periodic pass,
-   never undoing the result.
+   recording it is tried again (RECORD_TRIES).
 
 Retries (Step 3). Only a refusal the provider marks retryable is tried
 again: after 1, 5 and then 15 minutes, 4 attempts in all, and only while the
@@ -87,10 +82,12 @@ from django.utils import timezone
 from bookings.booking_service import BUSY_SQLSTATES, _locked_booking, _set_lock_timeout
 from bookings.models import BookingStatus, ParentConfirmation
 
-from . import outbox, planner, status_updates
+from . import outbox, planner
 from .formatting import whatsapp_message, whatsapp_number
 from .models import (
     AUTOMATED_MESSAGE_STEPS,
+    LATE_RESULT_PREFIX,
+    NO_OUTCOME,
     OUTCOME_UNKNOWN,
     AttemptOutcome,
     Channel,
@@ -118,8 +115,6 @@ RETRY_DELAYS = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=15
 MAX_ATTEMPTS = len(RETRY_DELAYS) + 1
 # Claimed this long with no outcome recorded: the sender stopped (recover_stuck_sends).
 STUCK_AFTER = timedelta(minutes=5)
-# The error code of an attempt recovered that way.
-NO_OUTCOME = 'NO_OUTCOME'
 # Recording a result that met a deadlock or a lock timeout is tried again,
 # this many times in all, pausing RECORD_RETRY_PAUSE seconds longer each time.
 RECORD_TRIES = 3
@@ -128,7 +123,6 @@ RECORD_RETRY_PAUSE = 0.2
 
 class SendOutcome(TextChoices):
     """What send_message did with a message."""
-    QUEUED = 'QUEUED', 'Accepted: queued by the provider'
     SENT = 'SENT', 'Accepted: sent'
     FAILED = 'FAILED', 'Refused by the provider'
     UNKNOWN = 'UNKNOWN', 'Outcome unknown: not sent again'
@@ -164,7 +158,7 @@ class _Claim:
     claimed_at: object
 
 
-def due_message_ids(now=None, limit=100):
+def due_message_ids(now=None, limit=100, *, exclude=()):
     """
     The ids of automated Pending messages due now that nobody is sending, the longest
     due first -- by when it was scheduled, or written when it has no schedule.
@@ -184,6 +178,8 @@ def due_message_ids(now=None, limit=100):
     recipients = allowed_recipients()
     if recipients is not None:
         messages = messages.filter(recipient_phone__in=recipients)
+    if exclude:
+        messages = messages.exclude(pk__in=exclude)
     return list(
         messages.order_by(Coalesce('scheduled_for', 'created_at'), 'created_at', 'pk')
         .values_list('pk', flat=True)[:limit]
@@ -221,7 +217,7 @@ def _claim(message_id, now):
             booking = _locked_booking(message.booking)
             # The message is never waited for while the slot and the booking are held: a cancellation or a
             # move of that booking would wait behind it. One another transaction holds -- a planner change,
-            # a result being recorded, a webhook -- is Busy at once, the locks let go, and the next run tries it again.
+            # a result being recorded -- is Busy at once, the locks let go, and the next run tries it again.
             message = Message.objects.select_for_update(of=('self',), skip_locked=True).select_related(
                 'template',
             ).filter(pk=message_id).first()
@@ -274,12 +270,7 @@ def _claim(message_id, now):
 
 
 def _finish(claim, result, error, started_at, finished_at, now, triggered_by):
-    """
-    Part 3: record what the provider did with a claimed message, tried again
-    on a deadlock or lock timeout; then, when it accepted the message, apply
-    the statuses it reported before the message's id was recorded -- apart, so
-    trouble there never undoes the result: they stay kept for the periodic pass.
-    """
+    """Persist the send result, retrying only the database write on a lock conflict."""
     for number in range(1, RECORD_TRIES + 1):
         try:
             report = _record_result(claim, result, error, started_at, finished_at, now, triggered_by)
@@ -288,19 +279,12 @@ def _finish(claim, result, error, started_at, finished_at, now, triggered_by):
             sqlstate = getattr(exc.__cause__, 'sqlstate', None)
             if sqlstate not in BUSY_SQLSTATES or number == RECORD_TRIES:
                 if result is not None and result.accepted:
-                    logger.error('Message %s: accepted by %s (...%s) but the result could not be recorded; '
-                                 'stuck-send recovery will mark it unknown.', claim.message_id, claim.provider.name,
-                                 result.provider_message_id[-8:])
+                    logger.error('Message %s: accepted by %s but the result could not be recorded. '
+                                 'Stuck-send recovery will mark it unknown.', claim.message_id, claim.provider.name)
                 raise
             logger.warning('Message %s: recording the result met a lock conflict (%s); trying again.',
                            claim.message_id, sqlstate)
             time.sleep(RECORD_RETRY_PAUSE * number)
-    if result is not None and result.accepted:
-        try:
-            status_updates.reconcile_message(claim.message_id, now)
-        except Exception:  # The result stands; the kept statuses wait for the periodic pass.
-            logger.exception('Message %s: statuses reported before its id was recorded are left for the periodic pass.',
-                             claim.message_id)
     return report
 
 
@@ -378,8 +362,8 @@ def recover_stuck_sends(now=None):
     for message_id in Message.objects.filter(claimed_at__lt=stuck_since).values_list('pk', flat=True):
         try:
             number = _recover(message_id, stuck_since, now)
-        except Exception:  # One message's trouble never stops the others' recovery.
-            logger.exception('Message %s: stuck send could not be recovered.', message_id)
+        except Exception as exc:  # One message's trouble never stops the others' recovery.
+            logger.error('Message %s: stuck send could not be recovered (%s).', message_id, type(exc).__name__)
             continue
         if number is not None:
             recovered.append(message_id)
@@ -425,30 +409,37 @@ def _recover(message_id, stuck_since, now):
 def _late_result(message, claim, result, error, started_at, finished_at, now, triggered_by, number):
     """
     The result of a claim recovery took back meanwhile: kept as a further
-    attempt. An acceptance settles a message still unknown as accepted; any
-    other result leaves the message as recovery left it.
+    attempt. A definite result can settle the recovered claim. The original
+    message is never sent again after recovery.
     """
     outcome, error_code, error_text = _attempt_result(result, error)
-    accepted = outcome == AttemptOutcome.ACCEPTED
+    still_unknown = (message.claimed_at is None and message.status == MessageStatus.FAILED
+                     and message.failure_code == OUTCOME_UNKNOWN)
+    matches_recovery = still_unknown and message.attempts.filter(
+        number=number - 1, outcome=AttemptOutcome.UNKNOWN, error_code=NO_OUTCOME, started_at=claim.claimed_at,
+        provider=claim.provider.name,
+    ).exists()
+    note = LATE_RESULT_PREFIX if matches_recovery else 'Late result without a matching recovery.'
     MessageAttempt.objects.create(
         message=message,
         number=number,
         channel=Channel.WHATSAPP,
         provider=claim.provider.name,
-        started_at=started_at,
+        started_at=claim.claimed_at if matches_recovery else started_at,
         finished_at=finished_at,
         outcome=outcome,
         provider_message_id=result.provider_message_id if result else '',
         error_code=error_code,
-        error_message=f'Late result, after the send was recovered as unknown. {error_text}'.strip()[:ERROR_TEXT_LIMIT],
+        error_message=f'{note} {error_text}'.strip()[:ERROR_TEXT_LIMIT],
         retryable=False,
         triggered_by=triggered_by,
     )
     message.attempt_count = number
-    still_unknown = (message.claimed_at is None and message.status == MessageStatus.FAILED
-                     and message.failure_code == OUTCOME_UNKNOWN)
-    if accepted and still_unknown:
-        _accepted(message, result, finished_at)
+    if matches_recovery and outcome != AttemptOutcome.UNKNOWN:
+        if outcome == AttemptOutcome.ACCEPTED:
+            _accepted(message, result, finished_at)
+        else:
+            _fail(message, error_code, error_text, finished_at)
         message.save()
         if message.template.step == Step.ACKNOWLEDGEMENT:
             planner.acknowledgement_settled(message, now)
@@ -491,23 +482,19 @@ def _accepted(message, result, at):
     message.status = result.status
     message.provider_message_id = result.provider_message_id
     message.next_attempt_at = None
-    if result.status == MessageStatus.QUEUED:
-        message.queued_at = at
-    else:
-        message.sent_at = at
+    message.sent_at = at
     message.failed_at, message.failure_code, message.failure_reason = None, '', ''
-    # The step is done once the provider has the message -- Accepted when it
-    # only queued it, Sent when it sent it -- unless the booking closed it
+    # Acceptance closes the step as Sent unless the booking closed it
     # meanwhile (cancelled, moved, answered): it stays as it closed. One whose
     # time ran out while the message was being sent (Missed: the session
-    # started meanwhile) is done after all, since the message went. Decided
+    # started meanwhile) is done after all, since acceptance came back. Decided
     # on the row as it stands when written, never on a copy read earlier.
     CommunicationTask.objects.filter(pk=message.task_id, status__in=(TaskStatus.OPEN, TaskStatus.MISSED)).update(
         status=TaskStatus.DONE,
-        resolution=TaskResolution.ACCEPTED if result.status == MessageStatus.QUEUED else TaskResolution.SENT,
+        resolution=TaskResolution.SENT,
         resolved_at=at, resolved_by=None, updated_at=at,
     )
-    return SendReport(SendOutcome.QUEUED if result.status == MessageStatus.QUEUED else SendOutcome.SENT)
+    return SendReport(SendOutcome.SENT)
 
 
 def _cancel(message, reason, at):

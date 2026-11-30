@@ -15,7 +15,7 @@ from datetime import timedelta
 from unittest import mock, skipUnless
 
 from django.conf import settings
-from django.db import OperationalError, connection, transaction
+from django.db import IntegrityError, OperationalError, connection, transaction
 from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -301,7 +301,7 @@ class OutboxReliabilityTests(OutboxTestCase):
             self.assertEqual(self.drain().get(outbox.Outcome.RETRYING), 1)
         created, cancelled = events_of(booking.pk)
         self.assertEqual((created.status, created.attempts), (EventStatus.PENDING, 1))
-        self.assertEqual(created.last_error, 'RuntimeError: planner down')
+        self.assertEqual(created.last_error, 'unexpected event error')
         self.assertGreaterEqual(created.available_at, before + outbox.RETRY_DELAYS[0])
         # The cancellation waits behind it: applied first, it would leave a plan written after it open.
         self.assertEqual((cancelled.status, cancelled.attempts), (EventStatus.PENDING, 0))
@@ -314,6 +314,29 @@ class OutboxReliabilityTests(OutboxTestCase):
         self.assertEqual(list(events_of(booking.pk).values_list('status', flat=True)), [EventStatus.DONE, EventStatus.DONE])
         self.assertEqual({(t.status, t.resolution) for t in self.tasks(booking).values()},
                          {(TaskStatus.CANCELLED, TaskResolution.BOOKING_CANCELLED)})
+
+    def test_worker_diagnostics_do_not_expose_constraint_error_text(self):
+        booking = self.book()
+        event = events_of(booking.pk).get()
+        private_values = (
+            '+12025550123', 'Private acknowledgement body', 'synthetic-token-for-redaction',
+            'private provider details',
+        )
+        phone, body, token, provider_details = private_values
+        error = IntegrityError(f'Constraint rejected {phone} with {token}\nDETAIL: ({body}, {provider_details})')
+        with mock.patch('communications.planner.plan_booking', side_effect=error), \
+                self.assertLogs('communications.outbox', level='ERROR') as captured:
+            self.assertEqual(tasks.process_communication_events(), {'retrying': 1})
+
+        self.assertEqual(len(captured.records), 1)
+        self.assertIsNone(captured.records[0].exc_info)
+        self.assertIn(f'Communication event {event.pk} failed (database constraint violation).', captured.output[0])
+        event.refresh_from_db()
+        self.assertEqual((event.status, event.attempts, event.last_error),
+                         (EventStatus.PENDING, 1, 'database constraint violation'))
+        for value in private_values:
+            self.assertNotIn(value, captured.output[0])
+            self.assertNotIn(value, event.last_error)
 
     def test_12b_an_event_that_keeps_failing_is_failed_and_no_longer_holds_its_booking(self):
         booking = self.book()
@@ -863,7 +886,8 @@ class InlineModeTests(OutboxTestCase):
         with mock.patch('communications.planner.plan_booking', side_effect=RuntimeError('planner down')):
             booking = self.book()
         event = events_of(booking.pk).get()
-        self.assertEqual((event.status, event.attempts, event.last_error), (EventStatus.PENDING, 1, 'RuntimeError: planner down'))
+        self.assertEqual((event.status, event.attempts, event.last_error),
+                         (EventStatus.PENDING, 1, 'unexpected event error'))
         self.assertEqual(DemoBooking.objects.get(pk=booking.pk).status, BookingStatus.BOOKED)
         cancel_booking(booking, reason_code=CancelReason.PARENT_REQUEST, actor=self.admin, now=NOW)
         # Held behind the failed creation, as in the real path.

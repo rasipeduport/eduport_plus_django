@@ -30,6 +30,6 @@ def get_provider(name=None):
         return PROVIDERS[key]()
     except KeyError:
         raise ImproperlyConfigured(
-            f'Unknown WhatsApp provider {key!r} in COMMUNICATIONS_WHATSAPP_PROVIDER. '
+            'Unknown WhatsApp provider in COMMUNICATIONS_WHATSAPP_PROVIDER. '
             f'Choose one of: {", ".join(sorted(PROVIDERS))}.'
         ) from None

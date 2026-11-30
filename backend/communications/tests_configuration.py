@@ -62,7 +62,7 @@ class StartupCommandTests(TestCase):
         output = self.run_command('check', deploy=True, fail_level='ERROR')
         for check_id in WARNINGS:
             self.assertIn(check_id, output)
-        self.assertIn("Unknown WhatsApp provider 'twilio'", output)
+        self.assertIn("Unknown WhatsApp provider in COMMUNICATIONS_WHATSAPP_PROVIDER", output)
 
     def test_migrate_reports_and_runs(self):
         """`migrate` runs every system check first; on the disposable test database it then finds nothing to apply."""
@@ -160,17 +160,3 @@ class BusinessRunsWithInvalidSettingsTests(tests_outbox.SessionNeverWaitsForComm
             self.assertTrue(completed.communication_messages.filter(template__step=Step.AFTER_ACTIVITY).exists())
         self.dispatch()
         self.assert_nothing_handed_over()
-
-
-class SecretsAreStrippedTests(SimpleTestCase):
-    """In a fresh process: a secret pasted with a trailing newline or space still signs and verifies."""
-
-    def test_webhook_secrets_lose_the_whitespace_pasted_with_them(self):
-        env = {**os.environ, 'DJANGO_SETTINGS_MODULE': 'config.settings', 'COMMUNICATIONS_META_APP_SECRET': 'app-secret\n',
-               'COMMUNICATIONS_META_VERIFY_TOKEN': '  verify-token \r\n'}
-        done = subprocess.run(
-            [sys.executable, '-c', 'import json, django; django.setup(); from django.conf import settings; '
-             'print(json.dumps([settings.COMMUNICATIONS_META_APP_SECRET, settings.COMMUNICATIONS_META_VERIFY_TOKEN]))'],
-            cwd=settings.BASE_DIR, env=env, capture_output=True, text=True, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(json.loads(done.stdout.strip().splitlines()[-1]), ['app-secret', 'verify-token'])

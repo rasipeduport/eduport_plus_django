@@ -77,8 +77,7 @@ urlpatterns = [
     path('api/tutor/bookings/', include('reports.tutor_urls', namespace='tutor_reports')),
     # The public Demo/Diagnostic booking API, for the marketing site's server only.
     path('api/public/', include('bookings.public_urls', namespace='public_bookings')),
-    # Parent communications: each booking's, for the Hub (communications.views), and Meta's
-    # WhatsApp webhook -- signed callbacks, no session (communications.webhooks).
+    # Booking communications and manual confirmation actions for the Hub.
     path('api/communications/', include('communications.urls', namespace='communications')),
     # Sales Management for administrators: the syllabuses on offer and the global pricing.
     path('api/sales/', include('sales.urls', namespace='sales')),

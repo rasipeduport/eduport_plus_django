@@ -209,7 +209,7 @@ _VALUE_REQUIREMENTS = {
 }
 
 
-def requirements(booking, step, body, now=None):
+def requirements(booking, step, body, now=None, *, earlier_ack=None):
     """
     What a ``step`` message of ``booking`` written from ``body`` needs, in the
     order to show them: a list of (Requirement, met). It can go once all are met.
@@ -227,7 +227,7 @@ def requirements(booking, step, body, now=None):
     result = [] if not unknown_placeholders(booking.booking_type, body) else [(Requirement.TEMPLATE_VALID, False)]
     result += [(gate, gates[gate]) for gate in _STEP_GATES[step]]
     if step == Step.ACKNOWLEDGEMENT and booking.rescheduled_from_id:
-        earlier = earlier_acknowledgement(booking)
+        earlier = earlier_acknowledgement(booking) if earlier_ack is None else earlier_ack
         result.append((Requirement.EARLIER_ACKNOWLEDGEMENT,
                        earlier in (EarlierAcknowledgement.NONE, EarlierAcknowledgement.NOT_ACCEPTED)))
     needed = {}

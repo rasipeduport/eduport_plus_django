@@ -7,7 +7,6 @@ from .views import (
     ConfirmationRequestView,
     ParentConfirmationView,
 )
-from .webhooks import WhatsAppWebhookView
 
 app_name = 'communications'
 
@@ -22,6 +21,4 @@ urlpatterns = [
          ConfirmationRequestSentView.as_view(), name='confirmation-request-sent'),
     path('bookings/<str:booking_type>/<uuid:pk>/parent-confirmation/', ParentConfirmationView.as_view(),
          name='parent-confirmation'),
-    # Meta's WhatsApp Cloud API callbacks: signed, never a session (communications.webhooks).
-    path('webhooks/whatsapp/', WhatsAppWebhookView.as_view(), name='whatsapp-webhook'),
 ]

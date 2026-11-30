@@ -2,7 +2,7 @@
 A booking's communication as the Hub shows it (Phase 3.1): the parent's
 answer to the confirmation request, the booking's five tasks with their status
 and moments, and its WhatsApp messages, each as WhatsApp shows it, with their
-attempts and Meta's status reports -- read-only, for whoever
+send attempts -- read-only, for whoever
 communications.views lets see it.
 
 Every code comes with its label, and every moment is ISO 8601; the Hub shows
@@ -11,6 +11,8 @@ confirmation, record the parent's answer -- by the permissions they hold and
 the rules the services apply, for the screens that offer those actions; this
 module changes nothing.
 """
+from collections import Counter
+
 from django.db.models import Prefetch, TextChoices
 
 from accounts.authz import has_app_permission
@@ -22,13 +24,17 @@ from bookings.scheduling import BOOKING_TIMEZONE_NAME
 from . import outbox
 from .formatting import whatsapp_message
 from .models import (
+    HANDED_OVER_STATUSES,
     OUTCOME_UNKNOWN,
+    AttemptOutcome,
+    Channel,
     MessageAttempt,
     MessageStatus,
-    MessageStatusEvent,
     Step,
+    TaskResolution,
     TaskStatus,
 )
+from .providers.base import valid_provider_message_id
 from .rendering import Requirement, requirements
 from .sending import INVALID_RECIPIENT
 
@@ -43,8 +49,45 @@ class MessageProblem(TextChoices):
     RETRYING = 'RETRYING', 'Refused for now: trying again'
     REFUSED = 'REFUSED', 'Refused by WhatsApp'
     INVALID_RECIPIENT = 'INVALID_RECIPIENT', 'Not an international WhatsApp number'
-    OUTCOME_UNKNOWN = 'OUTCOME_UNKNOWN', 'Outcome unknown: check WhatsApp before sending it again'
-    DELIVERY_FAILED = 'DELIVERY_FAILED', 'Accepted, then not delivered'
+    OUTCOME_UNKNOWN = 'OUTCOME_UNKNOWN', 'Acceptance is unknown. Check before sending again.'
+
+
+NEEDS_REVIEW = 'NEEDS_REVIEW'
+
+
+def message_state(message):
+    """Project historical status rows onto the outgoing acceptance workflow."""
+    if message.channel == Channel.MANUAL_WHATSAPP:
+        return MessageStatus.SENT, 'Sent manually'
+    if message.failure_code == OUTCOME_UNKNOWN:
+        return NEEDS_REVIEW, 'Needs review'
+    if message.status in HANDED_OVER_STATUSES or message.is_delivery_failure:
+        if message.provider == 'meta' and not valid_provider_message_id(message.provider_message_id):
+            return NEEDS_REVIEW, 'Needs review'
+        return MessageStatus.SENT, 'Simulated' if message.provider == 'console' else 'Sent'
+    if message.status == MessageStatus.WAITING:
+        return MessageStatus.PENDING, 'Pending'
+    return message.status, message.get_status_display()
+
+
+def message_status_counts(messages):
+    """Count statuses using the same acceptance projection as the Hub."""
+    counts = Counter(message_state(message)[1] for message in messages.only(
+        'channel', 'status', 'provider', 'provider_message_id', 'failure_code',
+    ).iterator())
+    return ', '.join(f'{label} {count}' for label, count in sorted(counts.items())) or 'none'
+
+
+def sent_at(message):
+    """Use acceptance time when known, including for older Meta sends."""
+    if message.provider != 'meta':
+        return message.sent_at
+    if message.queued_at is not None:
+        return message.queued_at
+    return next(
+        (attempt.finished_at for attempt in message.attempts.all() if attempt.outcome == AttemptOutcome.ACCEPTED),
+        None,
+    )
 
 
 def booking_communication(booking, now, user=None, request=None):
@@ -67,9 +110,9 @@ def booking_communication(booking, now, user=None, request=None):
             'template', 'template_version', 'created_by', 'sent_by',
         ).prefetch_related(
             Prefetch('attempts', queryset=MessageAttempt.objects.select_related('triggered_by').order_by('number')),
-            Prefetch('status_events', queryset=MessageStatusEvent.objects.order_by('occurred_at', 'received_at')),
         ).order_by('created_at')
     )
+    messages_by_step = {message.template.step: message for message in messages}
     return {
         'booking': _booking(booking, now),
         'timezone': BOOKING_TIMEZONE_NAME,
@@ -77,7 +120,7 @@ def booking_communication(booking, now, user=None, request=None):
         'plan_status': outbox.plan_status(booking, planned=bool(tasks)),
         'redemo': redemo,
         'parent_confirmation': parent_confirmation(booking),
-        'tasks': [_task(task, now) for task in tasks],
+        'tasks': [_task(task, now, messages_by_step.get(task.step)) for task in tasks],
         'messages': [_message(message, booking, now) for message in messages],
         'actions': _actions(booking, tasks, messages, now, user, request),
     }
@@ -114,7 +157,14 @@ def _booking(booking, now):
     }
 
 
-def _task(task, now):
+def _task(task, now, message):
+    resolution_label = task.get_resolution_display()
+    if task.resolution in (TaskResolution.ACCEPTED, TaskResolution.SENT):
+        resolution_label = 'Sent'
+        if message is not None:
+            status, label = message_state(message)
+            if status in (MessageStatus.SENT, NEEDS_REVIEW):
+                resolution_label = 'Accepted by Meta' if status == MessageStatus.SENT and message.provider == 'meta' else label
     return {
         'id': str(task.id),
         'step': task.step,
@@ -122,7 +172,7 @@ def _task(task, now):
         'status': task.status,
         'status_label': task.get_status_display(),
         'resolution': task.resolution,
-        'resolution_label': task.get_resolution_display(),
+        'resolution_label': resolution_label,
         'owner_role': task.owner_role,
         'owner': _person(task.owner),
         'active_from': _when(task.active_from),
@@ -141,32 +191,35 @@ def _task(task, now):
 
 def _message(message, booking, now):
     step = message.template.step
+    status, label = message_state(message)
+    # Legacy provider failures describe a later delivery outcome. Keep them in the archive.
+    show_failure = status != MessageStatus.SENT
     return {
         'id': str(message.id),
         'step': step,
         'step_label': Step(step).label,
-        'status': message.status,
-        'status_label': message.get_status_display(),
+        'status': status,
+        'status_label': label,
         'channel': message.channel,
         'channel_label': message.get_channel_display(),
         'provider': message.provider,
+        'accepted_by_meta': (
+            status == MessageStatus.SENT and message.provider == 'meta' and message.channel == Channel.WHATSAPP
+        ),
         'recipient_phone': message.recipient_phone,
         # The text as it went, or goes, exactly as WhatsApp shows it; empty while the message is Waiting.
         'text': _whatsapp_text(message),
         'waiting_for': _waiting_for(message, booking, now),
         'scheduled_for': _when(message.scheduled_for),
         'send_before': _when(message.send_before),
-        'queued_at': _when(message.queued_at),
-        'sent_at': _when(message.sent_at),
-        'delivered_at': _when(message.delivered_at),
-        'read_at': _when(message.read_at),
-        'failed_at': _when(message.failed_at),
+        'sent_at': _when(sent_at(message)) if status == MessageStatus.SENT else None,
+        'failed_at': _when(message.failed_at) if show_failure else None,
         'cancelled_at': _when(message.cancelled_at),
         'attempt_count': message.attempt_count,
         'next_attempt_at': _when(message.next_attempt_at),
-        'failure_code': message.failure_code,
-        'failure_reason': message.failure_reason,
-        'problem': _problem(message),
+        'failure_code': message.failure_code if show_failure else '',
+        'failure_reason': message.failure_reason if show_failure else '',
+        'problem': _problem(message, status),
         'cancel_reason': (
             {'code': message.cancel_reason, 'label': message.get_cancel_reason_display()} if message.cancel_reason else None
         ),
@@ -189,19 +242,6 @@ def _message(message, booking, now):
                 'triggered_by': _person(attempt.triggered_by),
             }
             for attempt in message.attempts.all()
-        ],
-        # What Meta reported about it, in the order it happened.
-        'events': [
-            {
-                'status': event.status,
-                'status_label': event.get_status_display(),
-                'provider_status': event.provider_status,
-                'occurred_at': _when(event.occurred_at),
-                'received_at': _when(event.received_at),
-                'error_code': event.error_code,
-                'error_message': event.error_message,
-            }
-            for event in message.status_events.all()
         ],
     }
 
@@ -229,15 +269,13 @@ def _waiting_for(message, booking, now):
     ]
 
 
-def _problem(message):
-    if message.status == MessageStatus.PENDING and message.next_attempt_at is not None:
-        problem = MessageProblem.RETRYING
-    elif message.status != MessageStatus.FAILED:
-        return None
-    elif message.failure_code == OUTCOME_UNKNOWN:
+def _problem(message, status):
+    if status == NEEDS_REVIEW:
         problem = MessageProblem.OUTCOME_UNKNOWN
-    elif message.is_delivery_failure:
-        problem = MessageProblem.DELIVERY_FAILED
+    elif status == MessageStatus.PENDING and message.next_attempt_at is not None:
+        problem = MessageProblem.RETRYING
+    elif status != MessageStatus.FAILED:
+        return None
     elif message.failure_code == INVALID_RECIPIENT:
         problem = MessageProblem.INVALID_RECIPIENT
     else:

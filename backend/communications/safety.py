@@ -42,11 +42,9 @@ PROVIDER_PROBLEM = 'communications.W001'
 ALLOWLIST_PROBLEM = 'communications.W002'
 TIMEOUT_PROBLEM = 'communications.W003'
 PROVIDER_SETTINGS_PROBLEM = 'communications.W004'
-# Reported, but sending goes on: the messages go, only their delivery states cannot be followed.
-WEBHOOK_PROBLEM = 'communications.W005'
 # Reported, but sending goes on: the optional account id is only read by the template commands.
 WABA_PROBLEM = 'communications.W006'
-NON_BLOCKING = (WEBHOOK_PROBLEM, WABA_PROBLEM)
+NON_BLOCKING = (WABA_PROBLEM,)
 
 
 class SendBlock(TextChoices):
@@ -61,14 +59,14 @@ class SendBlock(TextChoices):
 def allowlist():
     """The allow-listed numbers, as WhatsApp addresses them. ImproperlyConfigured for an entry that is not one."""
     numbers = set()
-    for entry in settings.COMMUNICATIONS_RECIPIENT_ALLOWLIST:
+    for index, entry in enumerate(settings.COMMUNICATIONS_RECIPIENT_ALLOWLIST, start=1):
         if not entry.strip():
             continue
         try:
             numbers.add(whatsapp_number(entry))
         except InvalidWhatsAppNumber:
             raise ImproperlyConfigured(
-                f'COMMUNICATIONS_RECIPIENT_ALLOWLIST: {entry!r} is not an international number '
+                f'COMMUNICATIONS_RECIPIENT_ALLOWLIST: entry {index} is not an international number '
                 '(+, the country code, then the number without its leading 0).'
             ) from None
     return numbers
@@ -113,22 +111,15 @@ def configuration_problems():
             waba = MetaConfig.from_settings().waba_problem()
             if waba:
                 problems.append((WABA_PROBLEM, waba))
-        if provider.name == 'meta' and not (settings.COMMUNICATIONS_META_APP_SECRET
-                                            and settings.COMMUNICATIONS_META_VERIFY_TOKEN):
-            problems.append((
-                WEBHOOK_PROBLEM,
-                'Delivery status webhooks need COMMUNICATIONS_META_APP_SECRET for signed callbacks and '
-                'COMMUNICATIONS_META_VERIFY_TOKEN to verify the callback URL.',
-            ))
     try:
         allowlist()
     except ImproperlyConfigured as exc:
         problems.append((ALLOWLIST_PROBLEM, str(exc)))
     timeout = settings.COMMUNICATIONS_PROVIDER_TIMEOUT
-    if not isinstance(timeout, int) or timeout not in TIMEOUT_RANGE:
+    if type(timeout) is not int or timeout not in TIMEOUT_RANGE:
         problems.append((
             TIMEOUT_PROBLEM,
-            f'COMMUNICATIONS_PROVIDER_TIMEOUT must be whole seconds from 1 to 60, not {timeout!r}.',
+            'COMMUNICATIONS_PROVIDER_TIMEOUT must be whole seconds from 1 to 60.',
         ))
     return problems
 
@@ -136,7 +127,7 @@ def configuration_problems():
 def blocks_sending(check_id):
     """
     Whether the configuration problem ``check_id`` holds sending back: every
-    one, but the allow-list only while it is read, and the webhook's secrets and the optional account id never.
+    one, but the allow-list only while it is read, and the optional account id never.
     """
     if check_id in NON_BLOCKING:
         return False
