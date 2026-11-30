@@ -1,7 +1,6 @@
 import { Fragment, useId, useState } from 'react';
 import {
   BellRingIcon,
-  CheckCheckIcon,
   CheckIcon,
   ChevronDownIcon,
   CircleAlertIcon,
@@ -19,13 +18,16 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsCount, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
-  MESSAGE_MOMENTS,
+  META_ACCEPTANCE_NOTE,
+  acceptedByMeta,
   confirmationRequest,
   istMoment,
   joined,
   latestMessages,
   messageLine,
+  messageMoments,
   messageState,
+  messageStatus,
   reminderState,
   sentByHandLine,
   stepLabel,
@@ -130,7 +132,8 @@ export function ParentConfirmationCard({ communication, notice, onOpenWhatsApp, 
 // blue once the BDE's reminder has shown, grey until its time comes.
 const STEP_LOOKS = {
   completed: { label: 'Completed', variant: 'success', icon: CheckIcon, dot: 'bg-success/15 text-success' },
-  sent: { label: 'Sent', variant: 'success', icon: CheckCheckIcon, dot: 'bg-success/15 text-success' },
+  sent: { label: 'Sent', variant: 'success', icon: CheckIcon, dot: 'bg-success/15 text-success' },
+  'needs-review': { label: 'Needs review', variant: 'warning', icon: TriangleAlertIcon, dot: 'bg-warning/15 text-warning' },
   failed: { label: 'Failed', variant: 'destructive', icon: CircleAlertIcon, dot: 'bg-destructive/15 text-destructive' },
   missed: { label: 'Missed', variant: 'destructive', icon: TimerOffIcon, dot: 'bg-destructive/15 text-destructive' },
   cancelled: { label: 'Cancelled', variant: 'outline', icon: MinusIcon, dot: 'bg-muted text-muted-foreground' },
@@ -141,16 +144,11 @@ const STEP_LOOKS = {
   'not-needed': { label: 'Not needed', variant: 'outline', icon: MinusIcon, dot: 'bg-muted text-muted-foreground' },
 };
 
-/** What a step's message adds under its line: that it failed, what it waits for, or that the parent has it. */
 function stepNote(state, message) {
   if (!message || state === 'cancelled') return null;
   if (state === 'failed') return { text: joined('Message failed', istMoment(message.failed_at)), tone: 'text-destructive' };
-  if (state === 'sent' || state === 'completed') {
-    return message.status === 'DELIVERED' || message.status === 'READ'
-      ? { text: joined(messageState(message).label, messageLine(message)), tone: 'text-muted-foreground' }
-      : null;
-  }
-  const line = message.status === 'WAITING' || message.status === 'PENDING' ? messageLine(message) : null;
+  if (state === 'needs-review') return { text: message.problem?.label, tone: 'text-warning' };
+  const line = messageStatus(message) === 'PENDING' ? messageLine(message) : null;
   return line ? { text: line, tone: 'text-muted-foreground' } : null;
 }
 
@@ -172,6 +170,10 @@ export function WorkflowTimeline({ communication }) {
         const message = latest[task.step];
         const state = task.step === 'PRE_ACTIVITY_CALL' ? reminderState(task, booking) : workflowState(task, message);
         const look = STEP_LOOKS[state];
+        const accepted = state === 'sent' && acceptedByMeta(message);
+        const label = state === 'sent' || (state === 'scheduled' && message && messageStatus(message) === 'PENDING')
+          ? messageState(message).label : look.label;
+        const StepIcon = state === 'sent' && !accepted ? MessageCircleIcon : look.icon;
         const line = stepLine(task, booking);
         const note = stepNote(state, message);
         const isCurrent = task === current;
@@ -181,14 +183,17 @@ export function WorkflowTimeline({ communication }) {
               <span aria-hidden="true" className="bg-border absolute top-9 -bottom-0.5 left-[11.5px] w-px" />
             ) : null}
             <span
-              aria-hidden="true"
+              aria-hidden={accepted ? undefined : true}
+              aria-label={accepted ? META_ACCEPTANCE_NOTE : undefined}
+              role={accepted ? 'img' : undefined}
+              title={accepted ? META_ACCEPTANCE_NOTE : undefined}
               className={cn(
                 'mt-2 grid size-6 shrink-0 place-items-center rounded-full',
                 look.dot,
                 isCurrent && 'ring-foreground/25 ring-offset-background ring-2 ring-offset-2'
               )}
             >
-              <look.icon className="size-3.5" />
+              <StepIcon className="size-3.5" />
             </span>
             <div className={cn('min-w-0 flex-1 rounded-lg px-3 py-2', isCurrent && 'bg-muted')}>
               {isCurrent ? (
@@ -198,7 +203,7 @@ export function WorkflowTimeline({ communication }) {
               ) : null}
               <div className="flex items-start justify-between gap-2">
                 <p className="text-sm font-medium">{stepLabel(task)}</p>
-                <Badge variant={look.variant}>{look.label}</Badge>
+                <Badge variant={look.variant}>{label}</Badge>
               </div>
               {line ? <p className="text-muted-foreground mt-0.5 text-xs">{line}</p> : null}
               {note ? <p className={cn('mt-0.5 text-xs', note.tone)}>{note.text}</p> : null}
@@ -210,12 +215,13 @@ export function WorkflowTimeline({ communication }) {
   );
 }
 
-/** Everything the API has on one message: its text, its moments, its attempts and the provider's reports. */
+/** The message text, scheduling details and send attempts. */
 function MessageDetails({ id, message }) {
-  const moments = MESSAGE_MOMENTS.filter(([, field]) => message[field]).map(([name, field]) => [name, istMoment(message[field])]);
+  const status = messageStatus(message);
+  const moments = messageMoments(message);
   const facts = [
-    ['Problem', message.problem?.label],
-    ['Failure', message.failure_reason && joined(message.failure_reason, message.failure_code && `code ${message.failure_code}`)],
+    ['Problem', status !== 'SENT' && message.problem?.label],
+    [status === 'NEEDS_REVIEW' ? 'Review reason' : 'Failure', status !== 'SENT' && message.failure_reason && joined(message.failure_reason, message.failure_code && `code ${message.failure_code}`)],
     ['Not sent because', message.cancel_reason?.label],
     ['Waiting for', (message.waiting_for ?? []).map((item) => item.label).join(', ')],
     ['Scheduled for', istMoment(message.scheduled_for)],
@@ -229,7 +235,6 @@ function MessageDetails({ id, message }) {
     ['Added', istMoment(message.created_at)],
   ];
   const attempts = message.attempts ?? [];
-  const events = message.events ?? [];
   return (
     <div id={id} className="mt-3 flex flex-col gap-3 border-t pt-3">
       {/* The text exactly as WhatsApp shows it, as the preview did. */}
@@ -271,26 +276,6 @@ function MessageDetails({ id, message }) {
           </ul>
         </div>
       ) : null}
-      {events.length ? (
-        <div>
-          <DetailHeading>{message.channel_label || 'Provider'} events</DetailHeading>
-          <ul className="flex flex-col gap-1">
-            {events.map((event, index) => (
-              <li key={`${event.status}-${event.occurred_at}-${index}`} className="text-xs">
-                <div className="flex flex-wrap justify-between gap-x-3">
-                  <span className="font-medium">{event.status_label || event.provider_status}</span>
-                  <span className="text-muted-foreground">{istMoment(event.occurred_at)}</span>
-                </div>
-                {event.error_message || event.error_code ? (
-                  <p className="text-destructive break-words">
-                    {joined(event.error_message, event.error_code && `code ${event.error_code}`)}
-                  </p>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
     </div>
   );
 }
@@ -300,9 +285,11 @@ export function MessageRow({ message }) {
   const [open, setOpen] = useState(false);
   const detailsId = useId();
   const label = stepLabel(message);
-  const failed = message.status === 'FAILED';
+  const status = messageStatus(message);
+  const failed = status === 'FAILED';
   // Why it failed, or why it is being tried again -- in the row itself.
-  const failure = failed || message.next_attempt_at ? message.failure_reason || (failed ? message.problem?.label : '') : '';
+  const review = status === 'NEEDS_REVIEW';
+  const failure = failed || review || message.next_attempt_at ? message.failure_reason || message.problem?.label : '';
   const when = messageLine(message) ?? (message.scheduled_for ? `Scheduled for ${istMoment(message.scheduled_for)}` : null);
   // Sent by hand: who said they sent it and when -- the channel says it went from their own WhatsApp.
   const meta = sentByHandLine(message) ?? joined(message.channel_label, when);
@@ -316,7 +303,7 @@ export function MessageRow({ message }) {
         <MessageStateBadge message={message} />
       </div>
       {failure ? (
-        <p className="text-destructive mt-2 flex items-start gap-1.5 text-xs font-medium">
+        <p className={cn('mt-2 flex items-start gap-1.5 text-xs font-medium', review ? 'text-warning' : 'text-destructive')}>
           <CircleAlertIcon className="mt-px size-3.5 shrink-0" aria-hidden="true" />
           <span className="min-w-0 break-words">
             {failure}

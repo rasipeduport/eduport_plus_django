@@ -214,8 +214,7 @@ def mark_confirmation_request_sent(booking, *, actor, owner_bde=None, now=None):
     The BDE (or the Admin) says they sent ``booking``'s confirmation request
     themselves, from their own WhatsApp -- the Hub's Open WhatsApp fills it in
     and records nothing. Recorded as sent by hand by ``actor`` now
-    (planner.record_sent_by_hand): WhatsApp (sent manually), Sent and never
-    Delivered or Read, its step done as Sent manually. Returns (message,
+    (planner.record_sent_by_hand). The step is recorded as Sent manually. Returns (message,
     changed).
 
     One request per booking: a request already written -- asked for when the

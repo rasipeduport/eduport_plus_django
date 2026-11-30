@@ -684,11 +684,6 @@ SCENARIOS = [
     Scenario('public.demo_invite_state', 'post', '/api/public/demo-invites/state/', {'token': 'MatrixInviteToken'}),
     Scenario('public.demo_invite_book', 'post', '/api/public/demo-invites/book/', _public_invite_booking),
 
-    # --- WhatsApp webhook (Meta's servers only, by signature; no session read) --
-    Scenario('communications.whatsapp_webhook_verify', 'get',
-             '/api/communications/webhooks/whatsapp/?hub.mode=subscribe&hub.verify_token=matrix&hub.challenge=42'),
-    Scenario('communications.whatsapp_webhook_status', 'post', '/api/communications/webhooks/whatsapp/',
-             {'object': 'whatsapp_business_account', 'entry': []}),
     # --- parent communications in the Hub (every booking's, or a BDE's own leads') --
     Scenario('communications.booking', 'get', '/api/communications/bookings/demo/{booking_a}/'),
     Scenario('communications.preview', 'get',

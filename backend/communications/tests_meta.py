@@ -2,7 +2,7 @@
 Sending through Meta's WhatsApp Cloud API (communications.providers.meta,
 meta_api, meta_templates): which approved template a message goes through and
 what fills it, what each answer of Meta's means for the message, and the whole
-way from a booking to a delivery report with the real provider. Every call
+way from a booking to Meta acceptance with the real provider. Every call
 Meta would have received is a mock: the token and ids here are test values and
 nothing is ever sent -- an unmocked call fails the test.
 """
@@ -16,7 +16,7 @@ from urllib3 import exceptions as url_exc
 
 from bookings.booking_service import record_parent_confirmation
 from bookings.models import ParentConfirmation
-from bookings.tests_booking import NOW
+from bookings.tests_booking import DAY, NOW
 
 from .formatting import whatsapp_message
 from .models import (
@@ -34,9 +34,10 @@ from .providers.base import OutgoingMessage
 from .providers.meta import MetaCloudProvider
 from .rendering import message_values, placeholders
 from .safety import SendBlock, blocks_sending, configuration_problems, sending_block, sending_block_for_all
+from . import sending
 from .sending import SendOutcome, send_message
 from .tests_sending import SENDING
-from .tests_webhooks import SECRET, T1, T2, T3, TOKEN as VERIFY_TOKEN, WebhookTestCase, callback, status
+from .tests_planning import CommunicationTestCase
 
 ACCESS_TOKEN = 'EAAtesttoken' + 'x' * 40
 PHONE_NUMBER_ID = '123456789012345'
@@ -48,8 +49,6 @@ CONFIGURED = dict(
     COMMUNICATIONS_META_API_VERSION='v25.0',
     COMMUNICATIONS_META_TEMPLATE_LANGUAGE='en',
     COMMUNICATIONS_META_PARAMETER_FORMAT='named',
-    COMMUNICATIONS_META_APP_SECRET=SECRET,
-    COMMUNICATIONS_META_VERIFY_TOKEN=VERIFY_TOKEN,
 )
 THROUGH_META = {**SENDING, 'COMMUNICATIONS_WHATSAPP_PROVIDER': 'meta', **CONFIGURED}
 SEND_URL = f'https://graph.facebook.com/v25.0/{PHONE_NUMBER_ID}/messages'
@@ -59,14 +58,12 @@ BODIES = {key: body for key, _type, _step, _name, body in TEMPLATES}
 class Answer:
     """A response as ``requests`` hands it back."""
 
-    def __init__(self, status_code, body=None):
+    def __init__(self, status_code, body=None, *, raw=None):
         self.status_code = status_code
-        self._body = body
+        self.content = raw if raw is not None else (b'' if body is None else json.dumps(body).encode())
 
-    def json(self):
-        if self._body is None:
-            raise ValueError('not JSON')
-        return self._body
+    def json(self, **kwargs):
+        return json.loads(self.content, **kwargs)
 
 
 def accepted(wamid='wamid.TEST1', **extra):
@@ -184,7 +181,7 @@ class MappingTests(SimpleTestCase):
             (dict(variables={**outgoing().variables, 'bde_name': '   '}), 'No value for bde_name.'),
             (dict(provider_ref={'parameters': ['demo_date', 'unknown']}), 'Parameters not in the template: unknown.'),
             (dict(provider_ref={'parameters': ['demo_date']}), 'Placeholders the parameters leave out: demo_time, bde_name.'),
-            (dict(provider_ref={'parameter_format': 'carrier-pigeon'}), "Unknown parameter format 'carrier-pigeon'."),
+            (dict(provider_ref={'parameter_format': 'carrier-pigeon'}), 'The Meta parameter format must be named or positional.'),
             (dict(provider_ref={'parameters': 'demo_date'}), 'not a list of placeholder names'),
             (dict(provider_ref=['name']), 'not an object'),
         )
@@ -270,10 +267,10 @@ class SendTests(SimpleTestCase):
         self.request.side_effect = list(results) if results else AssertionError('an unprogrammed call to Meta')
         return MetaCloudProvider().send(message or outgoing(), timeout=timeout)
 
-    def test_an_accepted_message_is_queued_with_its_id(self):
+    def test_an_accepted_message_is_sent_with_its_id(self):
         result = self.send(accepted('wamid.OK', message_status='accepted'))
         self.assertEqual((result.accepted, result.status, result.provider_message_id),
-                         (True, MessageStatus.QUEUED, 'wamid.OK'))
+                         (True, MessageStatus.SENT, 'wamid.OK'))
 
     def test_the_call_is_made_as_meta_documents_it(self):
         self.send(accepted())
@@ -297,7 +294,7 @@ class SendTests(SimpleTestCase):
             with self.subTest(code=code):
                 result = self.send(refused(code, details='nope'))
                 self.assertEqual((result.accepted, result.error_code, result.retryable), (False, str(code), False))
-        self.assertIn('nope', result.error_message)
+        self.assertEqual(result.error_message, 'Meta refused the send.')
 
     def test_a_refusal_of_the_moment_is_retryable(self):
         for code in (4, 17, 613, 80007, 130429, 131000, 131016, 131056, 133004, 2494100):
@@ -325,11 +322,12 @@ class SendTests(SimpleTestCase):
 
     def test_an_unknown_code_on_a_client_error_is_final(self):
         result = self.send(refused(99999, status_code=400))
-        self.assertEqual((result.error_code, result.retryable), ('99999', False))
+        self.assertEqual((result.error_code, result.retryable), ('META_ERROR', False))
 
-    def test_an_error_object_without_a_code_still_fails_with_a_code(self):
-        result = self.send(Answer(400, {'error': {'message': 'odd'}}))
-        self.assertEqual((result.accepted, result.error_code), (False, 'META_ERROR'))
+    def test_an_error_object_without_a_valid_code_is_ambiguous(self):
+        for code in (None, True, {}, '04', '1e0', '+971501234567', ACCESS_TOKEN):
+            with self.subTest(code_type=type(code).__name__), self.assertRaises(meta_api.MetaApiError):
+                self.send(refused(code))
 
     def test_a_429_with_no_body_is_retryable_and_other_client_errors_final(self):
         self.assertEqual((self.send(Answer(429)).error_code, self.send(Answer(429)).retryable), ('HTTP_429', True))
@@ -341,6 +339,17 @@ class SendTests(SimpleTestCase):
     def test_nothing_that_may_have_reached_meta_is_ever_a_refusal(self):
         cases = (
             Answer(500), Answer(502, {'html': 'bad gateway'}), Answer(408), Answer(302),
+            refused(2, status_code=408), refused(2, status_code=302), refused(2, status_code=200),
+            Answer(429, raw=b'<html>unreadable</html>'), Answer(400, {'error': 'unreadable'}),
+            Answer(200, {'messages': [{'id': 'first'}, {'id': 'second'}]}),
+            Answer(200, {'messages': [{'id': 'maybe'}], 'success': False}),
+            Answer(200, {'messages': [{'id': 'maybe'}], 'errors': [{'code': 2}]}),
+            Answer(200, {'messages': [{}, {'id': 'second'}], 'error': {'code': 2}}),
+            Answer(429, {'messages': [{}, {'id': 'second'}], 'error': {'code': 2}}),
+            Answer(400, {'message_id': 'conflict', 'error': {'code': 2}}),
+            Answer(429, {'error': {'code': 2}}),
+            Answer(429, {'success': True, 'error': {'code': 2, 'message': 'Too many requests'}}),
+            accepted('id', message_status='failed'), accepted('id', error={'code': 2}),
             Answer(200), Answer(200, {'messages': []}), Answer(200, {'messages': [{}]}),
             Answer(200, {'messages': [{'id': ''}]}), Answer(200, {'messages': 'x'}), Answer(200, ['not', 'a', 'dict']),
             requests.exceptions.ReadTimeout(), requests.exceptions.ChunkedEncodingError(), dropped_mid_call(),
@@ -356,21 +365,29 @@ class SendTests(SimpleTestCase):
                 result = self.send(failure)
                 self.assertEqual((result.accepted, result.error_code, result.retryable), (False, 'NETWORK_ERROR', True))
 
-    def test_the_access_token_never_appears_in_an_error_or_a_log(self):
-        leaked = refused(190, message=f'Invalid OAuth access token {ACCESS_TOKEN}', details=f'token={ACCESS_TOKEN}')
-        with self.assertLogs('communications.providers.meta', 'ERROR') as logs:
-            result = self.send(leaked)
-        self.assertNotIn(ACCESS_TOKEN, result.error_message)
-        self.assertIn('***', result.error_message)
-        self.assertNotIn(ACCESS_TOKEN, ' '.join(logs.output))
-
-    def test_neither_the_number_nor_the_text_is_logged(self):
+    def test_unknown_numeric_codes_never_enter_logs_or_diagnostics(self):
+        phone = '6580000000'
         with self.assertLogs('communications.providers.meta', 'WARNING') as logs:
-            self.send(refused(131056))
+            for code in (phone, int(phone), '9999999999'):
+                result = self.send(refused(code), message=outgoing(to=phone))
+                self.assertEqual((result.error_code, result.retryable), ('META_ERROR', False))
+        self.assertNotIn(phone, '\n'.join(logs.output))
+        self.assertNotIn('9999999999', '\n'.join(logs.output))
+
+    def test_provider_details_and_recipient_data_never_reach_send_logs_or_stored_errors(self):
+        phone, body = '971501234567', 'Your private message body'
+        private = f'{phone} {body} {ACCESS_TOKEN}'
+        with self.assertLogs('communications.providers.meta', 'WARNING') as logs:
+            result = self.send(refused(190, message=private, details=private), message=outgoing(text=body))
+            self.send(refused(131056, message=private, details=private))
             self.send(connect_failure())
-        joined = ' '.join(logs.output)
-        self.assertNotIn('971501234567', joined)
-        self.assertNotIn('Hi Sir', joined)
+        with self.assertRaises(meta_api.MetaApiError) as invalid:
+            self.send(refused(private, message=private))
+        for value in (phone, body, ACCESS_TOKEN):
+            self.assertNotIn(value, result.error_message)
+            self.assertNotIn(value, ' '.join(logs.output))
+            self.assertNotIn(value, str(invalid.exception))
+        self.assertIn('code 190', ' '.join(logs.output))
 
     def test_a_message_that_cannot_be_mapped_is_final_and_never_reaches_meta(self):
         result = self.send(message=outgoing(variables={}))
@@ -442,16 +459,6 @@ class ConfigurationTests(SimpleTestCase):
                                   'COMMUNICATIONS_META_ACCESS_TOKEN': ''}):
             self.assertEqual(configuration_problems(), [])
 
-    def test_missing_webhook_secrets_are_reported_but_never_hold_sending_back(self):
-        for missing in ('COMMUNICATIONS_META_APP_SECRET', 'COMMUNICATIONS_META_VERIFY_TOKEN'):
-            with self.subTest(missing=missing), override_settings(**{**THROUGH_META, missing: ''}):
-                [(check_id, problem)] = configuration_problems()
-                self.assertEqual(check_id, 'communications.W005')
-                self.assertIn('Delivery status webhooks', problem)
-                self.assertIn(missing, problem)
-                self.assertFalse(blocks_sending(check_id))
-                self.assertIsNone(sending_block_for_all())
-
     def test_sending_off_comes_first_and_the_recipient_is_still_checked(self):
         with override_settings(**{**THROUGH_META, 'COMMUNICATIONS_SENDING_ENABLED': False}):
             self.assertEqual(sending_block('+971501234567'), SendBlock.SENDING_DISABLED)
@@ -462,7 +469,7 @@ class ConfigurationTests(SimpleTestCase):
 
 
 @override_settings(**THROUGH_META)
-class FlowTestCase(WebhookTestCase):
+class FlowTestCase(CommunicationTestCase):
     """A booking taken all the way through the real provider, Meta's answers mocked."""
 
     def setUp(self):
@@ -480,14 +487,14 @@ class FlowTestCase(WebhookTestCase):
             pk=booking.communication_messages.get(template__step=Step.ACKNOWLEDGEMENT).pk)
 
 
-class BookingToDeliveryTests(FlowTestCase):
-    def test_a_booking_s_acknowledgement_goes_out_as_its_approved_template_and_is_tracked_to_read(self):
+class BookingToAcceptanceTests(FlowTestCase):
+    def test_a_bookings_acknowledgement_is_recorded_as_sent_on_acceptance(self):
         booking = self.book()
         ack = self.ack(booking)
         self.assertEqual(ack.status, MessageStatus.PENDING)
         self.program(accepted('wamid.FLOW1', message_status='accepted'))
 
-        self.assertEqual(send_message(ack.pk, now=NOW).outcome, SendOutcome.QUEUED)
+        self.assertEqual(send_message(ack.pk, now=NOW).outcome, SendOutcome.SENT)
 
         [call] = self.request.call_args_list
         template = call.kwargs['json']['template']
@@ -500,14 +507,15 @@ class BookingToDeliveryTests(FlowTestCase):
         self.assertEqual(sent['bde_name'], self.bde.full_name)
         ack = self.ack(booking)
         self.assertEqual((ack.status, ack.provider, ack.provider_message_id, ack.task.resolution),
-                         (MessageStatus.QUEUED, 'meta', 'wamid.FLOW1', TaskResolution.ACCEPTED))
-        self.assertEqual(ack.attempts.get().outcome, 'ACCEPTED')
-
-        # Meta's callbacks, signed, move it along.
-        self.assertEqual(self.post(callback(status('wamid.FLOW1', 'sent', T1))).status_code, 200)
-        self.post(callback(status('wamid.FLOW1', 'delivered', T2), status('wamid.FLOW1', 'read', T3)))
-        ack = self.ack(booking)
-        self.assertEqual((ack.status, ack.task.resolution), (MessageStatus.READ, TaskResolution.SENT))
+                         (MessageStatus.SENT, 'meta', 'wamid.FLOW1', TaskResolution.SENT))
+        attempt = ack.attempts.get()
+        self.assertEqual((attempt.outcome, attempt.provider_message_id, attempt.finished_at),
+                         ('ACCEPTED', 'wamid.FLOW1', ack.sent_at))
+        self.assertIsNotNone(ack.sent_at)
+        self.assertIsNone(ack.queued_at)
+        self.assertFalse(ack.status_events.exists())
+        self.assertEqual(send_message(ack.pk, now=NOW).outcome, SendOutcome.NOT_PENDING)
+        self.request.assert_called_once()
 
     def test_a_diagnostic_goes_through_its_own_template(self):
         booking = self.book('DIAGNOSTIC')
@@ -536,19 +544,19 @@ class BookingToDeliveryTests(FlowTestCase):
 class FailureFlowTests(FlowTestCase):
     def test_a_rate_limit_is_retried_after_a_minute_and_then_goes(self):
         ack = self.ack(self.book())
-        self.program(refused(130429, message='(#130429) Rate limit hit'), accepted('wamid.LATER'))
+        self.program(refused(130429, status_code=429, message='(#130429) Rate limit hit'), accepted('wamid.LATER'))
         self.assertEqual(send_message(ack.pk, now=NOW).outcome, SendOutcome.RETRYING)
         ack = self.ack(self.book_of(ack))
         self.assertEqual((ack.status, ack.attempt_count, ack.failure_code), (MessageStatus.PENDING, 1, '130429'))
         self.assertEqual(ack.next_attempt_at, NOW + timedelta(minutes=1))
         # Not before it is due: no second call.
         self.assertEqual(send_message(ack.pk, now=NOW + timedelta(seconds=30)).outcome, SendOutcome.NOT_DUE)
-        self.assertEqual(send_message(ack.pk, now=NOW + timedelta(minutes=1)).outcome, SendOutcome.QUEUED)
+        self.assertEqual(send_message(ack.pk, now=NOW + timedelta(minutes=1)).outcome, SendOutcome.SENT)
         ack = self.ack(self.book_of(ack))
-        self.assertEqual((ack.status, ack.attempt_count, ack.provider_message_id), (MessageStatus.QUEUED, 2, 'wamid.LATER'))
+        self.assertEqual((ack.status, ack.attempt_count, ack.provider_message_id), (MessageStatus.SENT, 2, 'wamid.LATER'))
         self.assertEqual(self.request.call_count, 2)
 
-    def test_an_expired_token_is_tried_four_times_then_fails_with_meta_s_reason(self):
+    def test_an_expired_token_is_tried_four_times_then_fails_with_a_safe_diagnostic(self):
         ack = self.ack(self.book())
         self.program(*[refused(190, status_code=401, message='(#190) Error validating access token')] * 4)
         now = NOW
@@ -558,7 +566,7 @@ class FailureFlowTests(FlowTestCase):
                 now += timedelta(minutes=16)
         ack = self.ack(self.book_of(ack))
         self.assertEqual((ack.status, ack.attempt_count, ack.failure_code), (MessageStatus.FAILED, 4, '190'))
-        self.assertIn('Error validating access token', ack.failure_reason)
+        self.assertIn('Check the Meta credentials or template setup.', ack.failure_reason)
         self.assertNotIn(ACCESS_TOKEN, ack.failure_reason)
         self.assertEqual(ack.task.status, TaskStatus.OPEN)
 
@@ -576,6 +584,17 @@ class FailureFlowTests(FlowTestCase):
         self.assertEqual((ack.status, ack.failure_code, ack.attempt_count), (MessageStatus.FAILED, '131026', 1))
         self.assertFalse(ack.is_delivery_failure)
 
+    def test_http_429_with_a_permanent_graph_refusal_is_never_retried(self):
+        ack = self.ack(self.book())
+        self.program(refused(131026, status_code=429, details='Message undeliverable'))
+        self.assertEqual(send_message(ack.pk, now=NOW).outcome, SendOutcome.FAILED)
+        ack.refresh_from_db()
+        self.assertEqual((ack.status, ack.failure_code, ack.provider_message_id, ack.next_attempt_at),
+                         (MessageStatus.FAILED, '131026', '', None))
+        self.assertFalse(ack.attempts.get().retryable)
+        self.assertEqual(send_message(ack.pk, now=NOW + timedelta(minutes=15)).outcome, SendOutcome.NOT_PENDING)
+        self.request.assert_called_once()
+
     def test_a_timeout_is_an_unknown_outcome_and_never_sent_again(self):
         ack = self.ack(self.book())
         self.program(requests.exceptions.ReadTimeout())
@@ -590,17 +609,85 @@ class FailureFlowTests(FlowTestCase):
         ack = self.ack(self.book())
         self.program(connect_failure(), accepted('wamid.NET'))
         self.assertEqual(send_message(ack.pk, now=NOW).outcome, SendOutcome.RETRYING)
-        self.assertEqual(send_message(ack.pk, now=NOW + timedelta(minutes=1)).outcome, SendOutcome.QUEUED)
+        self.assertEqual(send_message(ack.pk, now=NOW + timedelta(minutes=1)).outcome, SendOutcome.SENT)
 
-    def test_a_delivery_failure_reported_by_webhook_keeps_metas_reason(self):
+    def test_an_ambiguous_response_needs_review_and_is_never_retried(self):
+        cases = (
+            Answer(204),
+            Answer(200, raw=b'{'),
+            accepted(''),
+            accepted('bad\ud800id'),
+            accepted('id\x00'),
+            accepted(42),
+            accepted('x' * (Message._meta.get_field('provider_message_id').max_length + 1)),
+            Answer(200, {'messages': [{}, {'id': 'maybe'}], 'error': {'code': 4}}),
+            refused(2, status_code=408),
+            refused(2, status_code=302),
+            refused(2, status_code=504),
+            Answer(429, {'messages': [{'id': 'maybe'}], 'error': {'code': 4}}),
+        )
+        for index, answer in enumerate(cases):
+            with self.subTest(case=index, http_status=answer.status_code):
+                self.request.reset_mock()
+                ack = self.ack(self.book(day=DAY + timedelta(days=index // 2)))
+                self.program(answer)
+                self.assertEqual(send_message(ack.pk, now=NOW).outcome, SendOutcome.UNKNOWN)
+                ack.refresh_from_db()
+                self.assertEqual((ack.status, ack.failure_code, ack.provider_message_id, ack.sent_at,
+                                  ack.next_attempt_at),
+                                 (MessageStatus.FAILED, OUTCOME_UNKNOWN, '', None, None))
+                self.assertEqual(ack.attempts.get().outcome, 'UNKNOWN')
+                self.assertEqual(send_message(ack.pk, now=NOW + timedelta(minutes=15)).outcome, SendOutcome.NOT_PENDING)
+                self.request.assert_called_once()
+
+    def test_duplicate_json_fields_and_nested_contradictions_are_never_resent(self):
+        responses = (
+            Answer(503, raw=b'{"success":true,"success":false,"error":{"code":2,"message":"Later"}}'),
+            Answer(400, raw=b'{"error":{"code":131026,"message":"Refused"},"error":{"code":2,"message":"Later"}}'),
+            Answer(429, raw=b'{"error":{"code":131026,"code":2,"message":"Later"}}'),
+            Answer(200, raw=b'{"messages":[{"id":"first","id":"second"}]}'),
+            Answer(200, raw=b'{"messages":[],"messages":[{"id":"second"}]}'),
+            Answer(200, raw=b'{"messages":[{"id":"might-have-sent","success":false}]}'),
+            Answer(429, raw=b'{"error":{"code":2,"message":"Later","extra":NaN}}'),
+        )
+        for index, response in enumerate(responses):
+            with self.subTest(response=index):
+                self.request.reset_mock()
+                ack = self.ack(self.book(day=DAY + timedelta(days=index // 2)))
+                self.program(response)
+                self.assertEqual(send_message(ack.pk, now=NOW).outcome, SendOutcome.UNKNOWN)
+                ack.refresh_from_db()
+                self.assertEqual((ack.failure_code, ack.provider_message_id, ack.next_attempt_at),
+                                 (OUTCOME_UNKNOWN, '', None))
+                self.assertEqual(ack.attempts.get().outcome, 'UNKNOWN')
+                self.assertEqual(send_message(ack.pk, now=NOW + timedelta(minutes=15)).outcome, SendOutcome.NOT_PENDING)
+                self.request.assert_called_once()
+
+    def test_a_worker_that_stops_after_meta_accepts_never_resends_the_claim(self):
         ack = self.ack(self.book())
-        self.program(accepted('wamid.FAILS'))
-        send_message(ack.pk, now=NOW)
-        errors = [{'code': 131026, 'title': 'Message undeliverable', 'error_data': {'details': 'Not a WhatsApp user'}}]
-        self.post(callback(status('wamid.FAILS', 'failed', T1, errors=errors)))
-        ack = self.ack(self.book_of(ack))
-        self.assertEqual((ack.status, ack.failure_code, ack.is_delivery_failure), (MessageStatus.FAILED, '131026', True))
-        self.assertIn('Permanent delivery failure', ack.failure_reason)
+        self.program(accepted('opaque-id'))
+        with mock.patch.object(sending, '_finish', side_effect=SystemExit), self.assertRaises(SystemExit):
+            send_message(ack.pk, now=NOW)
+        self.request.assert_called_once()
+        ack.refresh_from_db()
+        self.assertEqual((ack.status, ack.claimed_at, ack.provider_message_id, ack.sent_at),
+                         (MessageStatus.PENDING, NOW, '', None))
+        self.assertFalse(ack.attempts.exists())
+        self.assertEqual(sending.recover_stuck_sends(now=NOW + timedelta(minutes=6)), [ack.pk])
+        ack.refresh_from_db()
+        self.assertEqual((ack.failure_code, ack.claimed_at, ack.provider_message_id, ack.sent_at),
+                         (OUTCOME_UNKNOWN, None, '', None))
+        self.assertEqual(ack.attempts.get().outcome, 'UNKNOWN')
+        self.assertEqual(send_message(ack.pk, now=NOW + timedelta(minutes=7)).outcome, SendOutcome.NOT_PENDING)
+        self.request.assert_called_once()
+
+    def test_a_provider_id_is_opaque_and_may_fill_the_database_field(self):
+        ack = self.ack(self.book())
+        provider_id = 'opaque-/' + 'x' * (Message._meta.get_field('provider_message_id').max_length - 8)
+        self.program(accepted(provider_id))
+        self.assertEqual(send_message(ack.pk, now=NOW).outcome, SendOutcome.SENT)
+        ack.refresh_from_db()
+        self.assertEqual(ack.provider_message_id, provider_id)
 
     def test_unconfigured_credentials_leave_the_message_pending_and_unsent(self):
         ack = self.ack(self.book())

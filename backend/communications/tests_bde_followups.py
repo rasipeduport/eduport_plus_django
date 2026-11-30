@@ -144,7 +144,7 @@ class ConfirmationTests(FollowUpTestCase):
         request = followups.row(item, due + HOUR)['request']
         self.assertEqual(datetime.fromisoformat(request.pop('sent_at')), due + HOUR)
         self.assertEqual(request, {
-            'status': 'SENT', 'status_label': 'Sent', 'channel': 'MANUAL_WHATSAPP',
+            'status': 'SENT', 'status_label': 'Sent manually', 'channel': 'MANUAL_WHATSAPP',
             'channel_label': 'WhatsApp (sent manually)',
             'sent_by': {'id': str(self.bde.pk), 'full_name': self.bde.full_name},
         })

@@ -539,12 +539,6 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'communications.tasks.purge_communication_events',
         'schedule': crontab(minute='40', hour='3'),
     },
-    # WhatsApp statuses that came before their message's id was recorded.
-    'reconcile-whatsapp-statuses': {
-        'task': 'communications.tasks.reconcile_status_updates',
-        'schedule': crontab(minute='4-59/5'),
-        'options': {'expires': 240},
-    },
     # Tutor Earnings (earnings.ledger): every 10 minutes the eligible classes
     # with no earning yet are priced and added to the ledger -- each once,
     # ever. A tick no worker takes in time expires; nothing runs while
@@ -622,12 +616,6 @@ except ValueError:
 # Tests only: apply each communication event as it is recorded, in a savepoint
 # of the business transaction (communications.outbox). Never set in a deployment.
 COMMUNICATIONS_OUTBOX_INLINE = False
-# Meta delivery-status webhook (communications.webhooks): the app secret signs
-# POST callbacks, and the verify token authenticates the GET subscription check.
-# Read both from the platform's secret store.
-# Stripped: a trailing newline pasted with a secret would make every signature fail without a word.
-COMMUNICATIONS_META_APP_SECRET = env('COMMUNICATIONS_META_APP_SECRET', default='').strip()
-COMMUNICATIONS_META_VERIFY_TOKEN = env('COMMUNICATIONS_META_VERIFY_TOKEN', default='').strip()
 # Sending through Meta's WhatsApp Cloud API (COMMUNICATIONS_WHATSAPP_PROVIDER=meta,
 # communications.providers.meta). The access token is a System User token and
 # the phone number id the sending number's -- both from the platform's secret

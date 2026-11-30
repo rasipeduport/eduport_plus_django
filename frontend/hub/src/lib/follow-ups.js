@@ -2,7 +2,7 @@
 // contracts (backend communications.followups, bookings.bde_activity) as the Hub
 // uses them. The API scopes both to the signed-in BDE's own leads and enforces
 // every rule; this only labels what it returns.
-import { callReminder } from '@/lib/communications';
+import { callReminder, messageStatus } from '@/lib/communications';
 import { bookingTypeLabel, slotLabel } from '@/lib/enquiries';
 import { TOKEN_AMOUNT, wholeAed } from '@/lib/payments';
 
@@ -35,12 +35,9 @@ export const FOLLOW_UP_STATE_VARIANTS = {
 
 // Where the parent's confirmation request stands, once they were asked.
 const REQUEST_STATES = {
-  WAITING: 'on its way',
-  PENDING: 'on its way',
-  QUEUED: 'on its way',
+  PENDING: 'is pending',
   SENT: 'sent',
-  DELIVERED: 'delivered',
-  READ: 'read',
+  NEEDS_REVIEW: 'needs review',
   FAILED: 'failed: call the parent',
   CANCELLED: 'not sent',
 };
@@ -85,7 +82,7 @@ export function followUpTask(followUp, now = Date.now()) {
         return 'Confirmation request sent manually from WhatsApp. Record the parent’s answer.';
       }
       return followUp.request && !followUp.actions?.mark_request_sent
-        ? `Confirmation request ${REQUEST_STATES[followUp.request.status] ?? followUp.request.status_label.toLowerCase()}. Record the parent’s answer.`
+        ? `Confirmation request ${REQUEST_STATES[messageStatus(followUp.request)]}. Record the parent’s answer.`
         : 'Send the confirmation request from WhatsApp, mark it as sent, then record the parent’s answer.';
     case 'PRE_ACTIVITY_CALL':
       return (

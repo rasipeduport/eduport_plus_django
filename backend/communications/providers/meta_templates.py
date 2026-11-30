@@ -93,7 +93,7 @@ def template_ref(template_key, version, body, provider_ref=None):
         raise TemplateMappingError('The template\'s Meta settings are not an object.')
     parameter_format = ref.get('parameter_format') or settings.COMMUNICATIONS_META_PARAMETER_FORMAT
     if parameter_format not in PARAMETER_FORMATS:
-        raise TemplateMappingError(f'Unknown parameter format {parameter_format!r}.')
+        raise TemplateMappingError('The Meta parameter format must be named or positional.')
     parameters = ref.get('parameters')
     if parameters is None:
         parameters = placeholders(body)
@@ -112,6 +112,8 @@ def template_ref(template_key, version, body, provider_ref=None):
             raise TemplateMappingError(f'Not a Meta parameter name (lower-case letters and underscores): {", ".join(bad)}.')
     name = ref.get('name') or default_name(template_key, version)
     language = ref.get('language') or settings.COMMUNICATIONS_META_TEMPLATE_LANGUAGE
+    if not isinstance(language, str) or not LANGUAGE_CODE.fullmatch(language):
+        raise TemplateMappingError('The template must use a valid Meta language code.')
     return TemplateRef(name=name, language=language, parameter_format=parameter_format, parameters=tuple(parameters))
 
 

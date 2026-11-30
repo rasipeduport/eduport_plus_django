@@ -1,6 +1,6 @@
 # Eduport Plus outgoing-only WhatsApp setup
 
-This guide uses the seeded version 1 templates and default Django settings. The six automated bodies below come directly from the backend's Meta submission builder. The copy-ready request includes all six specifications. Live template approvals, account access, and webhook setup are **not verified with Meta**.
+This guide uses the seeded version 1 templates and default Django settings. The six automated bodies below come directly from the backend's Meta submission builder. The copy-ready request includes all six specifications. Live template approvals, account access, and sending are **not verified with Meta**.
 
 The backend uses the latest template version in its database. A later version defaults to a `_vN` name and can override the Meta name, language, parameter format, or parameter order. Compare the target environment's `python manage.py whatsapp_templates --json` output with the version 1 specification before submitting or approving templates. [Seeded wording](../backend/communications/prd_templates.py) · [Submission builder](../backend/communications/providers/meta_templates.py) · [Template commands](../backend/communications/management/commands/whatsapp_templates.py)
 
@@ -8,25 +8,13 @@ The backend uses the latest template version in its database. A later version de
 
 Hi,
 
-Could you help set up outgoing WhatsApp messaging for Eduport Plus? We need the production sending account, six approved templates, and signed delivery-status callbacks before we can run a restricted live test.
+Could you help set up outgoing WhatsApp messaging for Eduport Plus? We need the production sending account and six approved templates before we can run a restricted live test.
 
 ### WhatsApp Business details and access
 
 - Share the production WhatsApp Business Account ID (WABA ID), the Phone Number ID, and the registered WhatsApp business phone number with its country code. Please confirm that the number belongs to that WABA.
-- Identify the Meta app connected to the WABA and confirm who can configure its WhatsApp webhook.
+- Identify the Meta app connected to the WABA and confirm whether any other integrations share the app or its WABA subscription. This change leaves Meta-side configuration alone.
 - Provide a permanent System User Access Token with `whatsapp_business_messaging` and `whatsapp_business_management` and access to the specified app and WABA. Please share the token through our approved secure channel.
-- Share the Meta App Secret through the same secure channel. Eduport uses it only to verify webhook signatures. We will generate the webhook verify token and coordinate the matching value securely.
-
-### Delivery-status webhook
-
-Please configure and verify the Meta app's WhatsApp callback URL and confirm the app is subscribed to the production WABA with the `messages` field enabled.
-
-```text
-https://<production-api-domain>/api/communications/webhooks/whatsapp/
-```
-
-Meta uses the shared `messages` field for outgoing status callbacks and incoming messages. Eduport processes only `value.statuses[]` for Sent, Delivered, Read, and Failed, and ignores `value.messages[]`. Please confirm we can verify a signed status callback during the restricted live test. [Meta messages webhook reference](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/messages) · [Meta webhook setup](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/overview)
-
 ### Six automated templates
 
 Please create or verify the six entries below in WhatsApp Manager. For each one, confirm the exact name and locale, Meta-assigned category, current approval status, and the approved body and components. If an existing approved version differs, please send its full body, component details, and parameter mapping and samples so we can reconcile it before testing.
@@ -266,14 +254,7 @@ The settings below are read by Django. Set credentials in the deployment's appro
 |---|---|---|---|
 | `COMMUNICATIONS_META_WABA_ID` | Required for online approval checks and remote status or submission via `whatsapp_templates` | Empty | Lead supplies the numeric WABA ID. The dispatcher sends through the Phone Number ID. |
 
-### C. Delivery-status webhook
-
-| Variable | When needed | Default | Who provides it and what it does |
-|---|---|---|---|
-| `COMMUNICATIONS_META_APP_SECRET` | Required to verify signed status callback POSTs | Empty | Lead supplies the Meta app secret securely. The backend verifies the raw body against `X-Hub-Signature-256` using HMAC-SHA256. |
-| `COMMUNICATIONS_META_VERIFY_TOKEN` | Required for Meta's callback URL verification GET | Empty | Eduport generates a random string and configures the same value in Django and the Meta app. |
-
-Django starts with these WhatsApp settings empty. Missing webhook credentials affect webhook handling. Sending is independently governed by the provider, the sending switch, and recipient safety checks. [Settings and gates](../backend/communications/safety.py) · [Webhook verification](../backend/communications/webhooks.py)
+Django starts with these WhatsApp settings empty. Sending is governed by the provider, sending switch and recipient safety checks. [Settings and gates](../backend/communications/safety.py)
 
 ### Optional settings and fallback contacts
 
@@ -301,10 +282,6 @@ COMMUNICATIONS_RECIPIENT_ALLOWLIST=
 COMMUNICATIONS_META_ACCESS_TOKEN=
 COMMUNICATIONS_META_PHONE_NUMBER_ID=
 COMMUNICATIONS_META_WABA_ID=
-COMMUNICATIONS_META_APP_SECRET=
-
-# Generate and coordinate with the Meta app when setting up the callback.
-COMMUNICATIONS_META_VERIFY_TOKEN=
 
 # Defaults and optional central contact for leads with no owner BDE.
 COMMUNICATIONS_META_API_VERSION=v25.0
@@ -317,7 +294,7 @@ COMMUNICATIONS_FALLBACK_SENDER_PHONE=
 
 ### Restricted live test
 
-Replace every angle-bracket value before use. Populate the fallback fields if testing unowned leads. Otherwise leave them empty or use the approved central contact. Only enable sending after the readiness and webhook checks below.
+Replace every angle-bracket value before use. Populate the fallback fields if testing unowned leads. Otherwise leave them empty or use the approved central contact. Only enable sending after the readiness and allow-list checks below.
 
 ```dotenv
 COMMUNICATIONS_WHATSAPP_PROVIDER=meta
@@ -328,8 +305,6 @@ COMMUNICATIONS_RECIPIENT_ALLOWLIST=+<TEST_RECIPIENT_1_DIGITS>,+<TEST_RECIPIENT_2
 COMMUNICATIONS_META_ACCESS_TOKEN=<SYSTEM_USER_ACCESS_TOKEN>
 COMMUNICATIONS_META_PHONE_NUMBER_ID=<PHONE_NUMBER_ID>
 COMMUNICATIONS_META_WABA_ID=<WABA_ID>
-COMMUNICATIONS_META_APP_SECRET=<META_APP_SECRET>
-COMMUNICATIONS_META_VERIFY_TOKEN=<GENERATED_VERIFY_TOKEN>
 
 COMMUNICATIONS_META_API_VERSION=v25.0
 COMMUNICATIONS_META_TEMPLATE_LANGUAGE=en
@@ -343,11 +318,11 @@ COMMUNICATIONS_FALLBACK_SENDER_PHONE=
 
 1. Apply the regular release migration, including `communications.0011_retire_inbound_messages`. It detaches the archived reply table’s outgoing-message foreign key and removes its Django model from migration state. It retains the table and all rows. Restoring that foreign key on rollback requires the referenced outgoing-message IDs to still exist. [Migration](../backend/communications/migrations/0011_retire_inbound_messages.py)
 2. Set `COMMUNICATIONS_WHATSAPP_PROVIDER=meta` and the credentials in the appropriate environment while keeping `COMMUNICATIONS_SENDING_ENABLED=False` and unrestricted sending disabled. Update the environment for the backend, worker, and beat through the regular release process.
-3. Set the callback URL and matching verify token in the Meta app, enable its `messages` webhook field, and subscribe the app to the production WABA. Confirm the URL challenge before enabling sending. Verify the first signed status callback during the restricted test. The app secret validates the POST, and the verify token authenticates the GET challenge.
+3. Eduport confirms acceptance from the send response. Django requires no callback URL, app secret or verify token for this feature. Establish ownership and dependencies before considering any changes to the Meta app or WABA subscription. Shared use has not been verified.
 4. Inspect `python manage.py whatsapp_templates --json` locally. Run `python manage.py whatsapp_templates --status` or online `python manage.py whatsapp_check` once authorized with credentials. The check requires six approved name and language matches. `--offline` makes no Meta calls. The optional `whatsapp_templates --submit` writes missing automated entries to the WABA. It skips existing entries with a reported status, even if pending or rejected. Only submit with explicit approval from the account owner.
 5. Verify the allow-list and check the backlog before enabling the restricted test. Due allow-listed messages can dispatch when sending resumes if their windows are still open. Once checks pass, authorize a test booking under each type and verify the acknowledgement, BDE manual request, confirmed message, and after-activity message. Leave unrestricted sending disabled throughout the test.
-6. Confirm the Hub shows Meta acceptance as **Queued** with a provider message ID. Check the signed **Sent**, **Delivered**, and **Read** callbacks as Meta reports them. Use the isolated callback tests to verify **Failed** and that a mixed payload records the status while ignoring the reply. Confirm the Hub exposes outgoing history and manual confirmation actions.
-7. Confirm retry and recipient safeguards. Definite retryable refusals can retry after 1, 5, and 15 minutes inside the sending window. A delivery failure after acceptance and a send with an unknown outcome are ineligible for automatic resend. Confirm off-list recipients never reach the provider.
+6. Confirm that the Hub shows **Sent ✓** once Meta accepts the request with a valid message ID. Confirm that an actual test recipient received each message independently on their test phone. Verify that the Hub preserves outgoing history and attributes manual confirmation requests to the person who marked them.
+7. Confirm retry and recipient safeguards. Definite retryable refusals can retry after 1, 5, and 15 minutes inside the sending window. **Needs review** means the outcome is ambiguous and the dispatcher will never resend it automatically. Confirm off-list recipients never reach the provider.
 8. Run the Django communications tests, Django migration drift check, and the Hub booking and access tests. Keep local test results separate from the live Meta checks and record any baseline failures when comparing the branch.
 
-Automated tests exercise the Meta sender, template commands, and status callbacks with mocks. A passing local check does not establish a production subscription, template approval, or live delivery. [Django message and template tests](../backend/communications/tests_meta_commands.py) · [Webhook tests](../backend/communications/tests_webhooks.py) · [Hub booking tests](../frontend/hub/tests/bookings/run.mjs) · [Operations guide](whatsapp-messaging-setup.md)
+Automated tests mock the Meta API and exercise template commands, acceptance, refusals and unknown outcomes. The release retains historic delivery-status tables and rows without collecting new callbacks. Local tests establish code behaviour. Verify production approvals, acceptance and test-phone receipt during the authorized rollout. [Meta sender tests](../backend/communications/tests_meta.py) · [Template command tests](../backend/communications/tests_meta_commands.py) · [Hub booking tests](../frontend/hub/tests/bookings/run.mjs) · [Operations guide](whatsapp-messaging-setup.md)

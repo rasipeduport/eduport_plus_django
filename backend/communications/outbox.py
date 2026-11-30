@@ -67,7 +67,7 @@ from collections import Counter
 from datetime import timedelta
 
 from django.conf import settings
-from django.db import DatabaseError, connection, transaction
+from django.db import DatabaseError, IntegrityError, connection, transaction
 from django.db.models import Count, Exists, Min, OuterRef
 from django.utils import timezone
 
@@ -309,14 +309,19 @@ def apply_ready_for(booking, limit=10):
     Returns how many were applied.
     """
     applied = 0
-    try:
-        for _ in range(limit):
+    for _ in range(limit):
+        event = None
+        try:
             event = claim_next(streams=[booking_stream(booking)])
             if event is None:
                 break
             applied += apply_claimed(event) == Outcome.DONE
-    except Exception:  # Communication never fails the request: the job applies it later.
-        logger.exception('Communication events of booking %s could not be applied now; left for the job.', booking.pk)
+        except Exception as exc:  # Communication never fails the request: the job applies it later.
+            if event is None:
+                logger.error('Communication event claim failed (%s).', _error_category(exc))
+            else:
+                logger.error('Communication event %s could not be applied (%s).', event.pk, _error_category(exc))
+            break
     return applied
 
 
@@ -333,21 +338,26 @@ def run(now=None, limit=RUN_BATCH, time_budget=RUN_TIME_BUDGET):
         recovered = len(recover_stuck(now))
         if recovered:
             summary['recovered'] = recovered
-    except Exception:  # Recovery never stops the run.
+    except Exception as exc:  # Recovery never stops the run.
         summary['errors'] += 1
-        logger.exception('Communication events: stuck claims could not be taken back.')
+        logger.error('Communication event claim recovery failed (%s).', _error_category(exc))
     for _ in range(limit):
         if time.monotonic() - started > time_budget:
             summary['stopped_early'] = 1
             break
-        event = claim_next(now)
+        try:
+            event = claim_next(now)
+        except Exception as exc:  # Leave unclaimed events for the next run.
+            summary['errors'] += 1
+            logger.error('Communication event claim failed (%s).', _error_category(exc))
+            break
         if event is None:
             break
         try:
             summary[apply_claimed(event)] += 1
-        except Exception:  # Its claim stays; recover_stuck takes it back.
+        except Exception as exc:  # Its claim stays; recover_stuck takes it back.
             summary['errors'] += 1
-            logger.exception('Communication event %s could not be applied or recorded.', event.pk)
+            logger.error('Communication event %s could not be applied or recorded (%s).', event.pk, _error_category(exc))
     result = dict(summary)
     if result:
         logger.info('Communication events: %s', result)
@@ -450,8 +460,9 @@ def _apply(event):
         with transaction.atomic():
             apply_event(event)
     except Exception as exc:
-        logger.exception('Communication event %s (%s) failed on attempt %s.', event.pk, event.kind, event.attempts)
-        return _failed(event, _describe(exc), timezone.now())
+        category = _error_category(exc)
+        logger.error('Communication event %s failed (%s).', event.pk, category)
+        return _failed(event, category, timezone.now())
     event.status = EventStatus.DONE
     event.processed_at = timezone.now()
     event.last_error = ''
@@ -470,8 +481,8 @@ def _record_commit_failure(event, exc):
     alone: SKIPPED. If even recording fails the claim stays and recover_stuck
     takes it back, as for a processor that died: ``exc`` is raised again.
     """
-    logger.warning('Communication event %s (%s): its transaction failed on attempt %s -- %s',
-                   event.pk, event.kind, event.attempts, _describe(exc))
+    category = _error_category(exc)
+    logger.warning('Communication event %s transaction failed (%s).', event.pk, category)
     try:
         with transaction.atomic():
             _set_lock_timeout()
@@ -480,10 +491,10 @@ def _record_commit_failure(event, exc):
             ).first()
             if locked is None:
                 return Outcome.SKIPPED
-            return _failed(locked, _describe(exc), timezone.now())
-    except DatabaseError:
-        logger.exception('Communication event %s: the failed attempt could not be recorded; '
-                         'stuck-claim recovery takes it back.', event.pk)
+            return _failed(locked, category, timezone.now())
+    except DatabaseError as recording_error:
+        logger.error('Communication event %s failure could not be recorded (%s).', event.pk,
+                     _error_category(recording_error))
         raise exc
 
 
@@ -508,7 +519,7 @@ def _failed(event, error, now):
     if event.attempts >= MAX_ATTEMPTS:
         event.status = EventStatus.FAILED
         outcome = Outcome.FAILED
-        logger.error('Communication event %s (%s) FAILED after %s attempts.', event.pk, event.kind, event.attempts)
+        logger.error('Communication event %s exhausted retries (%s).', event.pk, error)
     else:
         event.status = EventStatus.PENDING
         event.available_at = now + RETRY_DELAYS[max(event.attempts, 1) - 1]
@@ -517,10 +528,18 @@ def _failed(event, error, now):
     return outcome
 
 
-def _describe(exc):
-    """The exception's type and first line only: a database error's detail line can quote row values."""
-    first = (str(exc).strip().splitlines() or [''])[0]
-    return f'{type(exc).__name__}: {first}' if first else type(exc).__name__
+def _error_category(exc):
+    """Use fixed diagnostics for logs and last_error. Database errors can quote sensitive row values."""
+    if isinstance(exc, IntegrityError):
+        return 'database constraint violation'
+    if isinstance(exc, DatabaseError):
+        sqlstate = getattr(exc.__cause__, 'sqlstate', None)
+        if sqlstate == '55P03':
+            return 'database lock timeout'
+        if sqlstate == '40P01':
+            return 'database deadlock'
+        return 'database operation failed'
+    return 'unexpected event error'
 
 
 def _set_lock_timeout():

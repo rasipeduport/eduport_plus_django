@@ -2,7 +2,7 @@
 Is WhatsApp messaging ready? Run after setting the environment (and any time
 something looks wrong):
 
-    manage.py whatsapp_check              settings, the safety gate, the webhook, and -- with
+    manage.py whatsapp_check              settings, the safety gate, and -- with
                                           Meta credentials -- Meta's own view of the sending
                                           number and of the six automated templates
     manage.py whatsapp_check --offline    the same without any call to Meta
@@ -18,12 +18,10 @@ from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
 from communications import meta_ops, outbox, safety
-from communications.models import Message, MessageStatus, UnmatchedStatusEvent
-from communications.providers import meta_api
+from communications.models import Message
+from communications.overview import message_status_counts
+from communications.providers import PROVIDERS, meta_api, meta_templates
 from communications.sending import STUCK_AFTER
-
-WEBHOOK_PATH = '/api/communications/webhooks/whatsapp/'
-
 
 class Command(BaseCommand):
     help = 'Check the WhatsApp messaging configuration, and optionally Meta\'s view of it.'
@@ -34,7 +32,6 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         failures = []
         self._settings(failures)
-        self._webhook()
         if settings.COMMUNICATIONS_WHATSAPP_PROVIDER.strip().lower() == 'meta' and not options['offline']:
             self._meta(failures)
         self._backlog()
@@ -49,21 +46,25 @@ class Command(BaseCommand):
 
     def _settings(self, failures):
         self._heading('Settings')
-        provider = settings.COMMUNICATIONS_WHATSAPP_PROVIDER
-        self.stdout.write(f'  provider ............ {provider!r}')
+        provider = settings.COMMUNICATIONS_WHATSAPP_PROVIDER.strip().lower()
+        self.stdout.write(f'  provider ............ {provider if provider in PROVIDERS else "invalid"}')
         self.stdout.write(f'  sending enabled ..... {settings.COMMUNICATIONS_SENDING_ENABLED}')
         every = settings.COMMUNICATIONS_ALLOW_ALL_RECIPIENTS
         listed = len([entry for entry in settings.COMMUNICATIONS_RECIPIENT_ALLOWLIST if entry.strip()])
         self.stdout.write(f'  recipients .......... {"EVERY number (production)" if every else f"allow-list of {listed}"}')
-        self.stdout.write(f'  provider timeout .... {settings.COMMUNICATIONS_PROVIDER_TIMEOUT}')
-        if provider.strip().lower() == 'meta':
+        timeout = settings.COMMUNICATIONS_PROVIDER_TIMEOUT
+        self.stdout.write(f'  provider timeout .... {timeout if type(timeout) is int and timeout in safety.TIMEOUT_RANGE else "invalid"}')
+        if provider == 'meta':
             config = meta_api.MetaConfig.from_settings()
             self.stdout.write(f'  access token ........ {"set" if config.access_token else "NOT SET"}')
-            self.stdout.write(f'  phone number id ..... {config.phone_number_id or "NOT SET"}')
-            self.stdout.write(f'  WABA id ............. {config.waba_id or "not set (only template checks need it)"}')
-            self.stdout.write(f'  API version ......... {config.api_version}')
-            self.stdout.write(f'  template language ... {settings.COMMUNICATIONS_META_TEMPLATE_LANGUAGE}')
-            self.stdout.write(f'  parameter format .... {settings.COMMUNICATIONS_META_PARAMETER_FORMAT}')
+            self.stdout.write(f'  phone number id ..... {"set" if config.phone_number_id else "NOT SET"}')
+            self.stdout.write(f'  WABA id ............. {"set" if config.waba_id else "not set (only template checks need it)"}')
+            version = config.api_version
+            language = settings.COMMUNICATIONS_META_TEMPLATE_LANGUAGE
+            parameter_format = settings.COMMUNICATIONS_META_PARAMETER_FORMAT
+            self.stdout.write(f'  API version ......... {version if meta_api.VERSION.fullmatch(version) else "invalid"}')
+            self.stdout.write(f'  template language ... {language if meta_templates.LANGUAGE_CODE.fullmatch(language or "") else "invalid"}')
+            self.stdout.write(f'  parameter format .... {parameter_format if parameter_format in meta_templates.PARAMETER_FORMATS else "invalid"}')
         problems = safety.configuration_problems()
         for check_id, problem in problems:
             held = safety.blocks_sending(check_id)
@@ -79,12 +80,6 @@ class Command(BaseCommand):
         if settings.COMMUNICATIONS_SENDING_ENABLED and not every and not listed:
             self.stdout.write(self.style.WARNING(
                 '  Sending is on but the allow-list is empty and not every number is allowed: nothing will go.'))
-
-    def _webhook(self):
-        self._heading('Webhook (Meta calls this)')
-        self.stdout.write(f'  callback path ....... {WEBHOOK_PATH}   (https://<your API host>{WEBHOOK_PATH})')
-        self.stdout.write(f'  app secret .......... {"set" if settings.COMMUNICATIONS_META_APP_SECRET else "NOT SET"}')
-        self.stdout.write(f'  verify token ........ {"set" if settings.COMMUNICATIONS_META_VERIFY_TOKEN else "NOT SET"}')
 
     def _meta(self, failures):
         self._heading('Meta (read-only calls)')
@@ -106,6 +101,9 @@ class Command(BaseCommand):
             self.stdout.write('  templates ........... not checked (COMMUNICATIONS_META_WABA_ID is not set)')
             failures.append('COMMUNICATIONS_META_WABA_ID is required to check template approvals online')
             return
+        if config.waba_problem():
+            failures.append(config.waba_problem())
+            return
         try:
             states = meta_ops.template_states(config=config)
         except meta_ops.MetaOpsError as exc:
@@ -125,14 +123,9 @@ class Command(BaseCommand):
 
     def _backlog(self):
         self._heading('Messages now')
-        counts = {}
-        for status in Message.objects.values_list('status', flat=True):
-            counts[status] = counts.get(status, 0) + 1
-        self.stdout.write('  by status ........... ' + (
-            ', '.join(f'{MessageStatus(key).label} {value}' for key, value in sorted(counts.items())) or 'none'))
+        self.stdout.write('  by status ........... ' + message_status_counts(Message.objects.all()))
         stuck = Message.objects.filter(claimed_at__lt=timezone.now() - STUCK_AFTER).count()
         self.stdout.write(f'  stuck sends ......... {stuck}')
-        self.stdout.write(f'  statuses kept ....... {UnmatchedStatusEvent.objects.count()} (for ids not recorded yet)')
         health = outbox.health()
         self.stdout.write(f'  outbox .............. {health["counts"]}; oldest unfinished '
                           f'{health["oldest_unfinished_age_seconds"]} s; stuck {health["stuck"]}')
