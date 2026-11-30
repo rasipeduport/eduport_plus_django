@@ -26,10 +26,7 @@ import {
   latestMessages,
   messageLine,
   messageState,
-  parentReplies,
   reminderState,
-  replyLine,
-  replyText,
   sentByHandLine,
   stepLabel,
   stepLine,
@@ -347,33 +344,6 @@ export function MessageRow({ message }) {
   );
 }
 
-/**
- * What the parent wrote back to the WhatsApp number, read-only: the BDE reads it here and records the parent's
- * answer themselves -- a reply never confirms or cancels anything by itself.
- */
-export function ReplyRow({ reply }) {
-  const line = replyLine(reply);
-  return (
-    <li className="bg-card rounded-lg border p-3">
-      <p className="text-sm break-words whitespace-pre-wrap">{replyText(reply)}</p>
-      {line ? <p className="text-muted-foreground mt-1.5 text-xs">{line}</p> : null}
-    </li>
-  );
-}
-
-/** The parent's replies, newest last, or why there are none. */
-export function Replies({ communication }) {
-  const replies = parentReplies(communication);
-  if (!replies.length) return <Empty>The parent has not replied on WhatsApp.</Empty>;
-  return (
-    <ol className="flex flex-col gap-2">
-      {replies.map((reply, index) => (
-        <ReplyRow key={reply.id ?? index} reply={reply} />
-      ))}
-    </ol>
-  );
-}
-
 // What the pre-activity BDE reminder is, in its Task Details card.
 const REMINDER_TYPE = "Call reminder in the BDE's Follow-ups";
 
@@ -461,10 +431,6 @@ function CommunicationTabs({ communication }) {
             Messages
             <TabsCount value={messages.length} />
           </TabsTrigger>
-          <TabsTrigger value="replies">
-            Replies
-            <TabsCount value={parentReplies(communication).length} />
-          </TabsTrigger>
           <TabsTrigger value="tasks">
             Task Details
             <TabsCount value={tasks.length} />
@@ -480,9 +446,6 @@ function CommunicationTabs({ communication }) {
           ) : (
             <Empty>No messages yet.</Empty>
           )}
-        </TabsContent>
-        <TabsContent value="replies">
-          <Replies communication={communication} />
         </TabsContent>
         <TabsContent value="tasks">
           <TaskDetails communication={communication} />

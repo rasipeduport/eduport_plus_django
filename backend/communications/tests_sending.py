@@ -50,7 +50,6 @@ from .providers.base import SendResult
 from .rendering import Requirement, requirements
 from .safety import SendBlock
 from .sending import NO_OUTCOME, SendOutcome, _claim, _finish, due_message_ids, recover_stuck_sends, send_message
-from .services import request_confirmation
 from .tests_planning import CommunicationTestCase
 from .tests_providers import FakeProvider, use_fake_provider
 
@@ -190,13 +189,12 @@ class StartedBookingTests(SenderTestCase):
         self.assertEqual(Requirement.BOOKING_ACTIVE.label, 'Booking still upcoming and not started')
 
     def test_pending_messages_wait_once_started_and_expire_at_the_scheduled_start(self):
-        # Asked to confirm, not yet answered: a Pending acknowledgement and confirmation request.
+        # Asked to confirm, not yet answered: a Pending acknowledgement.
         asked = self.ready(self.book())
-        request = request_confirmation(asked, actor=self.admin, now=NOW)[0]
         # Confirmed: a Pending confirmed message (tutor, Meet link and BDE in place).
         confirmed = self.ready(self.book(day=DAY + timedelta(days=1)))
         record_parent_confirmation(confirmed, ParentConfirmation.CONFIRMED, actor=self.bde, now=NOW)
-        pending = [self.message(asked), request, self.message(confirmed), self.message(confirmed, Step.PARENT_CONFIRMATION)]
+        pending = [self.message(asked), self.message(confirmed), self.message(confirmed, Step.PARENT_CONFIRMATION)]
         for message in pending:
             self.assertEqual(self.fresh(message).status, MessageStatus.PENDING)
         # The control: the same shape, never started, goes at the same moment of its own slot.
@@ -224,13 +222,11 @@ class StartedBookingTests(SenderTestCase):
         by_step = {item['step']: item['waiting_for'] for item in shown}
         gate = {'code': 'BOOKING_ACTIVE', 'label': 'Booking still upcoming and not started'}
         self.assertEqual(by_step['ACKNOWLEDGEMENT'], [gate])
-        self.assertEqual(by_step['CONFIRMATION_REQUEST'], [gate])
         # Its own confirmed message, never answered, waits for the parent as well.
         self.assertEqual(by_step['PARENT_CONFIRMATION'], [{'code': 'PARENT_CONFIRMED', 'label': 'Parent confirmation'}, gate])
         planner.close_expired(asked.slot.starts_at)
-        for message in pending[:2]:
-            message = self.fresh(message)
-            self.assertEqual((message.status, message.cancel_reason), (MessageStatus.CANCELLED, MessageCancelReason.EXPIRED))
+        ack = self.fresh(pending[0])
+        self.assertEqual((ack.status, ack.cancel_reason), (MessageStatus.CANCELLED, MessageCancelReason.EXPIRED))
 
 
 class RefusedTests(SenderTestCase):
@@ -403,7 +399,7 @@ class CancellationTests(SenderTestCase):
         self.assertEqual((ack.task.status, ack.task.resolution), (TaskStatus.CANCELLED, TaskResolution.BOOKING_CANCELLED))
         self.assertEqual(self.message(booking, Step.PARENT_CONFIRMATION).status, MessageStatus.CANCELLED)
 
-    def test_cancelled_moved_or_answered_during_the_call_and_refused_it_is_cancelled(self):
+    def test_cancelled_or_moved_during_the_call_and_refused_it_is_cancelled(self):
         refused = SendResult(accepted=False, error_code='131000', error_message='Something went wrong')
         moves = {
             'cancelled': (lambda booking: cancel_booking(booking, reason_code=CancelReason.PARENT_REQUEST,
@@ -412,15 +408,10 @@ class CancellationTests(SenderTestCase):
             'moved': (lambda booking: reschedule_booking(booking, DAY + timedelta(days=1), MORNING,
                                                        reason_code=RescheduleReason.OTHER, actor=self.admin, now=NOW),
                       Step.ACKNOWLEDGEMENT, MessageCancelReason.BOOKING_RESCHEDULED),
-            'answered': (lambda booking: record_parent_confirmation(booking, ParentConfirmation.CONFIRMED,
-                                                                  actor=self.bde, now=NOW),
-                         Step.CONFIRMATION_REQUEST, MessageCancelReason.NOT_NEEDED),
         }
         for name, (change, step, reason) in moves.items():
             with self.subTest(name=name):
                 booking = self.book()
-                if step == Step.CONFIRMATION_REQUEST:
-                    request_confirmation(booking, actor=self.bde, now=NOW)
                 message = self.message(booking, step)
                 FakeProvider.reset(lambda _outgoing, booking=booking, change=change: (change(booking), refused)[1])
                 self.assertEqual(send_message(message.pk, now=NOW).outcome, SendOutcome.CANCELLED)

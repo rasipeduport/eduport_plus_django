@@ -4,7 +4,7 @@ something looks wrong):
 
     manage.py whatsapp_check              settings, the safety gate, the webhook, and -- with
                                           Meta credentials -- Meta's own view of the sending
-                                          number and of every template we need
+                                          number and of the six automated templates
     manage.py whatsapp_check --offline    the same without any call to Meta
 
 Nothing is ever sent to a parent, and the access token is never printed.
@@ -104,6 +104,7 @@ class Command(BaseCommand):
             f'verification {number.get("code_verification_status", "?")}'))
         if not config.waba_id:
             self.stdout.write('  templates ........... not checked (COMMUNICATIONS_META_WABA_ID is not set)')
+            failures.append('COMMUNICATIONS_META_WABA_ID is required to check template approvals online')
             return
         try:
             states = meta_ops.template_states(config=config)

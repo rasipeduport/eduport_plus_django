@@ -18,7 +18,7 @@ from rest_framework.test import APIClient
 
 from activity.models import ActivityLog
 from bookings.booking_service import cancel_booking
-from bookings.models import CancelReason
+from bookings.models import BookingType, CancelReason
 from bookings.scheduling import indian_today
 from bookings.tests_booking import account
 
@@ -35,6 +35,7 @@ from .models import (
 )
 from .providers import meta_api
 from .sending import INVALID_RECIPIENT, MAX_ATTEMPTS, SendOutcome, send_message
+from .services import request_confirmation
 from .tests_meta import (
     ACCESS_TOKEN,
     CONFIGURED,
@@ -51,9 +52,9 @@ from .tests_providers import CLOSED
 
 GRAPH = 'https://graph.facebook.com/v25.0/'
 # In the order the commands list them: by key.
-EIGHT = sorted(['demo_acknowledgement', 'demo_confirmation_request', 'demo_confirmed', 'demo_after_activity',
-                'diagnostic_acknowledgement', 'diagnostic_confirmation_request', 'diagnostic_confirmed',
-                'diagnostic_after_activity'])
+SIX = sorted(['demo_acknowledgement', 'demo_confirmed', 'demo_after_activity',
+              'diagnostic_acknowledgement', 'diagnostic_confirmed', 'diagnostic_after_activity'])
+MANUAL = ['demo_confirmation_request', 'diagnostic_confirmation_request']
 
 
 class MetaDouble:
@@ -124,17 +125,35 @@ class ShippedSettingsTests(CommandTestCase):
 @override_settings(**THROUGH_META)
 class CheckTests(CommandTestCase):
     def test_a_complete_configuration_is_verified_against_meta(self):
-        double = self.meta(MetaDouble(templates=[template(name) for name in EIGHT]))
+        double = self.meta(MetaDouble(templates=[template(name) for name in SIX]))
         out, error = run('whatsapp_check')
         self.assertIsNone(error, out)
         self.assertIn('Ready.', out)
         self.assertIn('gate ................ open', out)
         self.assertIn('+91 98765 43210 (Eduport Plus), quality GREEN, verification VERIFIED', out)
-        for name in EIGHT:
+        for name in SIX:
             self.assertIn(f'{name} [en] ..... APPROVED', out)
+        for name in MANUAL:
+            self.assertNotIn(name, out)
         self.assertEqual([(method, url.removeprefix(GRAPH)) for method, url, _ in double.calls],
                          [('GET', PHONE_NUMBER_ID), ('GET', f'{WABA_ID}/message_templates')])
         self.assertNotIn(ACCESS_TOKEN, out)
+
+    def test_paused_manual_templates_do_not_block_readiness(self):
+        self.meta(MetaDouble(templates=[template(name) for name in SIX] +
+                            [template(name, 'PAUSED') for name in MANUAL]))
+        out, error = run('whatsapp_check')
+        self.assertIsNone(error, out)
+        self.assertIn('Ready.', out)
+        self.assertNotIn('PAUSED', out)
+
+    def test_a_missing_local_automated_template_blocks_readiness(self):
+        self.meta(MetaDouble(templates=[template(name) for name in SIX]))
+        with mock.patch.object(MessageTemplate.objects, 'in_bulk', return_value={}):
+            out, error = run('whatsapp_check')
+        self.assertIn('No local template version', out)
+        for name in SIX:
+            self.assertIn(f'template {name.upper()} cannot be mapped', error)
 
     def test_offline_makes_no_call(self):
         self.meta(MetaDouble())
@@ -153,7 +172,7 @@ class CheckTests(CommandTestCase):
         self.assertIn('template demo_after_activity is not submitted', error)
 
     def test_a_template_in_another_language_does_not_count(self):
-        self.meta(MetaDouble(templates=[template(name, language='en_GB') for name in EIGHT]))
+        self.meta(MetaDouble(templates=[template(name, language='en_GB') for name in SIX]))
         out, error = run('whatsapp_check')
         self.assertIn('demo_acknowledgement [en] ..... NOT SUBMITTED', out)
         self.assertIn('Not ready:', error)
@@ -190,22 +209,24 @@ class CheckTests(CommandTestCase):
         self.request.assert_not_called()
 
     def test_a_template_whose_meta_settings_cannot_be_mapped_is_named_and_the_rest_still_listed(self):
-        self.meta(MetaDouble(templates=[template(name) for name in EIGHT]))
+        self.meta(MetaDouble(templates=[template(name) for name in SIX]))
         self.break_demo_confirmed()
         out, error = run('whatsapp_check')
         self.assertIn('DEMO_CONFIRMED ..... cannot be mapped: Placeholders the parameters leave out', out)
         self.assertIn('diagnostic_confirmed [en] ..... APPROVED', out)
         self.assertIn('template DEMO_CONFIRMED cannot be mapped', error)
 
-    def test_a_missing_waba_id_only_skips_the_template_check(self):
-        self.meta(MetaDouble())
+    def test_a_missing_waba_id_blocks_online_readiness_with_sending_still_available(self):
+        double = self.meta(MetaDouble())
         with override_settings(COMMUNICATIONS_META_WABA_ID=''):
             out, error = run('whatsapp_check')
-        self.assertIsNone(error)
+        self.assertIn('COMMUNICATIONS_META_WABA_ID is required to check template approvals online', error)
+        self.assertIn('gate ................ open', out)
         self.assertIn('templates ........... not checked', out)
+        self.assertEqual([url.removeprefix(GRAPH) for _method, url, _kw in double.calls], [PHONE_NUMBER_ID])
 
     def test_missing_webhook_secrets_are_shown_and_warned_about(self):
-        self.meta(MetaDouble(templates=[template(name) for name in EIGHT]))
+        self.meta(MetaDouble(templates=[template(name) for name in SIX]))
         with override_settings(COMMUNICATIONS_META_APP_SECRET='', COMMUNICATIONS_META_VERIFY_TOKEN=''):
             out, error = run('whatsapp_check')
         self.assertIsNone(error)
@@ -213,13 +234,13 @@ class CheckTests(CommandTestCase):
         self.assertIn('communications.W005', out)
 
     def test_sending_on_with_nobody_allowed_is_warned_about(self):
-        self.meta(MetaDouble(templates=[template(name) for name in EIGHT]))
+        self.meta(MetaDouble(templates=[template(name) for name in SIX]))
         with override_settings(COMMUNICATIONS_ALLOW_ALL_RECIPIENTS=False, COMMUNICATIONS_RECIPIENT_ALLOWLIST=[]):
             out, _error = run('whatsapp_check')
         self.assertIn('allow-list is empty', out)
 
     def test_the_messages_backlog_is_shown(self):
-        self.meta(MetaDouble(templates=[template(name) for name in EIGHT]))
+        self.meta(MetaDouble(templates=[template(name) for name in SIX]))
         self.book()
         out, _error = run('whatsapp_check')
         self.assertRegex(out, r'by status \.+ .*Pending 1')
@@ -230,7 +251,7 @@ class TemplatesCommandTests(CommandTestCase):
     def test_every_template_is_shown_as_it_will_be_submitted(self):
         out, error = run('whatsapp_templates')
         self.assertIsNone(error)
-        for name in EIGHT:
+        for name in SIX:
             self.assertIn(f'Meta name ....... {name}\n', out)
         self.assertIn('parameters (named) .. demo_date, demo_time, bde_name', out)
         self.assertIn('category ........ UTILITY', out)
@@ -245,7 +266,7 @@ class TemplatesCommandTests(CommandTestCase):
             body, end = decoder.raw_decode(out, position)
             bodies.append(body)
             position = end + len(out[end:]) - len(out[end:].lstrip())
-        self.assertEqual([body['POST']['name'] for body in bodies], EIGHT)
+        self.assertEqual([body['POST']['name'] for body in bodies], SIX)
         first = bodies[0]['POST']
         self.assertEqual(
             (first['language'], first['category'], first['parameter_format']), ('en', 'UTILITY', 'named'))
@@ -276,7 +297,7 @@ class TemplatesCommandTests(CommandTestCase):
         out, error = run('whatsapp_templates', submit=True)
         self.assertIn('DEMO_CONFIRMED: not submitted -- Placeholders the parameters leave out', out)
         self.assertEqual(error, '1 template(s) were not submitted.')
-        self.assertEqual(len([1 for method, _u, _k in double.calls if method == 'POST']), 7)
+        self.assertEqual(len([1 for method, _u, _k in double.calls if method == 'POST']), 5)
 
     def test_status_asks_meta_and_changes_nothing(self):
         double = self.meta(MetaDouble(templates=[template('demo_acknowledgement'), template('demo_confirmed', 'PENDING')]))
@@ -292,14 +313,20 @@ class TemplatesCommandTests(CommandTestCase):
         out, error = run('whatsapp_templates', submit=True)
         self.assertIsNone(error, out)
         posts = [kwargs['json'] for method, _url, kwargs in double.calls if method == 'POST']
-        self.assertEqual([post['name'] for post in posts], EIGHT[1:])
+        self.assertEqual([post['name'] for post in posts], SIX[1:])
         self.assertTrue(all(post['category'] == 'UTILITY' and post['components'][0]['type'] == 'BODY' for post in posts))
-        self.assertEqual(out.count('submitted, Meta says PENDING'), 7)
+        self.assertEqual(out.count('submitted, Meta says PENDING'), 5)
         self.assertIn('demo_acknowledgement [en]: PENDING', out)
         # And a second run finds nothing left to do.
-        done = self.meta(MetaDouble(templates=[template(name, 'PENDING') for name in EIGHT]))
+        done = self.meta(MetaDouble(templates=[template(name, 'PENDING') for name in SIX]))
         _out, _error = run('whatsapp_templates', submit=True)
         self.assertEqual([method for method, _url, _kw in done.calls if method == 'POST'], [])
+
+    def test_bulk_submit_on_an_empty_waba_creates_exactly_the_six_automated_templates(self):
+        double = self.meta(MetaDouble())
+        out, error = run('whatsapp_templates', submit=True)
+        self.assertIsNone(error, out)
+        self.assertEqual([kwargs['json']['name'] for method, _url, kwargs in double.calls if method == 'POST'], SIX)
 
     def test_a_template_meta_refuses_is_reported_and_the_rest_go_on(self):
         def created(payload):
@@ -311,7 +338,7 @@ class TemplatesCommandTests(CommandTestCase):
         out, error = run('whatsapp_templates', submit=True)
         self.assertIn('demo_confirmed [en]: Meta refused the call (code 2388072)', out)
         self.assertEqual(error, '1 template(s) were not submitted.')
-        self.assertEqual(len([1 for method, _u, _k in double.calls if method == 'POST']), 8)
+        self.assertEqual(len([1 for method, _u, _k in double.calls if method == 'POST']), 6)
 
     def test_submit_needs_credentials_and_the_account_id(self):
         self.meta(MetaDouble())
@@ -341,6 +368,21 @@ class RequeueTests(FlowTestCase):
         self.assertIn('[may be requeued]', out)
         self.assertIn('Dry run: would requeue 1 message(s)', out)
         self.assertEqual(Message.objects.get(pk=ack.pk).status, MessageStatus.FAILED)
+
+    def test_failed_manual_confirmation_requests_are_never_requeued(self):
+        for kind in BookingType.values:
+            with self.subTest(kind=kind):
+                now = timezone.now()
+                booking = self.book(booking_type=kind, day=indian_today() + timedelta(days=2), now=now)
+                request, _ = request_confirmation(booking, actor=self.bde, now=now)
+                Message.objects.filter(pk=request.pk).update(
+                    status=MessageStatus.FAILED, failed_at=now, failure_code='132001',
+                )
+                out, error = run('communication_messages', requeue=[str(request.pk)], requeue_failed=True, apply=True)
+                self.assertIsNone(error, out)
+                self.assertIn('not requeued (confirmation requests are sent by hand)', out)
+                request.refresh_from_db()
+                self.assertEqual(request.status, MessageStatus.FAILED)
 
     def test_a_refused_message_is_put_back_and_then_goes(self):
         ack = self.failed()
@@ -738,7 +780,7 @@ class NoCommandSendsAMessageTests(CommandTestCase):
     """Whatever an operator runs, in whatever mode: the only calls to Meta are reads, and template creation."""
 
     def test_every_command_in_every_mode_never_calls_the_send_endpoint_nor_creates_a_message(self):
-        double = self.meta(MetaDouble(templates=[template(name) for name in EIGHT[:3]]))
+        double = self.meta(MetaDouble(templates=[template(name) for name in SIX[:3]]))
         self.book()
         before = Message.objects.count()
         for command, options in (('whatsapp_check', {}), ('whatsapp_check', {'offline': True}),
@@ -756,11 +798,11 @@ class NoCommandSendsAMessageTests(CommandTestCase):
                                                              ('POST', f'{WABA_ID}/message_templates')}, f'{method} {path}')
         # The only writes to Meta are template creations, and only from --submit.
         posts = [path for method, path in sent_to if method == 'POST']
-        self.assertEqual(len(posts), len(EIGHT) - 3)
+        self.assertEqual(len(posts), len(SIX) - 3)
         self.assertEqual(Message.objects.count(), before, 'no message was created either')
 
     def test_nothing_but_an_applied_requeue_changes_any_database_row(self):
-        self.meta(MetaDouble(templates=[template(name) for name in EIGHT]))
+        self.meta(MetaDouble(templates=[template(name) for name in SIX]))
         self.book()
         snapshot = lambda: (Message.objects.count(), sorted(Message.objects.values_list('pk', 'status', 'updated_at')))  # noqa: E731
         before = snapshot()

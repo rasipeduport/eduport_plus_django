@@ -117,8 +117,8 @@ def configuration_problems():
                                             and settings.COMMUNICATIONS_META_VERIFY_TOKEN):
             problems.append((
                 WEBHOOK_PROBLEM,
-                'COMMUNICATIONS_META_APP_SECRET and COMMUNICATIONS_META_VERIFY_TOKEN are not both set: Meta\'s '
-                'callbacks are refused, so no message ever moves past Queued and no reply reaches the Hub.',
+                'Delivery status webhooks need COMMUNICATIONS_META_APP_SECRET for signed callbacks and '
+                'COMMUNICATIONS_META_VERIFY_TOKEN to verify the callback URL.',
             ))
     try:
         allowlist()

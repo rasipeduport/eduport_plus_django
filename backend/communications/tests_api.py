@@ -85,7 +85,7 @@ class ContentTests(CommunicationApiTestCase):
         booking.refresh_from_db()
 
         data = self.ok(self.admin, booking)
-        self.assertEqual(set(data), {'booking', 'timezone', 'planned', 'plan_status', 'redemo', 'parent_confirmation', 'replies',
+        self.assertEqual(set(data), {'booking', 'timezone', 'planned', 'plan_status', 'redemo', 'parent_confirmation',
                                      'tasks', 'messages', 'actions'})
         # An ordinary Demo: planned, and no Re-Demo (bookings.redemos, whose parent the BDE contacts by hand).
         self.assertEqual((data['timezone'], data['planned'], data['plan_status'], data['redemo']),

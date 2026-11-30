@@ -81,7 +81,7 @@ const { mount, act, canOpenPage, homePage, ACTION_LABELS, actionLabel, describeA
   await import(pathToFileURL(bundle).href);
 const { bdeBookingParams, classDateSpan, indianToday, readBdeBookingFilters, rangeLabel, enquiryTimezoneUrl, leadTimezoneUrl,
   TIMEZONE_OPTIONS, listedTimezone, savedTimezoneLabel, showsStudentTime, studentTime, studentTimeState,
-  studentTimezoneLabel, calendarDay, isoDay, parentReplies, replyLine, replyText } = await import(pathToFileURL(libsBundle).href);
+  studentTimezoneLabel, calendarDay, isoDay } = await import(pathToFileURL(libsBundle).href);
 
 // ------------------------------------------------------------------ helpers
 const clean = (value) => (value || '').replace(/\s+/g, ' ').trim();
@@ -2427,7 +2427,7 @@ test("BDE: each booking shows the parent's answer and opens its communication in
   assert.equal(timeline.querySelector('[aria-current="step"]'), timeline.children[2]);
   // Messages first, the failed one saying so in its row; the tasks a tab away -- no call outcomes anywhere.
   assert.deepEqual([...topDialog().querySelectorAll('[role="tab"]')].map((element) => clean(element.textContent)),
-    ['Messages3', 'Replies0', 'Task Details5']);
+    ['Messages3', 'Task Details5']);
   const failedRow = listItems(topDialog().querySelectorAll('ol')[1])[1];
   assert.match(failedRow, /^Confirmation requestFailedPermanent delivery failure: Message undeliverable \(131026\)WhatsApp · 29 Oct 2026, 1:31 PM IST/);
   assert.ok(!globalThis.__bookingsApi.calls.some((entry) => entry.url.startsWith('/api/bookings/')), "the administrators' routes are never called");
@@ -2483,198 +2483,49 @@ test('BDE: the pre-activity BDE reminder reads as a reminder -- scheduled, then 
   }
 });
 
-const replies = [
-  { id: 'reply-1', message_type: 'text', text: 'Yes, we confirm.\nSee you Saturday', sent_at: '2026-10-29T10:00:00+00:00',
-    received_at: '2026-10-29T10:00:05+00:00', in_reply_to: { id: 'msg-CONFIRMATION_REQUEST', step: 'CONFIRMATION_REQUEST', step_label: 'Confirmation request' } },
-  { id: 'reply-2', message_type: 'image', text: '', sent_at: null, received_at: '2026-10-29T10:05:00+00:00', in_reply_to: null },
-  { id: 'reply-3', message_type: 'text', text: '<b>not markup</b>', sent_at: '2026-10-29T10:06:00+00:00',
-    received_at: '2026-10-29T10:06:01+00:00', in_reply_to: null },
-];
+const legacyReplies = [{ id: 'old-reply', text: 'Archived reply should stay hidden' }];
 
-test("Replies: what the parent wrote back is read in its own tab, newest last, in IST, as text -- and nothing is acted on", async () => {
+test('BDE communication shows outgoing messages and tasks and ignores old reply data', async () => {
   serve({
-    [`GET ${ENQUIRY_URL}`]: enquiry([{ ...BDE_BOOKED, parent_confirmation: 'AWAITING' }]),
-    [`GET ${commsUrl(BDE_BOOKED)}`]: communication(BDE_BOOKED, { replies }),
+    [`GET ${ENQUIRY_URL}`]: enquiry([BDE_BOOKED]),
+    [`GET ${commsUrl(BDE_BOOKED)}`]: communication(BDE_BOOKED, { replies: legacyReplies }),
   });
-  await open('/enquiries/lead-1?tab=bookings', BDE_COMMS);
-  await click(button('Communication for the demo class on Sat, 31 Oct · 7:30 PM IST'));
-  assert.deepEqual([...topDialog().querySelectorAll('[role="tab"]')].map((element) => clean(element.textContent)),
-    ['Messages3', 'Replies3', 'Task Details5']);
-  await mouseDown(tab('Replies3'));
-  const panel = topDialog().querySelector('[role="tabpanel"][data-state="active"]');
-  assert.deepEqual([...panel.querySelectorAll('li')].map((item) => clean(item.textContent)), [
-    'Yes, we confirm. See you Saturday29 Oct 2026, 3:30 PM IST · Reply to the confirmation request',
-    'Sent a photo.29 Oct 2026, 3:35 PM IST',
-    '<b>not markup</b>29 Oct 2026, 3:36 PM IST',
-  ]);
-  // Text, never markup; and reading a reply writes nothing.
-  assert.equal(panel.querySelector('b'), null);
-  assert.ok(globalThis.__bookingsApi.calls.every((entry) => entry.method === 'GET'), 'nothing but reads');
+  await open(`/enquiries/lead-1?booking=${BDE_BOOKED.id}&booking_type=${BDE_BOOKED.booking_type}`, BDE_COMMS);
+  const dialog = topDialog();
+  assert.deepEqual([...dialog.querySelectorAll('[role="tab"]')].map((element) => clean(element.textContent)),
+    ['Messages3', 'Task Details5']);
+  assert.ok(!dialog.textContent.includes(legacyReplies[0].text));
 });
 
-test('Replies: none yet says so, and an API that sends no replies shows an empty tab', async () => {
-  serve({
-    [`GET ${ENQUIRY_URL}`]: enquiry([{ ...BDE_BOOKED, parent_confirmation: 'AWAITING' }]),
-    [`GET ${commsUrl(BDE_BOOKED)}`]: communication(BDE_BOOKED),
-  });
-  await open('/enquiries/lead-1?tab=bookings', BDE_COMMS);
-  await click(button('Communication for the demo class on Sat, 31 Oct · 7:30 PM IST'));
-  await mouseDown(tab('Replies0'));
-  assert.match(clean(topDialog().querySelector('[role="tabpanel"][data-state="active"]').textContent), /The parent has not replied on WhatsApp\./);
-});
-
-test("Replies: an administrator reads them in the booking workspace's Communication tab too -- as text, in IST, nothing sent", async () => {
-  serve({ [`GET ${at(RIYA)}`]: detail(RIYA), [`GET ${commsUrl(RIYA)}`]: communication(RIYA, { replies }) });
+test('Admin communication shows outgoing messages and tasks and ignores old reply data', async () => {
+  serve({ [`GET ${at(RIYA)}`]: detail(RIYA), [`GET ${commsUrl(RIYA)}`]: communication(RIYA, { replies: legacyReplies }) });
   await open(`/bookings/demo/${RIYA.id}`, COMMS_ADMIN);
   await mouseDown(tab('Communication'));
-  assert.deepEqual([...document.querySelectorAll('[role="tab"]')].map((element) => clean(element.textContent)).filter((name) => /^(Messages|Replies|Task Details)/.test(name)),
-    ['Messages3', 'Replies3', 'Task Details5']);
-  await mouseDown(tab('Replies3'));
-  const panel = document.getElementById(tab('Replies3').getAttribute('aria-controls'));
-  assert.deepEqual([...panel.querySelectorAll('li')].map((item) => clean(item.textContent)), [
-    'Yes, we confirm. See you Saturday29 Oct 2026, 3:30 PM IST · Reply to the confirmation request',
-    'Sent a photo.29 Oct 2026, 3:35 PM IST',
-    '<b>not markup</b>29 Oct 2026, 3:36 PM IST',
-  ]);
-  assert.equal(panel.querySelector('b'), null, 'text, never markup');
-  assert.equal(calls('GET', commsUrl(RIYA)).length, 1, 'the replies come with the communication: no request of their own');
-  assert.ok(globalThis.__bookingsApi.calls.every((entry) => entry.method === 'GET'), 'only reads');
+  assert.deepEqual([...document.querySelectorAll('[role="tab"]')].map((element) => clean(element.textContent))
+    .filter((name) => /^(Messages|Replies|Task Details)/.test(name)), ['Messages3', 'Task Details5']);
+  assert.ok(!bodyText().includes(legacyReplies[0].text));
+  assert.equal(calls('GET', commsUrl(RIYA)).length, 1);
 });
 
-test('Replies: an administrator whose API sends none sees an empty tab saying so', async () => {
+test('Admin communication requires accounts.view_all_communications', async () => {
   serve({ [`GET ${at(RIYA)}`]: detail(RIYA), [`GET ${commsUrl(RIYA)}`]: communication(RIYA) });
-  await open(`/bookings/demo/${RIYA.id}`, COMMS_ADMIN);
-  await mouseDown(tab('Communication'));
-  await mouseDown(tab('Replies0'));
-  const panel = document.getElementById(tab('Replies0').getAttribute('aria-controls'));
-  assert.match(clean(panel.textContent), /The parent has not replied on WhatsApp\./);
-});
-
-test('Replies: without accounts.view_all_communications there is no Communication tab, so no replies, and no request for them', async () => {
-  serve({ [`GET ${at(RIYA)}`]: detail(RIYA), [`GET ${commsUrl(RIYA)}`]: communication(RIYA, { replies }) });
   await open(`/bookings/demo/${RIYA.id}`, ADMIN);
   assert.equal(tab('Communication'), undefined);
   assert.equal(calls('GET', commsUrl(RIYA)).length, 0);
-  assert.ok(!bodyText().includes('Yes, we confirm'), 'no reply text anywhere on the page');
 });
 
-test('Replies: a communication that cannot be read says so and offers Try again -- no replies are shown or guessed', async () => {
+test('BDE can retry a failed communication request', async () => {
   let failing = true;
   serve({
-    [`GET ${ENQUIRY_URL}`]: enquiry([{ ...BDE_BOOKED, parent_confirmation: 'AWAITING' }]),
-    [`GET ${commsUrl(BDE_BOOKED)}`]: () => (failing ? fail(500, {}) : ok(communication(BDE_BOOKED, { replies }))),
+    [`GET ${ENQUIRY_URL}`]: enquiry([BDE_BOOKED]),
+    [`GET ${commsUrl(BDE_BOOKED)}`]: () => (failing ? fail(500, {}) : ok(communication(BDE_BOOKED))),
   });
-  await open('/enquiries/lead-1?tab=bookings', BDE_COMMS);
-  await click(button('Communication for the demo class on Sat, 31 Oct · 7:30 PM IST'));
-  assert.match(clean(topDialog().textContent), /Could not load this booking's communication\.Try again/);
-  assert.equal(tab('Replies3'), undefined, 'no tabs, so no replies, while it cannot be read');
+  await open(`/enquiries/lead-1?booking=${BDE_BOOKED.id}&booking_type=${BDE_BOOKED.booking_type}`, BDE_COMMS);
+  assert.match(clean(topDialog().textContent), /Could not load this booking's communication[.]Try again/);
+  assert.equal(tab('Messages3'), undefined);
   failing = false;
   await click(button('Try again', topDialog()));
-  assert.ok(tab('Replies3'), 'after Try again the replies are there');
-});
-
-// What the API sends for the message a reply answers (backend communications.overview _reply): { id, step, step_label }, or null.
-const SENT_AT = '2026-10-29T10:00:00+00:00';
-const REPLY_TIME = '29 Oct 2026, 3:30 PM IST';
-
-test('Replies: the helpers read the exact { id, step, step_label } the API sends for the message a reply answers, or null', () => {
-  const answered = (step, step_label) => ({ id: 'm-1', step, step_label });
-  for (const [step, label, words] of [
-    ['ACKNOWLEDGEMENT', 'Initial acknowledgement', 'initial acknowledgement'],
-    ['CONFIRMATION_REQUEST', 'Confirmation request', 'confirmation request'],
-    ['PARENT_CONFIRMATION', 'Parent confirmation', 'confirmed message'], // the Hub names this step as it always has
-    ['AFTER_ACTIVITY', 'After-activity message', 'after-activity message'],
-  ]) assert.equal(replyLine({ sent_at: SENT_AT, in_reply_to: answered(step, label) }), `${REPLY_TIME} · Reply to the ${words}`, step);
-  assert.equal(replyLine({ sent_at: SENT_AT, in_reply_to: null }), REPLY_TIME, 'not a reply to one of ours: just the time');
-  // A step the Hub has no name for yet: the API's own label -- or, with none, its own code.
-  assert.equal(replyLine({ sent_at: SENT_AT, in_reply_to: answered('NEW_STEP', 'New step') }), `${REPLY_TIME} · Reply to the new step`);
-  assert.equal(replyLine({ sent_at: SENT_AT, in_reply_to: { id: 'm-1', step: 'NEW_STEP' } }), `${REPLY_TIME} · Reply to the new_step`);
-});
-
-test('Replies: missing or incomplete information about the answered message never throws and never invents a step', () => {
-  const incomplete = {
-    'only an id': { id: 'm-1' }, 'an empty object': {}, 'a blank step and label': { step: '', step_label: '' },
-    'a blank label': { step_label: '   ' }, 'a label that is not text': { step_label: {} },
-    'a step that is not text': { step: {}, step_label: null }, 'a step named like an object property': { step: '__proto__' },
-    'a bare string': 'CONFIRMATION_REQUEST', 'a number': 42, 'a list': ['CONFIRMATION_REQUEST'], 'true': true, 'undefined': undefined,
-  };
-  for (const [name, value] of Object.entries(incomplete)) {
-    assert.doesNotThrow(() => replyLine({ sent_at: SENT_AT, in_reply_to: value }), name);
-    assert.equal(replyLine({ sent_at: SENT_AT, in_reply_to: value }), REPLY_TIME, `${name}: it shows the time and nothing it cannot back up`);
-  }
-});
-
-test('Replies: a reply with little in it still reads sensibly -- no time, no text, an odd type -- and nothing throws', () => {
-  for (const nothing of [undefined, null, {}, 'a string', 7]) {
-    assert.doesNotThrow(() => replyLine(nothing));
-    assert.doesNotThrow(() => replyText(nothing));
-  }
-  assert.equal(replyLine({}), '');
-  assert.equal(replyLine({ sent_at: 'not a date', received_at: 'x' }), '', 'an unreadable time is left out');
-  assert.equal(replyLine({ sent_at: null, received_at: '2026-10-29T10:05:00+00:00' }), '29 Oct 2026, 3:35 PM IST', 'received_at when no sent_at');
-  assert.equal(replyText({ text: null, message_type: 'image' }), 'Sent a photo.');
-  assert.equal(replyText({ text: 123, message_type: 'text' }), 'Sent a message.', 'text must be text');
-  assert.equal(replyText({ text: '', message_type: '__proto__' }), 'Sent a message.', 'a type named like an object property');
-  assert.equal(replyText({}), 'Sent a message.');
-  assert.equal(replyText({ text: 'hello', message_type: 'image' }), 'hello', 'what was written wins');
-});
-
-test('Replies: only a list of objects is read as the replies', () => {
-  for (const communication of [undefined, null, {}, { replies: null }, { replies: {} }, { replies: 'oops' }, { replies: 7 }]) {
-    assert.deepEqual(parentReplies(communication), [], JSON.stringify(communication));
-  }
-  const ok = { id: 'r', text: 'ok' };
-  assert.deepEqual(parentReplies({ replies: [null, ok, 3, 'x', undefined, ok] }), [ok, ok], 'what is not an object is dropped');
-});
-
-test('Replies: a reply whose answered message is missing or incomplete is still shown, and the page and its other tabs stay up', async () => {
-  const at = (minute) => `2026-10-29T10:0${minute}:00+00:00`;
-  const sparse = [
-    { id: 'p1', message_type: 'text', text: 'only an id', sent_at: at(0), received_at: null, in_reply_to: { id: 'm-1' } },
-    { id: 'p2', message_type: 'text', text: 'an empty object', sent_at: at(1), received_at: null, in_reply_to: {} },
-    { id: 'p3', message_type: 'text', text: 'a bare string', sent_at: at(2), received_at: null, in_reply_to: 'CONFIRMATION_REQUEST' },
-    { id: 'p4', message_type: 'text', text: 'a step the Hub does not know', sent_at: at(3), received_at: null,
-      in_reply_to: { id: 'm-2', step: 'NEW_STEP', step_label: 'New step' } },
-    null,
-    { id: 'p5', message_type: 'image', text: null, sent_at: null, received_at: null, in_reply_to: null },
-    { message_type: 'text', text: 'no id, no times' },
-  ];
-  serve({
-    [`GET ${ENQUIRY_URL}`]: enquiry([{ ...BDE_BOOKED, parent_confirmation: 'AWAITING' }]),
-    [`GET ${commsUrl(BDE_BOOKED)}`]: communication(BDE_BOOKED, { replies: sparse }),
-  });
-  await open('/enquiries/lead-1?tab=bookings', BDE_COMMS);
-  await click(button('Communication for the demo class on Sat, 31 Oct · 7:30 PM IST'));
-  // The null entry is not a reply: six of the seven count.
-  assert.deepEqual([...topDialog().querySelectorAll('[role="tab"]')].map((element) => clean(element.textContent)),
-    ['Messages3', 'Replies6', 'Task Details5']);
-  await mouseDown(tab('Replies6'));
-  const panel = document.getElementById(tab('Replies6').getAttribute('aria-controls'));
-  assert.deepEqual([...panel.querySelectorAll('li')].map((item) => clean(item.textContent)), [
-    'only an id29 Oct 2026, 3:30 PM IST',
-    'an empty object29 Oct 2026, 3:31 PM IST',
-    'a bare string29 Oct 2026, 3:32 PM IST',
-    'a step the Hub does not know29 Oct 2026, 3:33 PM IST · Reply to the new step',
-    'Sent a photo.',
-    'no id, no times',
-  ]);
-  // Nothing crashed: the other tabs of the same sheet still work.
-  await mouseDown(tab('Messages3'));
-  assert.match(clean(document.getElementById(tab('Messages3').getAttribute('aria-controls')).textContent), /Initial acknowledgement/);
-  await mouseDown(tab('Task Details5'));
-  assert.match(clean(document.getElementById(tab('Task Details5').getAttribute('aria-controls')).textContent), /Pre-activity BDE reminder/);
-});
-
-test('Replies: an administrator whose API sends replies as something other than a list sees an empty tab, not a broken page', async () => {
-  for (const replies of ['not a list', {}, [null], 7]) {
-    serve({ [`GET ${at(RIYA)}`]: detail(RIYA), [`GET ${commsUrl(RIYA)}`]: communication(RIYA, { replies }) });
-    await open(`/bookings/demo/${RIYA.id}`, COMMS_ADMIN);
-    await mouseDown(tab('Communication'));
-    await mouseDown(tab('Replies0'));
-    assert.match(clean(document.getElementById(tab('Replies0').getAttribute('aria-controls')).textContent),
-      /The parent has not replied on WhatsApp\./, JSON.stringify(replies));
-    assert.ok(tab('Messages3') && tab('Task Details5'), `the other tabs are still there (${JSON.stringify(replies)})`);
-  }
+  assert.ok(tab('Messages3') && tab('Task Details5'));
 });
 
 test('BDE: Task Details shows the pre-activity BDE reminder as a reminder -- whose, when it shows, when the class starts', async () => {
