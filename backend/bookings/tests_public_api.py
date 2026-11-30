@@ -11,7 +11,7 @@ from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from .booking_service import BookingBusy
-from .models import BookingStatus, BookingType, DemoBooking, Lead, ReferralStatus
+from .models import BookingSlot, BookingStatus, BookingType, DemoBooking, Lead, ReferralStatus
 from .scheduling import booking_window
 from .tests_booking import account, booking_count, get_booking, link, schedule
 from .throttles import BookingCreateThrottle
@@ -104,20 +104,38 @@ class BookingTests(PublicApiTestCase):
         bde, other = account('bde_one'), account('bde_two')
         forged = {'bde_id': str(other.pk), 'attributed_bde': str(other.pk), 'owner_bde': str(other.pk),
                   'referral_status': 'ATTRIBUTED'}
-        res = self.post(ref=link(bde).token, **forged)
-        self.assertEqual(res.status_code, 201)
-        self.assertEqual((get_booking().attributed_bde, Lead.objects.get().owner_bde), (bde, bde))
-        res = self.post(student_name='Ali', **forged)
-        booking = get_booking(pk=res.json()['booking_id'])
-        self.assertEqual((booking.referral_status, booking.attributed_bde), (ReferralStatus.NO_REF, None))
-
-    def test_a_ref_of_any_shape_never_blocks_the_booking(self):
-        for offset, ref in enumerate((12345, {'token': 'x'}, ['x'], 'x' * 500, 'not a token')):
-            with self.subTest(ref=str(ref)[:12]):
-                res = self.post(student_name=f'Child {offset}', date=self.window[offset].isoformat(), ref=ref)
-                self.assertEqual(res.status_code, 201, res.content)
+        for path, booking_type in [('demo', BookingType.DEMO), ('diagnostic', BookingType.DIAGNOSTIC)]:
+            with self.subTest(booking_type=booking_type):
+                referral = link(bde, booking_type)
+                res = self.post(path, ref=referral.token, student_name=f'Riya {path}', **forged)
+                self.assertEqual(res.status_code, 201)
                 booking = get_booking(pk=res.json()['booking_id'])
-                self.assertEqual(booking.referral_status, ReferralStatus.INVALID_REF)
+                self.assertEqual((booking.attributed_bde, booking.lead.owner_bde), (bde, bde))
+                self.assertEqual(booking.referral_link, referral)
+
+                res = self.post(path, student_name=f'Ali {path}', **forged)
+                self.assertEqual(res.status_code, 201)
+                booking = get_booking(pk=res.json()['booking_id'])
+                self.assertEqual((booking.referral_status, booking.attributed_bde), (ReferralStatus.NO_REF, None))
+
+    def test_an_invalid_referral_is_rejected_before_any_booking_or_lead_write(self):
+        revoked = link(account('bde_revoked'), revoked_at=timezone.now())
+        inactive = link(account('bde_inactive', is_active=False, deactivated_at=timezone.now()))
+        demo_link = link(account('bde_demo'))
+        diagnostic_link = link(account('bde_diagnostic'), BookingType.DIAGNOSTIC)
+        cases = [
+            ('demo', ''), ('demo', 12345), ('demo', {'token': 'x'}), ('demo', 'x' * 500),
+            ('demo', 'UnknownToken'), ('demo', revoked.token), ('demo', inactive.token),
+            ('demo', diagnostic_link.token), ('diagnostic', demo_link.token),
+        ]
+        for booking_type, ref in cases:
+            with self.subTest(booking_type=booking_type, ref=ref):
+                res = self.post(booking_type, ref=ref)
+                self.assertEqual(res.status_code, 400, res.content)
+                self.assertEqual(res.json()['error'], 'INVALID_REFERRAL')
+        self.assertEqual(booking_count(), 0)
+        self.assertFalse(Lead.objects.exists())
+        self.assertFalse(BookingSlot.objects.exists())
 
     def test_invalid_details_are_refused_with_their_fields(self):
         cases = [
