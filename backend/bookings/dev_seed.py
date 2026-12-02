@@ -49,10 +49,27 @@ students and parents are reused, each booked for the other type
 (LeadAlreadyBooked), and the normal run's bookings stay live until their
 date. Those students' bookings on other dates, and their leads, are read
 before and after the run and must come out unchanged.
+
+A batch (the configuration's ``batch``: build_batch_plan, seed_batch) is
+more test data beside those 180 bookings, never touching them. Its students
+and parents are all new (Test Student/Parent/School 1, 2, 3, ...), from
+India, the UAE, Oman and Bahrain in turn (BATCH_COUNTRIES). They are booked
+on the active slots of one time range, one to three bookings a slot in a
+fixed rotation (batch_occupancy). Each of a slot's bookings goes to a
+different one of the six tutors, reused as they are. Its leads carry the
+batch's id (SEED_BATCH_KEY), so a configured number any other lead holds --
+another batch's included -- stops the run. Every column of the other seed
+data (other batches' leads and their bookings, and the tutors) is read
+before and after the run and must come out unchanged. A batch books by the
+real clock and assigns through the Hub's Assign; with --historical, as of
+the day before, as above.
 """
+import hashlib
 import json
 import re
 import secrets
+from collections import Counter
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from urllib.parse import urlsplit
@@ -60,6 +77,7 @@ from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.urls import reverse
 
 from accounts.authz import has_app_permission
@@ -67,10 +85,10 @@ from accounts.meet_links import InvalidMeetLink, canonical_meet_link
 from accounts.models import RoleChoices
 
 from . import dev_seed_data as data
-from .booking_service import BookingError, BookingRequest, assign_tutor, create_booking
+from .booking_service import BookingError, BookingRequest, assign_tutor, create_booking, tutor_commitments
 from .leads import InvalidLeadDetails, name_key, normalize_phone
 from .models import HOLDS_SEAT, SLOT_CAPACITY, BookingSlot, BookingType, Lead, SlotTime, booking_model
-from .public_serializers import CLASSES, BookingRequestSerializer
+from .public_serializers import CLASSES, SYLLABI, BookingRequestSerializer
 from .scheduling import BOOKING_TIMEZONE, booking_window, indian_today, slot_instants
 from .services import active_links_by_type, links_for, owns_booking_links
 
@@ -78,6 +96,11 @@ User = get_user_model()
 
 SEED_MARKER_KEY = 'dev_seed'
 SEED_MARKER = 'dev-booking-seed'
+# A batch's leads carry its id under this key too; the first seed's carry none
+# and are called DEFAULT_BATCH wherever batches are named.
+SEED_BATCH_KEY = 'dev_seed_batch'
+DEFAULT_BATCH = 'default'
+BATCH_ID_RE = re.compile(r'[a-z0-9][a-z0-9-]{2,47}')
 TUTOR_USERNAME_PREFIX = 'devseed_'
 DEFAULT_TUTOR_EMAIL_DOMAIN = 'example.com'
 # The date seeded when the configuration names none: a Sunday. Bookable only
@@ -98,12 +121,15 @@ TYPE_LABELS = {BookingType.DEMO: 'Demo', BookingType.DIAGNOSTIC: 'Diagnostic'}
 
 # Permissions the administrator's requests need: Team writes and tutor assignment.
 ADMIN_PERMISSIONS = ('accounts.manage_team', 'accounts.assign_booking_tutor')
-# Historical mode only assigns: it creates no tutor and changes no Meet link.
+# Historical mode and the batches only assign: they create no tutor and change no Meet link.
 HISTORICAL_ADMIN_PERMISSIONS = ('accounts.assign_booking_tutor',)
+
+# A batch's bookings per slot, in turn along its slots (batch_occupancy).
+OCCUPANCY_CYCLE = (1, 2, 3)
 
 CONFIG_KEYS = {
     'target_date', 'expected_hub_host', 'admin_email', 'bde_email', 'tutor_email_domain', 'phone_numbers',
-    'meet_links',
+    'meet_links', 'batch', 'slot_range',
 }
 DEV_HOST_RE = re.compile(r'(^|[.-])dev([.-]|$)')
 LOCAL_HOSTS = {'localhost', '127.0.0.1'}
@@ -138,6 +164,20 @@ REGIONS = (
 )
 # Bookings alternate between the regions, so each has half of the 90.
 PER_REGION = len(TYPES) * len(SLOT_TIMES) * PER_SLOT // len(REGIONS)
+
+# A batch's countries, in the order its bookings take them: the booking pages'
+# names, dial codes and zones (eduport-plus lib/countries.ts), and the national
+# mobile numbers of each. A batch names its own students, so no family lists.
+INDIA, UAE = REGIONS
+OMAN = Region(
+    'OM', 'oman', 'Oman', '+968', 'Oman', 'Asia/Muscat', re.compile(r'[79][0-9]{7}'),
+    '8 digits starting with 7 or 9', (), (), (),
+)
+BAHRAIN = Region(
+    'BH', 'bahrain', 'Bahrain', '+973', 'Bahrain', 'Asia/Bahrain', re.compile(r'(3[0-9]|6[36])[0-9]{6}'),
+    '8 digits starting with 3, 63 or 66', (), (), (),
+)
+BATCH_COUNTRIES = (INDIA, UAE, OMAN, BAHRAIN)
 
 
 @dataclass(frozen=True)
@@ -217,10 +257,16 @@ class SeedConfig:
     admin_email: str
     bde_email: str
     tutor_email_domain: str
-    # Region code -> PER_REGION national numbers.
+    # Region code -> PER_REGION national numbers (the first seed's).
     numbers: dict
     # Tutor key -> Meet link in its stored form.
     meet_links: dict
+    # A batch: its id, its first and last slot times (Indian, both included),
+    # and per country code where its numbers come from, taken in order:
+    # ('first', a number and the ones after it) or ('numbers', a list).
+    batch: str = None
+    slot_range: tuple = None
+    number_sources: dict = field(default_factory=dict)
 
 
 class ConfigInvalid(Exception):
@@ -233,7 +279,9 @@ def parse_config(raw, historical=False):
     """
     A SeedConfig from the operator's JSON object, or ConfigInvalid naming every
     problem. In historical mode the date defaults to HISTORICAL_DEFAULT_DATE and
-    meet_links may be left out: the tutors' links are reused as they are.
+    meet_links may be left out: the tutors' links are reused as they are. A
+    batch (``batch``) has no defaults: it names its date, its slot_range and a
+    number source for each of BATCH_COUNTRIES, and reuses the tutors too.
     """
     if not isinstance(raw, dict):
         raise ConfigInvalid(['The configuration must be a JSON object.'])
@@ -241,13 +289,18 @@ def parse_config(raw, historical=False):
     unknown = sorted(set(raw) - CONFIG_KEYS)
     if unknown:
         problems.append(f"Unknown configuration keys: {', '.join(unknown)}.")
+    is_batch = 'batch' in raw
+    batch = _parse_batch(raw.get('batch'), problems) if is_batch else None
 
     target_date = None
     default_date = HISTORICAL_DEFAULT_DATE if historical else DEFAULT_TARGET_DATE
-    try:
-        target_date = datetime.strptime(str(raw.get('target_date', default_date.isoformat())), '%Y-%m-%d').date()
-    except ValueError:
-        problems.append('target_date must be a date, YYYY-MM-DD (or left out for the default date).')
+    if is_batch and 'target_date' not in raw:
+        problems.append('A batch names its own target_date (YYYY-MM-DD): it has no default date.')
+    else:
+        try:
+            target_date = datetime.strptime(str(raw.get('target_date', default_date.isoformat())), '%Y-%m-%d').date()
+        except ValueError:
+            problems.append('target_date must be a date, YYYY-MM-DD (or left out for the default date).')
 
     texts = {}
     for key in ('expected_hub_host', 'admin_email', 'bde_email'):
@@ -260,8 +313,15 @@ def parse_config(raw, historical=False):
         problems.append('tutor_email_domain must be a domain such as example.com.')
         domain = ''
 
-    numbers = _parse_numbers(raw.get('phone_numbers'), problems)
-    if historical and raw.get('meet_links') is None:
+    slot_range, number_sources, numbers = None, {}, {}
+    if is_batch:
+        slot_range = _parse_slot_range(raw.get('slot_range'), problems)
+        number_sources = _parse_number_sources(raw.get('phone_numbers'), problems)
+    else:
+        if 'slot_range' in raw:
+            problems.append('slot_range belongs to a batch: name the batch too, or leave slot_range out.')
+        numbers = _parse_numbers(raw.get('phone_numbers'), problems)
+    if (historical or is_batch) and raw.get('meet_links') is None:
         meet_links = {}
     else:
         meet_links = _parse_meet_links(raw.get('meet_links'), problems)
@@ -275,7 +335,84 @@ def parse_config(raw, historical=False):
         tutor_email_domain=domain.strip().lower(),
         numbers=numbers,
         meet_links=meet_links,
+        batch=batch,
+        slot_range=slot_range,
+        number_sources=number_sources,
     )
+
+
+def _parse_batch(value, problems):
+    batch = value.strip() if isinstance(value, str) else ''
+    if not BATCH_ID_RE.fullmatch(batch) or batch == DEFAULT_BATCH:
+        problems.append(
+            'batch must be an id of 3 to 48 lowercase letters, digits and hyphens, such as "dec-03-four-country" '
+            f'(not "{DEFAULT_BATCH}", the first seed\'s name).'
+        )
+        return None
+    return batch
+
+
+def _parse_slot_range(value, problems):
+    """A batch's (first, last) slot times, Indian time, both included."""
+    if not isinstance(value, dict) or set(value) != {'from', 'to'}:
+        problems.append('A batch needs slot_range: {"from": "HH:MM", "to": "HH:MM"}, Indian time, both included.')
+        return None
+    found = []
+    for key in ('from', 'to'):
+        text = value[key]
+        try:
+            found.append(datetime.strptime(text.strip(), '%H:%M').time())
+        except (AttributeError, ValueError):
+            problems.append(f'slot_range.{key} must be a time, HH:MM (24-hour).')
+            return None
+    if found[0] > found[1]:
+        problems.append('slot_range.from must not be later than slot_range.to.')
+        return None
+    return tuple(found)
+
+
+def _number_problem(where, region, bad):
+    return (
+        f'{where}: {region.dial_code} numbers here are national numbers of {region.number_hint} '
+        f'(without {region.dial_code}); not valid: {", ".join(map(str, bad[:5]))}.'
+    )
+
+
+def _parse_number_sources(value, problems):
+    """Where a batch's numbers come from, per country of BATCH_COUNTRIES (SeedConfig.number_sources)."""
+    names = ', '.join(region.config_key for region in BATCH_COUNTRIES)
+    if not isinstance(value, dict):
+        problems.append(
+            f'phone_numbers is required: controlled test numbers for each country ({names}), '
+            'each {"first": "<number>"} or {"numbers": [...]}.'
+        )
+        return {}
+    unknown = sorted(set(value) - {region.config_key for region in BATCH_COUNTRIES})
+    if unknown:
+        problems.append(f"phone_numbers has unknown countries: {', '.join(unknown)} (a batch takes {names}).")
+    sources = {}
+    for region in BATCH_COUNTRIES:
+        entry = value.get(region.config_key)
+        where = f'phone_numbers.{region.config_key}'
+        if isinstance(entry, dict) and set(entry) == {'first'} and isinstance(entry['first'], str):
+            first = entry['first'].strip()
+            if not region.number_pattern.fullmatch(first):
+                problems.append(_number_problem(where, region, [first]))
+                continue
+            sources[region.code] = ('first', first)
+        elif isinstance(entry, dict) and set(entry) == {'numbers'} and isinstance(entry['numbers'], list):
+            found = [item.strip() if isinstance(item, str) else item for item in entry['numbers']]
+            bad = [item for item in found if not isinstance(item, str) or not region.number_pattern.fullmatch(item)]
+            if bad:
+                problems.append(_number_problem(where, region, bad))
+                continue
+            if len(set(found)) != len(found):
+                problems.append(f'{where}: the numbers must all be different.')
+                continue
+            sources[region.code] = ('numbers', tuple(found))
+        else:
+            problems.append(f'{where} must be {{"first": "<number>"}} or {{"numbers": [...]}}.')
+    return sources
 
 
 def _parse_numbers(value, problems):
@@ -305,10 +442,7 @@ def _parse_numbers(value, problems):
             continue
         bad = [item for item in found if not isinstance(item, str) or not region.number_pattern.fullmatch(item)]
         if bad:
-            problems.append(
-                f'{where}: {region.dial_code} numbers here are national numbers of {region.number_hint} '
-                f'(without {region.dial_code}); not valid: {", ".join(map(str, bad[:5]))}.'
-            )
+            problems.append(_number_problem(where, region, bad))
             continue
         if len(set(found)) != len(found):
             problems.append(f'{where}: the numbers must all be different.')
@@ -434,6 +568,113 @@ def historical_as_of(target_date):
     return datetime.combine(target_date - timedelta(days=1), HISTORICAL_BOOKED_AT, tzinfo=BOOKING_TIMEZONE)
 
 
+def batch_slot_times(booking_type, slot_range):
+    """The active slot times of ``booking_type`` from the first to the last of ``slot_range``, ascending."""
+    first, last = slot_range
+    return tuple(SlotTime.objects.filter(
+        booking_type=booking_type, is_active=True, start_time__gte=first, start_time__lte=last,
+    ).order_by('start_time').values_list('start_time', flat=True))
+
+
+def batch_occupancy(booking_type, index):
+    """
+    How many bookings a batch makes in the ``index``-th of its slots of
+    ``booking_type``: OCCUPANCY_CYCLE in turn, Diagnostic one step ahead of
+    Demo so the two types differ at the same time -- never more than a slot
+    holds (SLOT_CAPACITY) or than there are tutors of the type to teach them.
+    """
+    step = OCCUPANCY_CYCLE[(index + TYPES.index(booking_type)) % len(OCCUPANCY_CYCLE)]
+    return min(step, SLOT_CAPACITY, PER_SLOT)
+
+
+def build_batch_plan(config):
+    """
+    A batch's bookings, in order: each Demo slot's, then each Diagnostic
+    slot's, on the active slots of its slot_range (batch_occupancy of them in
+    each). Booking N is Test Student N, Test Parent N and Test School N, of
+    BATCH_COUNTRIES in turn (1 India, 2 the UAE, 3 Oman, 4 Bahrain, 5 India,
+    ...), with that country's next configured number. The position-th booking
+    of a type's index-th slot goes to tutor (index + position) mod 3, so each
+    of a slot's bookings has its own tutor and the three share the day. The
+    same configuration and active schedule give the same plan; ConfigInvalid
+    when a type has no active slot in the range or a country too few numbers.
+    """
+    problems = []
+    first, last = config.slot_range
+    layout = []
+    for booking_type in TYPES:
+        times = batch_slot_times(booking_type, config.slot_range)
+        if not times:
+            problems.append(
+                f'No active {TYPE_LABELS[booking_type]} slot time from {first:%H:%M} to {last:%H:%M} '
+                '(manage.py booking_schedule show lists them).'
+            )
+        layout += [(booking_type, moment, index, batch_occupancy(booking_type, index))
+                   for index, moment in enumerate(times)]
+    total = sum(count for _type, _moment, _index, count in layout)
+    countries = [BATCH_COUNTRIES[offset % len(BATCH_COUNTRIES)] for offset in range(total)]
+    needed = Counter(region.code for region in countries)
+    numbers = {
+        region.code: _take_numbers(region, config.number_sources[region.code], needed[region.code], problems)
+        for region in BATCH_COUNTRIES if needed[region.code]
+    }
+    if problems:
+        raise ConfigInvalid(problems)
+
+    plan, used = [], Counter()
+    for booking_type, moment, index, count in layout:
+        syllabi = SYLLABI[booking_type]
+        for position in range(count):
+            number = len(plan) + 1
+            region = countries[number - 1]
+            phone_number = numbers[region.code][used[region.code]]
+            used[region.code] += 1
+            plan.append(BookingSpec(
+                number=number,
+                booking_type=booking_type,
+                local_date=config.target_date,
+                local_time=moment,
+                region=region,
+                student_name=f'Test Student {number}',
+                parent_name=f'Test Parent {number}',
+                school=f'Test School {number}',
+                student_class=CLASSES[(number - 1) % len(CLASSES)],
+                syllabus=syllabi[(number - 1) % len(syllabi)],
+                phone_number=phone_number,
+                display_time=display_time(config.target_date, moment, region.timezone),
+                tutor=_tutor_for(booking_type, (index + position) % PER_SLOT),
+            ))
+    return plan
+
+
+def _take_numbers(region, source, count, problems):
+    """``count`` numbers of ``region`` from ``source`` (SeedConfig.number_sources), in order."""
+    where = f'phone_numbers.{region.config_key}'
+    kind, value = source
+    if kind == 'numbers':
+        if len(value) < count:
+            problems.append(f'{where}.numbers lists {len(value)} numbers; this batch needs {count}.')
+            return ()
+        return value[:count]
+    found = tuple(str(int(value) + offset).zfill(len(value)) for offset in range(count))
+    bad = [number for number in found if not region.number_pattern.fullmatch(number)]
+    if bad:
+        problems.append(
+            f'{where}: the {count} numbers from {value} run out of {region.number_hint} '
+            f'({", ".join(bad[:3])}): start lower.'
+        )
+        return ()
+    return found
+
+
+def slot_groups(plan):
+    """``plan``'s bookings by (type, slot time), in plan order."""
+    groups = {}
+    for spec in plan:
+        groups.setdefault((spec.booking_type, spec.local_time), []).append(spec)
+    return groups
+
+
 # ------------------------------------------------------------- the checks
 
 def environment_problems(config, allow_local=False):
@@ -481,19 +722,26 @@ class Checked:
 def preflight(config, plan, now=None, historical=False):
     """Every prerequisite of the run, checked before anything is written; ``problems`` empty when it may go."""
     checked = Checked()
-    permissions = HISTORICAL_ADMIN_PERMISSIONS if historical else ADMIN_PERMISSIONS
+    reuses_tutors = historical or config.batch is not None
+    permissions = HISTORICAL_ADMIN_PERMISSIONS if reuses_tutors else ADMIN_PERMISSIONS
     checked.admin = _check_admin(config, checked.problems, permissions)
     checked.bde = _check_bde(config, checked.problems, checked.notes)
     if historical:
         checked.as_of = historical_as_of(config.target_date)
         _check_historical_date(config, now, checked.problems)
-        _check_seeded_tutors(config, checked.problems)
     else:
         _check_window(config, now, checked.problems)
+    if reuses_tutors:
+        _check_seeded_tutors(config, checked.problems, 'A batch' if config.batch else 'Historical mode')
+    else:
         _check_tutors(config, checked.problems)
-    _check_schedule(checked.problems)
-    seed_leads = _check_numbers(plan, checked.problems)
-    _check_slots(config, seed_leads, checked.problems)
+    if config.batch is None:
+        # The first seed books every slot of the day; a batch plans only active ones (build_batch_plan).
+        _check_schedule(checked.problems)
+    seed_leads = _check_numbers(plan, checked.problems, config.batch)
+    _check_slots(config, plan, seed_leads, checked.problems)
+    if config.batch is not None:
+        _check_tutors_free(plan, seed_leads, checked.problems)
     return checked
 
 
@@ -561,17 +809,18 @@ def _check_historical_date(config, now, problems):
         )
 
 
-def _check_seeded_tutors(config, problems):
+def _check_seeded_tutors(config, problems, mode='Historical mode'):
     """
-    Historical mode reuses the six tutors the normal mode created, as they are:
-    it creates none and never changes a Meet link, since set_tutor_meet_link
-    would carry a new one to the tutor's live bookings -- the normal run's.
+    Historical mode and the batches (``mode`` names which) reuse the six tutors
+    the normal mode created, as they are: they create none and never change a
+    Meet link, since set_tutor_meet_link would carry a new one to the tutor's
+    live bookings -- the normal run's among them.
     """
     for spec in TUTORS:
         tutor = User.objects.filter(username=spec.username).first()
         if tutor is None:
             problems.append(
-                f'{spec.username} ({spec.full_name}) does not exist. Historical mode reuses the tutors the normal '
+                f'{spec.username} ({spec.full_name}) does not exist. {mode} reuses the tutors the normal '
                 'mode creates: run the normal mode first.'
             )
             continue
@@ -584,7 +833,7 @@ def _check_seeded_tutors(config, problems):
             )
         elif config.meet_links and config.meet_links.get(spec.key) != tutor.tutor_meet_link:
             problems.append(
-                f"meet_links.{spec.key} is not {spec.username}'s current Meet link. Historical mode never changes "
+                f"meet_links.{spec.key} is not {spec.username}'s current Meet link. {mode} never changes "
                 "a link (the change would reach the tutor's live bookings): leave meet_links out of the "
                 'configuration, or make it match.'
             )
@@ -602,32 +851,61 @@ def _check_schedule(problems):
             )
 
 
-def _check_numbers(plan, problems):
-    """The ids of the leads this seed made already; a planned number another lead holds is a problem."""
+def _check_numbers(plan, problems, batch=None):
+    """
+    The ids of the leads this seed -- or ``batch`` -- made already; a planned
+    number any other lead holds is a problem (own_lead says which are its own).
+    """
     planned = {spec.phone_key: spec.student_key for spec in plan}
     if len(planned) != len(plan):
         problems.append('The configured phone numbers repeat: every booking needs a number of its own.')
     seed_leads = set()
     foreign = []
     for lead in Lead.objects.filter(phone_key__in=planned):
-        if lead.student_name_key == planned[lead.phone_key]:
+        if own_lead(lead, planned, batch):
             seed_leads.add(lead.pk)
         else:
             foreign.append(lead.phone_key)
     if foreign:
+        owner = f'batch {batch}' if batch else 'this seed'
         problems.append(
-            f'{len(foreign)} configured phone number(s) already belong to leads that are not this seed '
+            f'{len(foreign)} configured phone number(s) already belong to leads that are not {owner} '
             f"({', '.join(sorted(foreign)[:5])}{', ...' if len(foreign) > 5 else ''}). "
             'Choose other controlled test numbers: existing leads are never touched.'
         )
     return seed_leads
 
 
-def _check_slots(config, seed_leads, problems):
+def lead_batch(lead):
+    """The seed batch ``lead`` belongs to: a batch's id, DEFAULT_BATCH for the first seed's, None for any other lead."""
+    details = lead.source_details if isinstance(lead.source_details, dict) else {}
+    if details.get(SEED_MARKER_KEY) != SEED_MARKER:
+        return None
+    return details.get(SEED_BATCH_KEY) or DEFAULT_BATCH
+
+
+def own_lead(lead, planned, batch=None):
+    """
+    Whether ``lead`` is the one a plan's booking makes -- ``planned`` maps its
+    phone keys to their student name keys. For a batch its marker must be the
+    batch's own: a lead of the first seed, of another batch, or of no seed at
+    all (one made by hand with the same number and name) is never taken over.
+    A batch marks each lead in the transaction that books it (_ensure_booking),
+    so none of its own is ever left unmarked.
+    """
+    if lead.student_name_key != planned.get(lead.phone_key):
+        return False
+    return batch is None or lead_batch(lead) == batch
+
+
+def _check_slots(config, plan, seed_leads, problems):
+    """Each planned slot open, with a free seat for each booking the plan makes there."""
+    needed = Counter((spec.booking_type, spec.local_time) for spec in plan)
     for booking_type in TYPES:
         model = booking_model(booking_type)
         slots = BookingSlot.objects.filter(
-            booking_type=booking_type, local_date=config.target_date, local_time__in=SLOT_TIMES,
+            booking_type=booking_type, local_date=config.target_date,
+            local_time__in=[moment for kind, moment in needed if kind == booking_type],
         )
         for slot in slots:
             label = f'{TYPE_LABELS[booking_type]} {slot.local_date} {slot.local_time:%H:%M}'
@@ -636,11 +914,39 @@ def _check_slots(config, seed_leads, problems):
                 continue
             others = model.objects.filter(slot=slot, status__in=HOLDS_SEAT).exclude(lead_id__in=seed_leads).count()
             free = min(slot.capacity, SLOT_CAPACITY) - others
-            if free < PER_SLOT:
+            wanted = needed[(booking_type, slot.local_time)]
+            if free < wanted:
                 problems.append(
-                    f'{label}: {others} other booking(s) already hold its seats, leaving {max(free, 0)} of '
-                    f'{PER_SLOT}. This seed never moves or cancels existing bookings.'
+                    f'{label}: {others} other booking(s) already hold its seats, leaving {max(free, 0)} of the '
+                    f'{wanted} this seed books there. This seed never moves or cancels existing bookings.'
                 )
+
+
+def _check_tutors_free(plan, seed_leads, problems):
+    """
+    Each of a batch's tutors free at each planned time -- no class, and no
+    booking but the batch's own (booking_service.tutor_commitments) -- so a run
+    never stops halfway on an assignment the Hub would refuse.
+    """
+    tutors = {account.username: account for account in User.objects.filter(username__in=[t.username for t in TUTORS])}
+    own = {
+        booking_id
+        for booking_type in TYPES
+        for booking_id in booking_model(booking_type).objects.filter(lead_id__in=seed_leads).values_list('pk', flat=True)
+    }
+    busy = []
+    for spec in plan:
+        tutor = tutors.get(spec.tutor.username)
+        if tutor is None:
+            continue  # _check_seeded_tutors names it.
+        starts_at, ends_at = slot_instants(spec.local_date, spec.local_time)
+        if any(conflict.id not in own for conflict in tutor_commitments(tutor, starts_at, ends_at)):
+            busy.append(f'{spec.tutor.full_name} at {TYPE_LABELS[spec.booking_type]} {spec.local_time:%H:%M}')
+    if busy:
+        problems.append(
+            f"Already teaching at a planned time, so the Hub would refuse these assignments: {', '.join(busy)}. "
+            'This seed never moves a tutor\'s classes or bookings.'
+        )
 
 
 def _check_tutors(config, problems):
@@ -687,6 +993,11 @@ class SeedReport:
     historical: bool = False
     other_bookings_checked: int = 0
     leads_checked: int = 0
+    # A batch: its id, its planned slot groups, and how many rows of the other
+    # seed data it compared before and after the run (existing_seed_rows).
+    batch: str = None
+    planned_slot_groups: int = 0
+    existing_seed_checked: dict = field(default_factory=dict)
 
     def fail(self, subject, code, message):
         self.failures.append(Failure(subject, code or 'ERROR', message or ''))
@@ -786,15 +1097,7 @@ def seed_historical(config, plan, checked, allow_local=False):
     def book(request):
         return create_booking(request, now=as_of)
 
-    def assign(booking, tutor):
-        # The Hub's Assign (BookingTutorView) is assign_tutor with the real clock, which refuses an ended
-        # slot (SlotEnded); its permission, accounts.assign_booking_tutor, is checked in preflight.
-        try:
-            assign_tutor(booking, tutor, actor=checked.admin, now=as_of)
-        except BookingError as exc:
-            return exc.code, exc.message
-        return None
-
+    assign = _assign_as_of(checked.admin, as_of)
     for spec in plan:
         _ensure_booking(spec, tokens, tutors, report, book=book, assign=assign)
     report.complete_slot_groups, report.verification_problems = verify(config, plan, checked.bde)
@@ -845,6 +1148,63 @@ def _ensure_tutor(api, spec, config, report):
     return tutor
 
 
+def seed_batch(config, plan, checked, allow_local=False):
+    """
+    A batch's run: ``plan`` (build_batch_plan) booked through create_booking,
+    each booking then given its planned tutor -- by the real clock through the
+    Hub's Assign as the administrator, or with --historical both as of
+    ``checked.as_of`` -- then read back (verify, _outside_plan) and checked
+    against what it must leave exactly as it was: the other seed data
+    (existing_seed_rows). ``checked`` is the batch's preflight, with no problems.
+    """
+    _refuse_unless_dev(config, allow_local)
+    if config.batch is None or checked.problems:
+        raise SeedRefused(checked.problems or ['seed_batch needs a configuration that names a batch.'])
+    as_of = checked.as_of
+    report = SeedReport(batch=config.batch)
+    tokens = _booking_link_tokens(checked.bde, report)
+    tutors = {spec.key: User.objects.get(username=spec.username) for spec in TUTORS}
+    before = existing_seed_rows(config.batch)
+    if as_of is None:
+        assign = _assign_through_api(AdminApi(checked.admin))
+
+        def book(request):
+            return create_booking(request)
+    else:
+        assign = _assign_as_of(checked.admin, as_of)
+
+        def book(request):
+            return create_booking(request, now=as_of)
+
+    for spec in plan:
+        _ensure_booking(spec, tokens, tutors, report, book=book, assign=assign, batch=config.batch)
+    report.planned_slot_groups = len(slot_groups(plan))
+    report.complete_slot_groups, report.verification_problems = verify(config, plan, checked.bde, config.batch)
+    report.verification_problems += _outside_plan(config, plan)
+    report.existing_seed_checked = {name: len(rows) for name, rows in before.items()}
+    if existing_seed_rows(config.batch) != before:
+        report.verification_problems.append(
+            "The other seed data -- the earlier seeds' leads and bookings, or the six tutors -- changed during the run."
+        )
+    return report
+
+
+def _assign_as_of(admin, as_of):
+    """
+    Assignment through assign_tutor as of ``as_of``: the Hub's Assign
+    (BookingTutorView) is assign_tutor by the real clock, which refuses an
+    ended slot (SlotEnded). Its permission, accounts.assign_booking_tutor, is
+    checked in preflight.
+    """
+    def assign(booking, tutor):
+        try:
+            assign_tutor(booking, tutor, actor=admin, now=as_of)
+        except BookingError as exc:
+            return exc.code, exc.message
+        return None
+    return assign
+
+
 def _assign_through_api(api):
     """Assignment as the Hub's Assign makes it: PUT /api/bookings/<type>/<id>/tutor/ as the administrator."""
     def assign(booking, tutor):
@@ -858,11 +1218,12 @@ def _assign_through_api(api):
     return assign
 
 
-def _ensure_booking(spec, tokens, tutors, report, book, assign):
+def _ensure_booking(spec, tokens, tutors, report, book, assign, batch=None):
     """
     ``spec`` booked (``book``: create_booking, which finds a booking it made
     already) and given its tutor (``assign``: None once assigned, else the
-    refusal's code and message), each counted in ``report``.
+    refusal's code and message), each counted in ``report``; its lead marked
+    as seed data -- of ``batch``, for a batch.
     """
     payload = spec.payload(tokens[spec.booking_type])
     # The public booking endpoint's own steps (public_views.PublicBookingCreateView), less its service key and rate limit.
@@ -873,22 +1234,26 @@ def _ensure_booking(spec, tokens, tutors, report, book, assign):
     valid = serializer.validated_data
     lead_existed = Lead.objects.filter(phone_key=spec.phone_key, student_name_key=spec.student_key).exists()
     try:
-        booking, created = book(BookingRequest(
-            booking_type=spec.booking_type,
-            date=valid['date'],
-            time=valid['time'],
-            parent_name=valid['parent_name'],
-            phone_dial_code=valid['phone']['dial_code'],
-            phone_number=valid['phone']['number'],
-            student_name=valid['student_name'],
-            school=valid['school'],
-            student_class=valid['student_class'],
-            syllabus=valid['syllabus'],
-            country=valid['country'],
-            display_time=valid['display_time'],
-            ref=payload['ref'],
-            student_timezone=payload['student_timezone'],
-        ))
+        # A batch marks its lead in the transaction that books it, so it never leaves one unmarked (own_lead).
+        with transaction.atomic() if batch else nullcontext():
+            booking, created = book(BookingRequest(
+                booking_type=spec.booking_type,
+                date=valid['date'],
+                time=valid['time'],
+                parent_name=valid['parent_name'],
+                phone_dial_code=valid['phone']['dial_code'],
+                phone_number=valid['phone']['number'],
+                student_name=valid['student_name'],
+                school=valid['school'],
+                student_class=valid['student_class'],
+                syllabus=valid['syllabus'],
+                country=valid['country'],
+                display_time=valid['display_time'],
+                ref=payload['ref'],
+                student_timezone=payload['student_timezone'],
+            ))
+            if batch:
+                mark_lead(booking.lead_id, batch)
     except BookingError as exc:
         report.fail(spec.label, exc.code, exc.message)
         return
@@ -901,7 +1266,8 @@ def _ensure_booking(spec, tokens, tutors, report, book, assign):
     else:
         report.families_created += 1
     (report.bookings_created if created else report.bookings_existing)[spec.booking_type] += 1
-    mark_lead(booking.lead_id)
+    if not batch:
+        mark_lead(booking.lead_id)
 
     tutor = tutors[spec.tutor.key]
     if booking.assigned_tutor_id == tutor.pk:
@@ -914,20 +1280,83 @@ def _ensure_booking(spec, tokens, tutors, report, book, assign):
     report.tutors_assigned += 1
 
 
-def mark_lead(lead_id):
-    """Tag a seeded lead in ``source_details`` (the Hub shows only its utm_* keys), once."""
+def mark_lead(lead_id, batch=None):
+    """
+    Tag a seeded lead in ``source_details`` -- and with ``batch``'s id, for a
+    batch -- once (the Hub shows only its utm_* keys).
+    """
     lead = Lead.objects.only('source_details').get(pk=lead_id)
     details = lead.source_details if isinstance(lead.source_details, dict) else {}
-    if details.get(SEED_MARKER_KEY) != SEED_MARKER:
-        Lead.objects.filter(pk=lead_id).update(source_details={**details, SEED_MARKER_KEY: SEED_MARKER})
+    marks = {SEED_MARKER_KEY: SEED_MARKER, **({SEED_BATCH_KEY: batch} if batch else {})}
+    if any(details.get(key) != value for key, value in marks.items()):
+        Lead.objects.filter(pk=lead_id).update(source_details={**details, **marks})
 
 
-def seed_lead_ids(plan):
+def seed_lead_ids(plan, batch=None):
     planned = {spec.phone_key: spec.student_key for spec in plan}
-    return {
-        lead.pk for lead in Lead.objects.filter(phone_key__in=planned).only('phone_key', 'student_name_key')
-        if lead.student_name_key == planned[lead.phone_key]
-    }
+    leads = Lead.objects.filter(phone_key__in=planned).only('phone_key', 'student_name_key', 'source_details')
+    return {lead.pk for lead in leads if own_lead(lead, planned, batch)}
+
+
+def _outside_plan(config, plan):
+    """A batch's bookings where its plan has none -- another date or slot time -- as problems."""
+    leads = seed_lead_ids(plan, config.batch)
+    planned = set(slot_groups(plan))
+    stray = sorted(
+        f'{TYPE_LABELS[booking_type]} {row.slot.local_date} {row.slot.local_time:%H:%M}'
+        for booking_type in TYPES
+        for row in booking_model(booking_type).objects.filter(lead_id__in=leads, status__in=HOLDS_SEAT).select_related('slot')
+        if row.slot.local_date != config.target_date or (booking_type, row.slot.local_time) not in planned
+    )
+    return [f"This batch's students hold bookings outside its plan: {', '.join(stray)}."] if stray else []
+
+
+def existing_seed_rows(batch):
+    """
+    Every column of the seed data that is not ``batch``'s -- every other
+    seed-marked lead (the first seed's and other batches'), all of their
+    bookings, and the six tutors -- which a batch must leave exactly as it was.
+    """
+    lead_ids = [lead.pk for lead in Lead.objects.filter(source_details__has_key=SEED_MARKER_KEY)
+                if lead_batch(lead) not in (None, batch)]
+    rows = {'bookings': {}, 'leads': {}, 'tutors': {}}
+    for booking_type in TYPES:
+        for row in booking_model(booking_type).objects.filter(lead_id__in=lead_ids).values():
+            rows['bookings'][(booking_type, row.pop('id'))] = row
+    for row in Lead.objects.filter(pk__in=lead_ids).values():
+        rows['leads'][row.pop('id')] = row
+    for row in User.objects.filter(username__in=[spec.username for spec in TUTORS]).values():
+        rows['tutors'][row.pop('id')] = row
+    return rows
+
+
+def fingerprint():
+    """
+    Read-only: for each group of seed rows -- the six tutors; each batch's
+    leads (DEFAULT_BATCH for the first seed's); each batch's bookings by type
+    and date -- (rows, SHA-256 of every column of them). Taken before and after
+    a run, every group the run left alone keeps its line exactly.
+    """
+    groups = {'tutors': list(User.objects.filter(username__in=[spec.username for spec in TUTORS]).values())}
+    by_batch = {}
+    for lead in Lead.objects.filter(source_details__has_key=SEED_MARKER_KEY):
+        name = lead_batch(lead)
+        if name is not None:
+            by_batch.setdefault(name, []).append(lead.pk)
+    for name, lead_ids in by_batch.items():
+        groups[f'leads [{name}]'] = list(Lead.objects.filter(pk__in=lead_ids).values())
+        for booking_type in TYPES:
+            model = booking_model(booking_type)
+            columns = [column.attname for column in model._meta.concrete_fields]
+            for row in model.objects.filter(lead_id__in=lead_ids).values(*columns, 'slot__local_date'):
+                day = row.pop('slot__local_date')
+                groups.setdefault(f'bookings [{name}] {TYPE_LABELS[booking_type]} {day}', []).append(row)
+    return {name: (len(rows), _digest(rows)) for name, rows in sorted(groups.items())}
+
+
+def _digest(rows):
+    text = json.dumps(sorted(rows, key=lambda row: str(row['id'])), sort_keys=True, default=str)
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def bookings_elsewhere(lead_ids, local_date):
@@ -951,41 +1380,40 @@ def lead_rows(lead_ids):
     return rows
 
 
-def verify(config, plan, bde):
+def verify(config, plan, bde, batch=None):
     """
-    (complete slot groups, problems) read back from the database: each of the
-    30 slots holds three of this seed's bookings, taught by its type's three
-    tutors, each with its tutor's Meet link and attributed to the BDE, and no
-    tutor teaches two overlapping bookings.
+    (complete slot groups, problems) read back from the database: each slot
+    the plan books (slot_groups) holds exactly the plan's bookings there --
+    three in each of the first seed's 30 -- each taught by its planned tutor,
+    a different one each, with that tutor's Meet link, and attributed to the
+    BDE; and no tutor teaches two overlapping bookings.
     """
-    leads = seed_lead_ids(plan)
+    leads = seed_lead_ids(plan, batch)
     accounts = {account.username: account for account in User.objects.filter(
         username__in=[spec.username for spec in TUTORS])}
     problems = []
     complete = 0
-    for booking_type in TYPES:
+    for (booking_type, local_time), specs in slot_groups(plan).items():
         model = booking_model(booking_type)
-        expected = {accounts[spec.username].pk for spec in TUTORS
-                    if spec.booking_type == booking_type and spec.username in accounts}
-        for local_time in SLOT_TIMES:
-            rows = list(model.objects.filter(
-                slot__booking_type=booking_type, slot__local_date=config.target_date, slot__local_time=local_time,
-                status__in=HOLDS_SEAT, lead_id__in=leads,
-            ).select_related('assigned_tutor'))
-            issues = []
-            if len(rows) != PER_SLOT:
-                issues.append(f'{len(rows)} of {PER_SLOT} bookings')
-            tutor_ids = [row.assigned_tutor_id for row in rows]
-            if set(tutor_ids) != expected or len(set(tutor_ids)) != len(tutor_ids):
-                issues.append('not taught by its three tutors, one each')
-            if any(row.assigned_tutor and row.tutor_meet_link != row.assigned_tutor.tutor_meet_link for row in rows):
-                issues.append("a booking lacks its tutor's Meet link")
-            if any(row.attributed_bde_id != bde.pk for row in rows):
-                issues.append('a booking is not attributed to the BDE')
-            if issues:
-                problems.append(f"{TYPE_LABELS[booking_type]} {local_time:%H:%M}: {'; '.join(issues)}.")
-            else:
-                complete += 1
+        expected = {accounts[spec.tutor.username].pk for spec in specs if spec.tutor.username in accounts}
+        rows = list(model.objects.filter(
+            slot__booking_type=booking_type, slot__local_date=config.target_date, slot__local_time=local_time,
+            status__in=HOLDS_SEAT, lead_id__in=leads,
+        ).select_related('assigned_tutor'))
+        issues = []
+        if len(rows) != len(specs):
+            issues.append(f'{len(rows)} of {len(specs)} bookings')
+        tutor_ids = [row.assigned_tutor_id for row in rows]
+        if set(tutor_ids) != expected or len(set(tutor_ids)) != len(tutor_ids):
+            issues.append('not taught by its planned tutors, a different one each')
+        if any(row.assigned_tutor and row.tutor_meet_link != row.assigned_tutor.tutor_meet_link for row in rows):
+            issues.append("a booking lacks its tutor's Meet link")
+        if any(row.attributed_bde_id != bde.pk for row in rows):
+            issues.append('a booking is not attributed to the BDE')
+        if issues:
+            problems.append(f"{TYPE_LABELS[booking_type]} {local_time:%H:%M}: {'; '.join(issues)}.")
+        else:
+            complete += 1
     for username, account in accounts.items():
         taught = sorted(
             (row.slot.starts_at, row.slot.ends_at)
