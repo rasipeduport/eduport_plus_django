@@ -138,7 +138,9 @@ class ListTests(BookingAdminTestCase):
         self.assertEqual(listed(status='completed'), [])
         self.assertEqual(listed(status='RESCHEDULED'), [])
         self.assertEqual(listed(assigned='true'), ids(evening))
-        self.assertEqual(listed(assigned='false'), ids(cancelled, past))
+        # Needs a tutor: booked with no tutor -- the cancelled booking has none, yet needs none.
+        self.assertEqual(listed(assigned='false'), ids(past))
+        self.assertEqual(listed(status='CANCELLED', assigned='false'), [])
         self.assertEqual(listed(DIAGNOSTIC_URL, assigned='false'), ids(diagnostic))
         self.assertEqual(listed(tutor=str(self.tutor_a.id)), ids(evening))
         self.assertEqual(listed(slot=str(evening.slot_id)), ids(evening))
