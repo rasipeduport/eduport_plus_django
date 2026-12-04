@@ -16,6 +16,7 @@ import { OverviewTab } from '@/components/students/profile/overview-tab';
 import { LiveClassCard } from '../../../learn/src/components/home/live-class-card';
 import { LiveExamCard } from '../../../learn/src/components/home/live-exam-card';
 import { ExamsList } from '../../../learn/src/components/exams/exams-list';
+import { ClassesSection } from '../../../learn/src/components/home/classes-section';
 import { StudentContext } from '../../../learn/src/components/student/student-context';
 
 const learn = (child) => <StudentContext.Provider value={{ timezone: 'Asia/Kolkata' }}>{child}</StudentContext.Provider>;
@@ -28,6 +29,7 @@ function content(kind, props) {
     case 'header': return <MemoryRouter><ProfileHeader {...props} /></MemoryRouter>;
     case 'overview': return <MemoryRouter><OverviewTab stats={{}} onOpenTab={() => {}} onSynced={() => {}} {...props} /></MemoryRouter>;
     case 'learn-class': return learn(<LiveClassCard loading={false} {...props} />);
+    case 'learn-classes': return learn(<ClassesSection loading={false} {...props} />);
     case 'learn-exam': return learn(<LiveExamCard {...props} />);
     case 'learn-exams': return learn(<MemoryRouter><ExamsList additionalExams={[]} {...props} /></MemoryRouter>);
     default: throw new Error(`unknown kind ${kind}`);
@@ -58,3 +60,5 @@ export { act };
 // The two Students tables' column lists, to show the student's own link is no longer a column.
 export { createColumns } from '@/components/students/columns';
 export { tutorColumns } from '@/components/students/tutor-columns';
+// Learn's chapter-exam join window (start_opens_at until the scheduled end).
+export { examJoinAhead, examJoinable } from '../../../learn/src/lib/exam-status';

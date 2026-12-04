@@ -43,6 +43,7 @@ export default function DashboardPage() {
         totalClassQuota={selectedStudent?.total_class_quota || 0}
         scheduledCount={dashboardStats.scheduled_count}
         attendedCount={dashboardStats.attended_count}
+        historicalAttendedHours={dashboardStats.historical_attended_hours ?? null}
         loading={false}
       />
 

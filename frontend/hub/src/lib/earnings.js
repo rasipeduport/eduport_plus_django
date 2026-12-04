@@ -140,7 +140,10 @@ export function stampLabel(iso) {
 
 // Why a class the tutor taught is not counted yet (backend earnings.summaries.not_counted).
 export const NOT_COUNTED_REASONS = {
-  NOTES_DUE: { label: 'Notes due', hint: "Counts once the tutor's notes are in -- whenever they come in." },
+  NOTES_DUE: {
+    label: 'Completion due',
+    hint: 'Counts once the tutor completes the session and its attendance is marked -- whenever that happens.',
+  },
   REPORT_DUE: { label: 'Report due', hint: 'Counts once the tutor submits its report.' },
   SLOT_NOT_ENDED: { label: 'Slot not over yet', hint: 'The report is in; it counts once the slot ends.' },
   WAITING_FOR_RATES: { label: 'Waiting for rates', hint: 'It counts; it is priced once the initial rates are set.' },

@@ -9,7 +9,7 @@ from .additional_hours_views import (AdditionalHoursClosingView, AdditionalHours
 from .purchase_views import (PurchaseAmountView, PurchaseExpireView, PurchasePaymentsView, PurchaseProofView, PurchaseView,
                              StudentFinanceView, StudentPaymentsView, StudentPurchasesView)
 
-from .quote_views import EnquiryPlanView, QuoteCancelView, QuoteDetailView, QuotePdfView, QuotesView
+from .quote_views import EnquiryPlanView, QuoteCancelView, QuoteDetailView, QuotePdfView, QuotesView, StudentPlanPdfView
 from .payment_views import (InitialSalesView, CollectionAmountView, CollectPaymentView, InstallmentQuoteView,
                             PaymentProofView, ExpirePaymentView, InitialStudentSaleView, StripeWebhookView, TokenSaleView)
 
@@ -101,4 +101,6 @@ urlpatterns = [
     path('quotes/<uuid:pk>/', QuoteDetailView.as_view(), name='quote'),
     path('quotes/<uuid:pk>/pdf/', QuotePdfView.as_view(), name='quote_pdf'),
     path('quotes/<uuid:pk>/cancel/', QuoteCancelView.as_view(), name='quote_cancel'),
+    # The plan behind a student's quota, as its quote's PDF, for whoever schedules their sessions (sales.student_plan).
+    path('students/<uuid:pk>/plan/pdf/', StudentPlanPdfView.as_view(), name='student_plan_pdf'),
 ]

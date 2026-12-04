@@ -257,8 +257,8 @@ class StudentAccountTests(QuoteTestCase, APITestCase):
             self.assertEqual(self.webhook(event).status_code, 200)  # Re-delivery.
         student.refresh_from_db()
         # Two separate payments and Stripe transactions on one Sale and purchase; the
-        # agreed AED 500 is unchanged. Class credit follows the existing rules only.
-        self.assertEqual(student.total_class_quota, D(6))
+        # agreed AED 500 is unchanged. Each payment credits its own classes, once.
+        self.assertEqual(student.total_class_quota, D(10))
         received = Payment.objects.filter(sale_id=first.sale_id, status='SUCCEEDED').order_by('verified_at')
         self.assertEqual([(row.amount, row.purchase_id) for row in received], [(D(300), first.purchase_id), (D(200), first.purchase_id)])
         self.assertNotEqual(received[0].stripe_payment_intent, received[1].stripe_payment_intent)
@@ -266,7 +266,7 @@ class StudentAccountTests(QuoteTestCase, APITestCase):
         state = finance.get(f'/api/sales/purchases/{first.sale_id}/').json()
         self.assertEqual((state['totals']['package_amount'], state['totals']['outstanding_amount'], state['totals']['fully_paid'],
                           state['can_collect']), ('500', '0', True, False))
-        self.assertEqual(state['totals']['classes_not_credited'], '4')
+        self.assertEqual(state['totals']['classes_not_credited'], '0')
 
     # --- Checkout identity --------------------------------------------------
 

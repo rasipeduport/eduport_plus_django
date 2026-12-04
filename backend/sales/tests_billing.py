@@ -296,6 +296,8 @@ class BillingTests(QuoteTestCase, APITestCase):
         earlier.refresh_from_db(); later.refresh_from_db()
         self.assertEqual((earlier.status, later.status), ('FAILED', 'PAID'))
         self.assertEqual(Student.objects.get().total_class_quota, 5)
+        from .credit_models import PaymentClassCredit
+        self.assertEqual(sorted(PaymentClassCredit.objects.values_list('source', flat=True)), ['AUTOPAY_INSTALLMENT', 'ENROLLMENT'])
         self.assertEqual(Payment.objects.filter(status='SUCCEEDED').count(), 2)
         self.assertEqual(later.attempts.count(), 1)
         gateway.v1.payment_intents.create.assert_not_called()

@@ -3,14 +3,20 @@ import { ChevronRight, Clock, GraduationCap, Play, Video, ClipboardList } from '
 import { Card } from '../ui/card';
 import { Button } from '../ui/button';
 import { cn } from '../../lib/utils';
-import { formatSessionDateTime } from '../../lib/formatting';
+import { formatSessionDateTime, formatTime } from '../../lib/formatting';
 import { useStudentZone } from '../student/student-context';
-import { examStatusBadge } from '../../lib/exam-status';
+import { examJoinAhead, examJoinable, examStatusBadge } from '../../lib/exam-status';
 import { examMeetLink, examMeetMissing } from '../../lib/meet-rooms';
+import { useNow } from '../../hooks/useNow';
 
-/** One chapter exam in the Exams list (Learn ExamCard): a scheduled one joins its assigned mentor's Meet room. */
+/**
+ * One chapter exam in the Exams list (Learn ExamCard): a scheduled one joins its assigned mentor's Meet room from
+ * `start_opens_at` (5 minutes before it, by the server's rule) until its scheduled end, and says when Join opens
+ * before that; a completed or cancelled one is never joined.
+ */
 export function ExamCard({ exam }) {
   const zone = useStudentZone();
+  const now = useNow();
   const meetLink = examMeetLink(exam);
   const status = (exam.status || '').toLowerCase();
   const attended = status === 'attended';
@@ -65,7 +71,10 @@ export function ExamCard({ exam }) {
   return (
     <Card padding="md">
       {body}
-      {scheduled && (
+      {examJoinAhead(exam, now) && (
+        <p className="text-text-muted mt-3 text-xs">Join opens at {formatTime(exam.start_opens_at, zone)}.</p>
+      )}
+      {examJoinable(exam, now) && (
         <div className="mt-4">
           {!meetLink && <p className="text-text-muted mb-2 text-xs italic">{examMeetMissing(exam)}</p>}
           <Button

@@ -4,10 +4,14 @@ Exam module, ported from the Supabase Hub/Learn apps.
 Two independent kinds share the module:
 
 * ``Exam`` -- a *chapter exam*: a live meeting between the student's mentor and
-  the student (tutors are never involved) scheduled like a class, after which
-  the mentor records a score X/Y, an optional recording link and optional
-  question-paper files. Lifecycle SCHEDULED -> ATTENDED | CANCELLED. Exams do
-  NOT consume class quota.
+  the student (tutors are never involved) scheduled like a class. The mentor
+  (or an administrator) starts it explicitly from 5 minutes before it until it
+  ends and marks it completed explicitly; only then is its score X/Y recorded,
+  with an optional recording link and optional question-paper files
+  (exams.lifecycle). Stored lifecycle SCHEDULED -> ATTENDED | CANCELLED: a
+  started exam stays SCHEDULED (``started_at`` says it is in progress), a
+  completed one is ATTENDED with or without its score yet. Exams do NOT
+  consume class quota.
 * ``AdditionalExam`` -- an untimed assignment: the mentor uploads a question
   paper under a title, the student uploads an answer sheet exactly once, the
   mentor scores it X/Y with optional feedback. Lifecycle ASSIGNED -> SUBMITTED
@@ -76,6 +80,24 @@ class Exam(models.Model):
     max_score = models.IntegerField(blank=True, null=True)
     recording_link = models.TextField(blank=True, null=True)
     cancellation_reason = models.TextField(blank=True, null=True)
+    # Start Exam / Mark as Completed (exams.lifecycle): when, and by whom. Exams
+    # attended before these existed have neither -- nothing is backfilled.
+    started_at = models.DateTimeField(null=True, blank=True)
+    started_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='started_exams',
+    )
+    completed_at = models.DateTimeField(null=True, blank=True)
+    completed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='completed_exams',
+    )
     created_at = models.DateTimeField(default=timezone.now, editable=False)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -89,14 +111,34 @@ class Exam(models.Model):
                 condition=Q(end_time__gt=F('start_time')),
                 name='exams_time_valid',
             ),
-            # Score columns exist only once attended, and must be a sane X/Y.
+            # Score columns exist only once attended (completed), and then
+            # either both empty -- the result is still to be recorded -- or a
+            # sane X/Y.
             models.CheckConstraint(
                 condition=(
-                    Q(status='ATTENDED', score__isnull=False, max_score__isnull=False,
-                      max_score__gt=0, score__gte=0, score__lte=F('max_score'))
-                    | (~Q(status='ATTENDED') & Q(score__isnull=True, max_score__isnull=True))
+                    Q(score__isnull=True, max_score__isnull=True)
+                    | Q(status='ATTENDED', score__isnull=False, max_score__isnull=False,
+                        max_score__gt=0, score__gte=0, score__lte=F('max_score'))
                 ),
                 name='exams_score_valid',
+            ),
+            models.CheckConstraint(
+                condition=Q(started_by__isnull=True) | Q(started_at__isnull=False),
+                name='exams_started_by_needs_started_at',
+            ),
+            models.CheckConstraint(
+                condition=Q(completed_by__isnull=True) | Q(completed_at__isnull=False),
+                name='exams_completed_by_needs_completed_at',
+            ),
+            # A completion is an attended exam that was actually started, and
+            # never before its start.
+            models.CheckConstraint(
+                condition=Q(completed_at__isnull=True) | (
+                    Q(status='ATTENDED')
+                    & Q(started_at__isnull=False)
+                    & Q(completed_at__gte=F('started_at'))
+                ),
+                name='exams_completed_is_attended_after_start',
             ),
         ]
         indexes = [

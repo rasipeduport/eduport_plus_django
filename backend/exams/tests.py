@@ -1,6 +1,7 @@
 import shutil
 import tempfile
 import uuid
+from unittest import mock
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -126,6 +127,23 @@ class ExamTestBase(APITestCase):
     def result_url(self, exam):
         return reverse('exams:exam-result', args=[exam.id])
 
+    def start_url(self, exam):
+        return reverse('exams:exam-start', args=[exam.id])
+
+    def complete_url(self, exam):
+        return reverse('exams:exam-complete', args=[exam.id])
+
+    def make_completed_exam(self, **kw):
+        """An exam its mentor started and marked completed (exams.lifecycle): ATTENDED, its result still to record."""
+        start = kw.pop('start_time', timezone.now() - timedelta(hours=2))
+        defaults = dict(
+            status='ATTENDED', start_time=start, end_time=start + timedelta(hours=1),
+            started_at=start, started_by=self.mentor,
+            completed_at=start + timedelta(minutes=50), completed_by=self.mentor,
+        )
+        defaults.update(kw)
+        return self.make_exam(**defaults)
+
 
 class ChapterNameTests(ExamTestBase):
     def test_derived_names(self):
@@ -182,8 +200,8 @@ class ChapterExamLifecycleTests(ExamTestBase):
         self.client.force_authenticate(user=self.admin)
         self.assertEqual(self.client.post(self.exams_url, self.create_payload(), format='json').status_code, 403)
 
-    def test_record_result_marks_attended_and_logs(self):
-        exam = self.make_exam()
+    def test_record_result_on_completed_exam_and_logs(self):
+        exam = self.make_completed_exam()
         self.client.force_authenticate(user=self.mentor)
         res = self.client.post(self.result_url(exam), {
             'score': '38', 'max_score': '50', 'recording_link': 'https://drive.google.com/x', 'files': [pdf(), png()],
@@ -194,13 +212,16 @@ class ChapterExamLifecycleTests(ExamTestBase):
         self.assertEqual(exam.files.count(), 2)
         self.assertEqual(res.data['exam']['file_count'], 2)
         self.assertTrue(res.data['exam']['files'][0]['url'].startswith('http'))
-        log = ActivityLog.objects.get(action='exam.mark_attended')
-        self.assertEqual(log.changes['status'], {'old': 'scheduled', 'new': 'attended'})
+        # The start and the completion stay as they were.
+        self.assertIsNotNone(exam.started_at)
+        self.assertEqual(exam.completed_by, self.mentor)
+        log = ActivityLog.objects.get(action='exam.record_result')
+        self.assertNotIn('status', log.changes)
         self.assertEqual(log.changes['score'], {'old': None, 'new': 38})
         self.assertEqual(log.context['added_files'], 2)
 
     def test_edit_result_diff_and_file_removal(self):
-        exam = self.make_exam()
+        exam = self.make_completed_exam()
         self.client.force_authenticate(user=self.admin)
         self.client.post(self.result_url(exam), {'score': '10', 'max_score': '20', 'files': [pdf()]}, format='multipart')
         file_id = ExamFile.objects.get().id
@@ -225,7 +246,7 @@ class ChapterExamLifecycleTests(ExamTestBase):
         self.assertEqual(exam.recording_link, 'https://r.example/1')
 
     def test_score_boundaries(self):
-        exam = self.make_exam()
+        exam = self.make_completed_exam()
         self.client.force_authenticate(user=self.admin)
         for payload in ({'score': '-1', 'max_score': '10'}, {'score': '1', 'max_score': '0'},
                         {'score': '11', 'max_score': '10'}, {'score': '1.5', 'max_score': '10'}, {'score': '1'}):
@@ -234,7 +255,7 @@ class ChapterExamLifecycleTests(ExamTestBase):
         self.assertEqual(self.client.post(self.result_url(exam), {'score': '10', 'max_score': '10'}, format='multipart').status_code, 200)
 
     def test_recording_link_must_be_https(self):
-        exam = self.make_exam()
+        exam = self.make_completed_exam()
         self.client.force_authenticate(user=self.admin)
         res = self.client.post(self.result_url(exam), {'score': '1', 'max_score': '2', 'recording_link': 'http://x'}, format='multipart')
         self.assertEqual(res.status_code, 400)
@@ -549,7 +570,7 @@ class AdditionalExamTests(ExamTestBase):
 
 class FileTests(ExamTestBase):
     def test_validation(self):
-        exam = self.make_exam()
+        exam = self.make_completed_exam()
         self.client.force_authenticate(user=self.admin)
         bad = [
             SimpleUploadedFile('a.gif', b'GIF89a' + b'0' * 10, content_type='image/gif'),
@@ -564,10 +585,10 @@ class FileTests(ExamTestBase):
             self.assertEqual(res.status_code, 400)
         res = self.client.post(self.result_url(exam), {'score': '1', 'max_score': '2', 'files': [pdf(f'{i}.pdf') for i in range(11)]}, format='multipart')
         self.assertEqual(res.status_code, 400)
-        self.assertEqual(Exam.objects.get().status, 'SCHEDULED')
+        self.assertIsNone(Exam.objects.get().score)
 
     def test_download_permissions_and_range(self):
-        exam = self.make_exam()
+        exam = self.make_completed_exam()
         self.client.force_authenticate(user=self.admin)
         self.client.post(self.result_url(exam), {'score': '1', 'max_score': '2', 'files': [pdf()]}, format='multipart')
         url = reverse('exams:exam-file', args=[ExamFile.objects.get().id])
@@ -581,7 +602,7 @@ class FileTests(ExamTestBase):
 
     def test_file_downloads_are_frame_exempt_but_nothing_else_is(self):
         """Learn embeds exam PDFs in an iframe; only the two file views may drop X-Frame-Options."""
-        chapter = self.make_exam()
+        chapter = self.make_completed_exam()
         additional = self.make_additional()
         self.client.force_authenticate(user=self.admin)
         self.client.post(self.result_url(chapter), {'score': '1', 'max_score': '2', 'files': [pdf()]}, format='multipart')
@@ -807,3 +828,296 @@ class ScorecardTests(ExamTestBase):
         empty = build_scorecard([], 'week', now=now)
         self.assertIsNone(empty['overall'])
         self.assertTrue(all(c['avg'] is None and c['count'] == 0 for c in empty['categories']))
+
+
+class ChapterExamStartCompleteTests(ExamTestBase):
+    """
+    The chapter-exam lifecycle (exams.lifecycle): Start Exam from 5 minutes
+    before the exam until it ends, Mark as Completed once started, the result
+    only after completion; additional exams untouched.
+    """
+
+    def soon(self, minutes=3, **kw):
+        """A scheduled exam starting ``minutes`` from now (inside the 5-minute window by default), 1 h long."""
+        start = timezone.now() + timedelta(minutes=minutes)
+        return self.make_exam(start_time=start, end_time=start + timedelta(hours=1), **kw)
+
+    def started(self, by=None, **kw):
+        """A scheduled exam its mentor started 10 minutes ago, still under way."""
+        start = timezone.now() - timedelta(minutes=10)
+        return self.make_exam(start_time=start, end_time=start + timedelta(hours=1), started_at=start,
+                              started_by=by or self.mentor, **kw)
+
+    def post_as(self, user, url, data=None):
+        self.client.force_authenticate(user=user)
+        return self.client.post(url, data or {}, format='json')
+
+    # ---------------------------------------------------------------- start
+
+    def test_start_window_opens_exactly_five_minutes_before(self):
+        from . import lifecycle
+        exam = self.make_exam()
+        opens = exam.start_time - timedelta(minutes=5)
+        self.assertEqual(lifecycle.start_opens_at(exam), opens)
+        with mock.patch('exams.lifecycle.timezone.now', return_value=opens - timedelta(microseconds=1)):
+            res = self.post_as(self.mentor, self.start_url(exam))
+        self.assertEqual(res.status_code, 409, res.data)
+        self.assertEqual(res.data['code'], 'EXAM_START_TOO_EARLY')
+        self.assertEqual(res.data['opens_at'], opens.isoformat())
+        exam.refresh_from_db()
+        self.assertIsNone(exam.started_at)
+        with mock.patch('exams.lifecycle.timezone.now', return_value=opens):
+            res = self.post_as(self.mentor, self.start_url(exam))
+        self.assertEqual(res.status_code, 200, res.data)
+        exam.refresh_from_db()
+        self.assertEqual((exam.started_at, exam.started_by, exam.status), (opens, self.mentor, 'SCHEDULED'))
+
+    def test_start_refused_from_the_scheduled_end(self):
+        exam = self.make_exam()
+        for at in (exam.end_time, exam.end_time + timedelta(minutes=1)):
+            with mock.patch('exams.lifecycle.timezone.now', return_value=at):
+                res = self.post_as(self.admin, self.start_url(exam))
+            self.assertEqual(res.status_code, 409)
+            self.assertEqual(res.data['code'], 'EXAM_START_WINDOW_CLOSED')
+        with mock.patch('exams.lifecycle.timezone.now', return_value=exam.end_time - timedelta(microseconds=1)):
+            self.assertEqual(self.post_as(self.admin, self.start_url(exam)).status_code, 200)
+
+    def test_who_may_start(self):
+        # The student's mentor and an administrator; another mentor is out of scope; nobody else gets in.
+        for user, code, refusal in (
+            (self.mentor2, 403, 'EXAM_OUT_OF_SCOPE'),
+            (self.tutor, 403, None),
+            (self.parent, 403, None),
+        ):
+            exam = self.soon()
+            if user is self.parent:
+                self.as_student()
+                res = self.client.post(self.start_url(exam), {}, format='json')
+            else:
+                res = self.post_as(user, self.start_url(exam))
+            self.assertEqual(res.status_code, code, user.email)
+            if refusal:
+                self.assertEqual(res.data['code'], refusal)
+            exam.refresh_from_db()
+            self.assertIsNone(exam.started_at, user.email)
+            exam.delete()
+        self.client.force_authenticate(user=None)
+        exam = self.soon()
+        self.assertIn(self.client.post(self.start_url(exam), {}, format='json').status_code, (401, 403))
+        for user in (self.mentor, self.admin):
+            exam = self.soon(minutes=2)
+            res = self.post_as(user, self.start_url(exam))
+            self.assertEqual(res.status_code, 200, res.data)
+            self.assertTrue(res.data['changed'])
+            self.assertEqual(res.data['exam']['started_by_profile']['id'], str(user.id))
+            exam.delete()
+
+    def test_start_records_and_logs_once_and_repeats_change_nothing(self):
+        exam = self.soon()
+        res = self.post_as(self.mentor, self.start_url(exam))
+        self.assertEqual(res.status_code, 200, res.data)
+        first = res.data['exam']['started_at']
+        self.assertEqual(res.data['exam']['status'], 'scheduled')
+        # A second click -- the administrator's -- keeps the mentor's start.
+        res = self.post_as(self.admin, self.start_url(exam))
+        self.assertEqual(res.status_code, 200)
+        self.assertFalse(res.data['changed'])
+        self.assertEqual(res.data['exam']['started_at'], first)
+        self.assertEqual(res.data['exam']['started_by_profile']['id'], str(self.mentor.id))
+        self.assertEqual(ActivityLog.objects.filter(action='exam.start').count(), 1)
+
+    def test_cancelled_exam_cannot_be_started_completed_or_scored(self):
+        exam = self.soon(status='CANCELLED', cancellation_reason='Sick')
+        for url in (self.start_url(exam), self.complete_url(exam)):
+            res = self.post_as(self.admin, url)
+            self.assertEqual((res.status_code, res.data['code']), (409, 'EXAM_CANCELLED'), url)
+        res = self.client.post(self.result_url(exam), {'score': '1', 'max_score': '2'}, format='multipart')
+        self.assertEqual((res.status_code, res.data['code']), (409, 'EXAM_CANCELLED'))
+
+    # ---------------------------------------------------------------- complete
+
+    def test_complete_requires_an_actual_start(self):
+        upcoming = self.soon()
+        missed = self.make_exam(start_time=timezone.now() - timedelta(hours=3), end_time=timezone.now() - timedelta(hours=2))
+        for exam in (upcoming, missed):
+            res = self.post_as(self.mentor, self.complete_url(exam))
+            self.assertEqual((res.status_code, res.data['code']), (409, 'EXAM_NOT_STARTED'))
+            exam.refresh_from_db()
+            self.assertEqual((exam.status, exam.completed_at), ('SCHEDULED', None))
+        # The missed exam is still cancellable.
+        res = self.client.put(self.exams_url, {'id': str(missed.id), 'status': 'cancelled', 'cancellation_reason': 'No-show'}, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+
+    def test_complete_records_who_and_when_and_repeats_change_nothing(self):
+        exam = self.started()
+        res = self.post_as(self.admin, self.complete_url(exam))
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertTrue(res.data['changed'])
+        exam.refresh_from_db()
+        self.assertEqual((exam.status, exam.completed_by, exam.score, exam.max_score), ('ATTENDED', self.admin, None, None))
+        self.assertGreaterEqual(exam.completed_at, exam.started_at)
+        log = ActivityLog.objects.get(action='exam.complete')
+        self.assertEqual(log.changes['status'], {'old': 'scheduled', 'new': 'attended'})
+        res = self.post_as(self.mentor, self.complete_url(exam))
+        self.assertEqual(res.status_code, 200)
+        self.assertFalse(res.data['changed'])
+        self.assertEqual(res.data['exam']['completed_by_profile']['id'], str(self.admin.id))
+        self.assertEqual(ActivityLog.objects.filter(action='exam.complete').count(), 1)
+        # Completed is completed: no second start either.
+        res = self.post_as(self.mentor, self.start_url(exam))
+        self.assertEqual((res.status_code, res.data['code']), (409, 'EXAM_COMPLETED'))
+
+    def test_complete_after_the_scheduled_end_and_scope(self):
+        start = timezone.now() - timedelta(hours=3)
+        exam = self.make_exam(start_time=start, end_time=start + timedelta(hours=1), started_at=start, started_by=self.mentor)
+        res = self.post_as(self.mentor2, self.complete_url(exam))
+        self.assertEqual((res.status_code, res.data['code']), (403, 'EXAM_OUT_OF_SCOPE'))
+        self.client.force_authenticate(user=self.tutor)
+        self.assertEqual(self.client.post(self.complete_url(exam), {}, format='json').status_code, 403)
+        res = self.post_as(self.mentor, self.complete_url(exam))
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data['exam']['status'], 'attended')
+
+    def test_completion_keeps_recording_and_files(self):
+        exam = self.started(recording_link='https://r.example/live')
+        paper = ExamFile(exam=exam, kind='question_paper', file_name='q.pdf', content_type='application/pdf',
+                         size_bytes=len(PDF), extension='.pdf', uploaded_by=self.mentor)
+        paper.file.save(f'{paper.id}.pdf', pdf(), save=False)
+        paper.save()
+        self.assertEqual(self.post_as(self.mentor, self.complete_url(exam)).status_code, 200)
+        exam.refresh_from_db()
+        self.assertEqual(exam.recording_link, 'https://r.example/live')
+        self.assertEqual(list(exam.files.values_list('id', flat=True)), [paper.id])
+
+    def test_legacy_scored_exam_is_left_as_it_was(self):
+        exam = self.make_exam(status='ATTENDED', score=7, max_score=10,
+                              start_time=self.future - timedelta(days=30), end_time=self.future - timedelta(days=30, hours=-1))
+        for url in (self.start_url(exam), self.complete_url(exam)):
+            res = self.post_as(self.admin, url)
+            self.assertEqual((res.status_code, res.data['code']), (409, 'EXAM_COMPLETED'), url)
+        res = self.client.post(self.result_url(exam), {'score': '8', 'max_score': '10'}, format='multipart')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(ActivityLog.objects.get(action='exam.update_result').changes['score'], {'old': 7, 'new': 8})
+
+    # ---------------------------------------------------------------- result / reschedule / cancel
+
+    def test_result_only_after_completion_then_editable(self):
+        exam = self.started()
+        res = self.post_as(self.mentor, self.result_url(exam), {'score': 4, 'max_score': 5})
+        self.assertEqual((res.status_code, res.data['code']), (409, 'EXAM_NOT_COMPLETED'))
+        upcoming = self.make_exam(start_time=self.future + timedelta(days=2), end_time=self.future + timedelta(days=2, hours=1))
+        res = self.client.post(self.result_url(upcoming), {'score': '4', 'max_score': '5'}, format='multipart')
+        self.assertEqual((res.status_code, res.data['code']), (409, 'EXAM_NOT_COMPLETED'))
+        self.assertEqual(self.post_as(self.mentor, self.complete_url(exam)).status_code, 200)
+        res = self.client.post(self.result_url(exam), {'score': '4', 'max_score': '5'}, format='multipart')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual((res.data['exam']['score'], res.data['exam']['status']), (4, 'attended'))
+        res = self.client.post(self.result_url(exam), {'score': '5', 'max_score': '5'}, format='multipart')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(ActivityLog.objects.filter(action='exam.record_result').count(), 1)
+        self.assertEqual(ActivityLog.objects.filter(action='exam.update_result').count(), 1)
+
+    def test_started_or_completed_exam_cannot_be_rescheduled_or_cancelled(self):
+        new_start = (self.future + timedelta(days=3)).isoformat()
+        started = self.started()
+        completed = self.make_completed_exam()
+        self.client.force_authenticate(user=self.mentor)
+        for exam, code in ((started, 'EXAM_STARTED'), (completed, 'EXAM_COMPLETED')):
+            for payload in ({'id': str(exam.id), 'start_time': new_start, 'duration_hours': 1},
+                            {'id': str(exam.id), 'status': 'cancelled', 'cancellation_reason': 'x'}):
+                res = self.client.put(self.exams_url, payload, format='json')
+                self.assertEqual((res.status_code, res.data['code']), (409, code), payload)
+            exam.refresh_from_db()
+            self.assertNotEqual(exam.status, 'CANCELLED')
+        started.refresh_from_db()
+        self.assertEqual(started.started_by, self.mentor)
+        # An upcoming exam nobody started still moves and cancels as before.
+        upcoming = self.make_exam()
+        res = self.client.put(self.exams_url, {'id': str(upcoming.id), 'start_time': new_start, 'duration_hours': 1}, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        res = self.client.put(self.exams_url, {'id': str(upcoming.id), 'status': 'cancelled', 'cancellation_reason': 'Moved'}, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+
+    # ---------------------------------------------------------------- data / serializer
+
+    def test_database_keeps_the_lifecycle_consistent(self):
+        from django.db import IntegrityError, transaction
+        now = timezone.now()
+        bad = (
+            dict(started_by=self.mentor),                                          # started_by without started_at
+            dict(completed_by=self.mentor, completed_at=None, status='ATTENDED'),  # completed_by without completed_at
+            dict(status='ATTENDED', completed_at=now),                             # completed, never started
+            dict(status='ATTENDED', started_at=now, completed_at=now - timedelta(minutes=1)),  # completed before start
+            dict(started_at=now, completed_at=now),                                # completed but still scheduled
+            dict(score=1, max_score=2),                                            # a score on a scheduled exam
+            dict(status='ATTENDED', score=3, max_score=2),                         # an impossible score
+            dict(status='ATTENDED', score=1, max_score=None),                      # half a score
+        )
+        for fields in bad:
+            with self.subTest(fields=fields), self.assertRaises(IntegrityError):
+                with transaction.atomic():
+                    self.make_exam(**fields)
+        # Completed without a score yet, and scored, are both fine.
+        self.make_completed_exam()
+        self.make_completed_exam(score=9, max_score=10)
+
+    def test_serializer_window_and_staff_only_names(self):
+        exam = self.started()
+        self.client.force_authenticate(user=self.mentor)
+        data = self.client.get(reverse('exams:exam-detail', args=[exam.id])).data['exam']
+        self.assertEqual(data['start_opens_at'], (exam.start_time - timedelta(minutes=5)).isoformat())
+        self.assertEqual(data['started_by_profile']['id'], str(self.mentor.id))
+        self.assertIsNone(data['completed_at'])
+        self.assertIsNone(data['completed_by_profile'])
+        self.as_student()
+        data = self.client.get(reverse('exams:exam-detail', args=[exam.id])).data['exam']
+        self.assertIn('started_at', data)
+        self.assertIn('start_opens_at', data)
+        self.assertNotIn('started_by_profile', data)
+        self.assertNotIn('completed_by_profile', data)
+
+    def test_completed_without_a_score_is_left_out_of_scores_and_averages(self):
+        from students.services import _exam_stats
+        from .services import collect_score_entries
+        self.make_completed_exam()
+        scored = self.make_completed_exam(start_time=timezone.now() - timedelta(days=2), score=8, max_score=10)
+        entries = [e for e in collect_score_entries(self.student) if e['category'] == 'exam']
+        self.assertEqual([e['id'] for e in entries], [str(scored.id)])
+        stats = _exam_stats(self.student, self.admin)['chapter']
+        self.assertEqual((stats['attended'], stats['scored'], stats['average_pct']), (2, 1, 80))
+
+    def test_student_dashboard_keeps_the_exam_until_its_end(self):
+        live = self.started()
+        self.as_student()
+        res = self.client.get(reverse('student-dashboard'))
+        self.assertEqual(res.data['next_exam']['id'], str(live.id))
+        self.assertEqual(self.post_as(self.mentor, self.complete_url(live)).status_code, 200)
+        self.as_student()
+        res = self.client.get(reverse('student-dashboard'))
+        self.assertIsNone(res.data['next_exam'])
+        self.assertEqual(res.data['last_exam']['id'], str(live.id))
+
+    # ---------------------------------------------------------------- mentor handover
+
+    def test_reassign_hands_over_only_exams_nobody_started(self):
+        upcoming = self.make_exam()
+        under_way = self.started()
+        open_add = self.make_additional()
+        submitted_add = self.make_additional(status='SUBMITTED', submitted_at=timezone.now())
+        scored_add = self.make_additional(status='SCORED', score=1, max_score=2)
+        self.client.force_authenticate(user=self.admin)
+        res = self.client.post(reverse('students:student-reassign'),
+                               {'id': str(self.student.id), 'mentor': str(self.mentor2.id), 'tutor': str(self.tutor.id)}, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data['result']['exams_repointed'], 1)
+        # Additional exams hand over exactly as before: assigned and submitted move, scored stays.
+        self.assertEqual(res.data['result']['additional_exams_repointed'], 2)
+        for row in (upcoming, under_way, open_add, submitted_add, scored_add):
+            row.refresh_from_db()
+        self.assertEqual((upcoming.mentor, under_way.mentor), (self.mentor2, self.mentor))
+        self.assertEqual((open_add.mentor, submitted_add.mentor, scored_add.mentor), (self.mentor2, self.mentor2, self.mentor))
+        # The exam under way is completed and scored by whoever now mentors the student.
+        self.assertEqual(self.post_as(self.mentor, self.complete_url(under_way)).status_code, 403)
+        self.assertEqual(self.post_as(self.mentor2, self.complete_url(under_way)).status_code, 200)
+        res = self.client.post(self.result_url(under_way), {'score': '3', 'max_score': '4'}, format='multipart')
+        self.assertEqual(res.status_code, 200, res.data)

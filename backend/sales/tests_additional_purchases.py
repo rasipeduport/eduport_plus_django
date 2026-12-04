@@ -125,9 +125,9 @@ class AdditionalPurchaseTests(QuoteTestCase, APITestCase):
         self.assertEqual(payment.status, 'SUCCEEDED')
         state = client.get(f'/api/sales/purchases/{additional.pk}/').json()
         self.assertEqual((state['totals']['outstanding_amount'], state['totals']['fully_paid'], state['can_collect']), ('0', True, False))
-        # No existing class-credit rule covers an additional purchase: the quota is unchanged.
+        # Its verified payment adds its classes to the quota, once, as every tuition payment does.
         self.student.refresh_from_db()
-        self.assertEqual((self.student.total_class_quota, state['totals']['classes_not_credited']), (D(10), '10'))
+        self.assertEqual((self.student.total_class_quota, state['totals']['classes_not_credited']), (D(20), '0'))
         self.assertEqual(Sale.objects.count(), 2)
 
     def test_a_mentor_expires_an_unpaid_link_of_their_students_purchase(self):

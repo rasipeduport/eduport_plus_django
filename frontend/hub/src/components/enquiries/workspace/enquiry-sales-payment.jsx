@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
-import { CopyIcon, DownloadIcon, MessageCircleIcon, WalletIcon } from 'lucide-react';
+import { CheckIcon, ClockIcon, DownloadIcon, LinkIcon, MessageCircleIcon, Trash2Icon, WalletIcon } from 'lucide-react';
 
 import api from '@/lib/api';
 import { can, PERMISSIONS } from '@/lib/access';
@@ -10,6 +10,7 @@ import { collectionCompatibility, collectPaymentUrl, DEADLINE_STATUSES, expirePa
 import { useLinkCopy } from '@/hooks/use-link-copy';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -180,7 +181,7 @@ function CollectPayment({ enquiryId, state, onChanged }) {
         <div><Button disabled={pending || !preview || (direct ? !confirmed || !proof : !state.stripe_configured)}>{pending ? 'Submitting…' : direct ? 'Confirm received payment' : 'Generate Stripe payment link'}</Button></div>
       </form>}
       <FormDialog open={confirming} onOpenChange={setConfirming} size="lg" title="Generate Stripe payment link"
-        description="The parent opens the link and enters card details. Student details come from Eduport Plus and cannot be changed on Stripe; Stripe asks for the parent’s email only when Eduport Plus has none."
+        // description="The parent opens the link and enters card details. Student details come from Eduport Plus and cannot be changed on Stripe; Stripe asks for the parent’s email only when Eduport Plus has none."
         onConfirm={() => submit()} confirmLabel="Generate link" pending={pending}>
         <dl className="grid gap-2 text-sm sm:grid-cols-2">
           <div><dt className="text-muted-foreground">Student account</dt><dd className="font-medium">{state.account ? `${state.account.student_name} · ${state.account.reference}` : '—'}</dd></div>
@@ -220,12 +221,34 @@ export function PendingPayment({ payment, enquiry, onChanged, expireUrl = expire
     catch (err) { setError(salesError(err, 'Could not expire the payment link.').message); }
     finally { setPending(false); }
   };
-  return <WorkspaceCard icon={WalletIcon} title="Awaiting payment" action={<Badge variant="warning">Pending</Badge>}>
-    <p className="text-sm">{wholeAed(payment.amount)} · {payment.purpose === 'TOKEN' ? 'Token reservation' : `${payment.classes} classes`}</p>
-    <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => copy(payment.id, payment.payment_url)}><CopyIcon />{copied ? 'Copied' : 'Copy payment link'}</Button><Button variant="outline" asChild><a href={whatsapp} target="_blank" rel="noopener noreferrer"><MessageCircleIcon />WhatsApp</a></Button><Button variant="ghost" onClick={expire} disabled={pending}>Expire unpaid link</Button></div>
-    {manual ? <p ref={urlRef} className="text-muted-foreground text-sm break-all">{manual.url}</p> : null}
-    {error ? <p role="alert" className="text-destructive text-sm">{error}</p> : null}
-  </WorkspaceCard>;
+  // Theme tokens only: the primary action and the amount's tint follow each design's primary colour, light and dark.
+  return <Card className="min-w-0 gap-0 py-0">
+    <div className="flex items-start justify-between gap-3 px-5 py-4">
+      <div className="flex min-w-0 items-center gap-3">
+        <span className="bg-muted/60 text-muted-foreground flex size-10 shrink-0 items-center justify-center rounded-lg border" aria-hidden="true"><WalletIcon className="size-5" /></span>
+        <div className="min-w-0">
+          <h2 className="text-base font-semibold">Awaiting payment</h2>
+          <p className="text-muted-foreground text-sm">{payment.payment_url ? 'Payment link is ready for the parent.' : 'The Stripe payment link is being prepared.'}</p>
+        </div>
+      </div>
+      <Badge variant="warning" className="shrink-0 px-2.5 py-1"><ClockIcon aria-hidden="true" />Pending</Badge>
+    </div>
+    <div className="flex flex-col gap-4 border-t px-5 py-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+      <div className="bg-primary/5 dark:bg-primary/10 rounded-lg px-4 py-3 sm:min-w-52">
+        <p className="text-2xl font-semibold tracking-tight tabular-nums">{wholeAed(payment.amount)}</p>
+        <p className="text-muted-foreground text-sm">{payment.purpose === 'TOKEN' ? 'Token reservation' : `${payment.classes} classes`}</p>
+      </div>
+      <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:justify-end">
+        <Button className="col-span-2" onClick={() => copy(payment.id, payment.payment_url)}>{copied ? <CheckIcon /> : <LinkIcon />}{copied ? 'Copied' : 'Copy payment link'}</Button>
+        <Button variant="outline" asChild><a href={whatsapp} target="_blank" rel="noopener noreferrer"><MessageCircleIcon className="text-success" />WhatsApp</a></Button>
+        <Button variant="outline" onClick={expire} disabled={pending}><Trash2Icon className="text-destructive" />Expire link</Button>
+      </div>
+    </div>
+    {manual || error ? <div className="flex flex-col gap-2 px-5 pb-4">
+      {manual ? <p ref={urlRef} className="text-muted-foreground text-sm break-all">{manual.url}</p> : null}
+      {error ? <p role="alert" className="text-destructive text-sm">{error}</p> : null}
+    </div> : null}
+  </Card>;
 }
 
 // Received tuition the existing class-credit rules did not add to the student's quota.

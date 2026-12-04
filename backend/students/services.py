@@ -20,7 +20,7 @@ from django.utils import timezone
 from core.querysets import EXAM_VIEW_PERMISSIONS, scope_exams
 from sessions.models import Session, SessionStatusChoices
 from sessions.lifecycle import ClassState
-from sessions.services import apply_content_filter, calculate_credits_used, state_q
+from sessions.services import apply_content_filter, calculate_credits_used, historical_attended_hours, state_q
 from students.models import StatusChoices
 
 
@@ -75,7 +75,11 @@ def serialize_student(student):
     learning_plan = None
     autopay_summary = None
     additional_hours = None
+    historical_hours = None
     if student.quota_source == 'PAYMENTS':
+        # Hours a prefilled student attended before their classes were kept here (students.StudentOpeningBalance):
+        # used quota with no session rows, so the Hub's booking drawer adds them to the classes it lists.
+        historical_hours = historical_attended_hours(student) or None
         # Hours an administrator added on top of the plans (sales.additional_hours): already in
         # total_class_quota, some perhaps still to be paid for. Absent when there are none.
         from sales.additional_hours import quota_summary
@@ -116,6 +120,7 @@ def serialize_student(student):
         **({'learning_plan': learning_plan} if learning_plan else {}),
         **({'autopay': autopay_summary} if autopay_summary else {}),
         **({'additional_hours': additional_hours} if additional_hours else {}),
+        **({'historical_attended_hours': _round1(historical_hours)} if historical_hours else {}),
         "id": str(student.id),
         "student_code": student.student_code,
         "full_name": student.full_name,
@@ -212,13 +217,30 @@ def _session_stats(student):
 def _quota_stats(student):
     purchased = float(student.total_class_quota or 0)
     used = calculate_credits_used(student)
+    historical = historical_attended_hours(student)
     return {
         "purchased": student.total_class_quota or 0,
+        # Includes a prefilled student's historical hours (students.StudentOpeningBalance).
         "used_hours": _round1(used),
         # Can go negative only if a quota was lowered after booking; the UI
         # shows the overdraft rather than clamping it away.
         "remaining_hours": _round1(purchased - used),
+        **({"historical_attended_hours": _round1(historical)} if historical else {}),
     }
+
+
+def _hours_number(value):
+    """Hours as JSON shows them: 3 for a whole number, 61.5 otherwise."""
+    value = _round1(value)
+    return int(value) if value.is_integer() else value
+
+
+def historical_hours(student):
+    """
+    The hours a prefilled student attended before Eduport Plus (students.StudentOpeningBalance), as JSON shows
+    hours, or 0. They are always reported on their own, beside the classes attended in Eduport Plus.
+    """
+    return _hours_number(historical_attended_hours(student))
 
 
 def quota_stats(student):
@@ -323,8 +345,9 @@ def profile_highlights(student, user, request=None):
     base = Session.objects.filter(student=student).select_related(
         'student', 'student__profile', 'tutor', 'homework'
     ).prefetch_related('files')
+    # A class its tutor has completed is no longer next, though it holds its booked time until attended.
     next_session = base.filter(
-        status=SessionStatusChoices.SCHEDULED, end_time__gt=now
+        status=SessionStatusChoices.SCHEDULED, end_time__gt=now, completed_at__isnull=True
     ).order_by('start_time').first()
     last_session = base.filter(
         status=SessionStatusChoices.ATTENDED

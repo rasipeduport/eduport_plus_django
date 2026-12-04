@@ -9,7 +9,7 @@ from rest_framework.views import APIView
 from accounts.authz import has_app_permission
 from core.permissions import HasAppPermission
 from . import payments, quotes, token_sales
-from .payment_models import CollectionMode, Payment, PaymentMethod, Sale, SaleKind
+from .payment_models import COLLECTION_METHOD_CHOICES, CollectionMode, Payment, PaymentMethod, Sale, SaleKind
 from .services import SalesError
 from .views import _invalid, _refused
 from .account_models import GuardianRelationship
@@ -23,7 +23,8 @@ class FamilySerializer(serializers.Serializer):
 
 
 class SaleSerializer(serializers.Serializer):
-    kind = serializers.ChoiceField(choices=SaleKind.choices)
+    # An imported history is never started from an enquiry (students.legacy_import makes it).
+    kind = serializers.ChoiceField(choices=[choice for choice in SaleKind.choices if choice[0] != SaleKind.HISTORICAL])
     expected_start_date = serializers.DateField(required=False)
     # The child's financial account: which family, and the parent details Django
     # supplies to Stripe (parents never type them on Checkout).
@@ -47,7 +48,7 @@ class AllocationSerializer(serializers.Serializer):
 class ReceiptSerializer(serializers.Serializer):
     """A collection: a Stripe link, or money already received (any other method) with its receipt."""
     request_id = serializers.UUIDField()
-    method = serializers.ChoiceField(choices=PaymentMethod.choices)
+    method = serializers.ChoiceField(choices=COLLECTION_METHOD_CHOICES)
     amount = serializers.DecimalField(max_digits=15, decimal_places=0, min_value=1, required=False)
     payment_date = serializers.DateField(default=timezone.localdate)
     proof = serializers.FileField(required=False)

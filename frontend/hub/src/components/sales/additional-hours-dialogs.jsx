@@ -60,7 +60,7 @@ export function EligibilityProblems({ problems }) {
         {plan.quote_reference} · {plan.syllabus} · {classes(plan.unpaid_classes)} unpaid · {wholeAed(plan.outstanding_amount)} outstanding{plan.autopay_status ? ' · on AutoPay' : ''}
       </li>)}</ul> : null}
       {problem.code === 'PAYMENT_IN_PROGRESS' ? <p className="text-muted-foreground text-xs">{problem.plans.join(', ')}</p> : null}
-      {problem.quota ? <p className="text-muted-foreground text-xs">Quota {hours(problem.quota.quota)} · credited plan classes {classes(problem.quota.credited_plan_classes)} + additional {hours(problem.quota.additional_hours)} = {hours(problem.quota.expected_quota)}</p> : null}
+      {problem.quota ? <p className="text-muted-foreground text-xs">Quota {hours(problem.quota.quota)} · {problem.quota.opening_paid_hours ? `opening ${hours(problem.quota.opening_paid_hours)} + ` : ''}credited plan classes {classes(problem.quota.credited_plan_classes)} + additional {hours(problem.quota.additional_hours)} = {hours(problem.quota.expected_quota)}</p> : null}
     </li>)}
   </ul>;
 }

@@ -33,6 +33,9 @@ export const catalogueSelectionPdfUrl = (id) => `${catalogueUrl(id)}selection/pd
 export const QUOTES_URL = '/api/sales/quotes/';
 export const quoteUrl = (id) => `${QUOTES_URL}${id}/`;
 export const quotePdfUrl = (id) => `${quoteUrl(id)}pdf/`;
+// The quote of the plan in a student's class quota, as its PDF, for whoever schedules their sessions
+// (accounts.create_session): 404 NO_PLAN_PDF when no quoted plan is in their quota.
+export const studentPlanPdfUrl = (studentId) => `/api/sales/students/${studentId}/plan/pdf/`;
 export const quoteCancelUrl = (id) => `${quoteUrl(id)}cancel/`;
 export const enquiryPlanUrl = (id) => `/api/sales/enquiries/${id}/plan/`;
 

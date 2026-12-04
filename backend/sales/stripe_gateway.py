@@ -227,10 +227,12 @@ def process_event(event, source='WEBHOOK'):
                     record.outcome, record.error = 'REJECTED', 'PaymentIntent was already credited.'
                 else:
                     charge_id, payer = checkout_evidence(obj)
-                    succeed(payment, provider_id=obj['payment_intent'], charge_id=charge_id, payer=payer)
-                    # Verified success only: a missing parent email typed on Checkout is kept.
+                    # Verified success only: a missing parent email typed on Checkout is kept. Captured before the
+                    # payment credits its classes, so the enquiry (Lead) is locked before the Student, the order an
+                    # identity correction takes (student_accounts.correct_identity); one transaction either way.
                     from .student_accounts import capture_checkout_email
                     capture_checkout_email(sale, (obj.get('customer_details') or {}).get('email'), payment)
+                    succeed(payment, provider_id=obj['payment_intent'], charge_id=charge_id, payer=payer)
                     record.outcome = 'PROCESSED'
             elif payment.status != PaymentStatus.SUCCEEDED:
                 payment.status = PaymentStatus.EXPIRED if event_type.endswith('expired') else PaymentStatus.FAILED

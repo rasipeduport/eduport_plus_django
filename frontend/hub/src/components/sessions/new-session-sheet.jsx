@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { format } from 'date-fns';
-import { AlertTriangleIcon, ChevronDownIcon, ExternalLinkIcon, InfoIcon, PlusIcon, XIcon } from 'lucide-react';
+import { AlertTriangleIcon, ChevronDownIcon, PlusIcon, XIcon } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { ButtonGroup } from '@/components/ui/button-group';
@@ -22,13 +22,10 @@ import {
   zonedWallTimeToUtc,
 } from '@/lib/timezone';
 
+import { PlanDetailsButton } from './plan-details';
 import { SchedulingError } from './scheduling-error';
 import { TimeSelect } from './time-select';
 import { TimezoneSelect } from './timezone-select';
-
-// The Hub links every booking to one shared planning folder; neither backend
-// stores a per-student plan URL. Same constant as the Hub's sheet.
-const PLAN_DRIVE_URL = 'https://drive.google.com/drive/folders/1xebuhtrury_sqyS-9rXCCmZ0bI7AdRJj';
 
 const MAX_SERIES_ITEMS = 20;
 const HOURS = Array.from({ length: 12 }, (_, i) => i + 1);
@@ -474,16 +471,7 @@ export function NewSessionSheet({ student, creditsUsed = 0, open, onOpenChange, 
         <SheetHeader>
           <SheetTitle>New Session</SheetTitle>
           <SheetDescription>Schedule a new 1-to-1 session for this student.</SheetDescription>
-          <a
-            href={PLAN_DRIVE_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="bg-muted/40 hover:bg-muted text-foreground mt-2 flex items-center gap-2 rounded-md border px-3 py-2 text-sm transition-colors"
-          >
-            <InfoIcon className="text-muted-foreground size-4 shrink-0" />
-            <span>View plan details in Drive</span>
-            <ExternalLinkIcon className="text-muted-foreground ml-auto size-3.5 shrink-0" />
-          </a>
+          <PlanDetailsButton studentId={studentId} />
         </SheetHeader>
 
         <form id="new-session-form" onSubmit={handleSubmit} className="flex flex-1 flex-col gap-6 overflow-y-auto px-4 py-2">

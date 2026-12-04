@@ -256,6 +256,7 @@ export default function StudentProfilePage({ user }) {
               <SessionsTab
                 sessions={resources.sessions}
                 studentId={studentId}
+                user={user}
                 onOpenHomework={setHomeworkSheetId}
               />
             )}

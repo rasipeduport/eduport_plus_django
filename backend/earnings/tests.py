@@ -61,8 +61,7 @@ class ActivationTests(EarningsWorld):
 
     def test_without_an_activation_nothing_counts_and_tutors_still_complete_classes(self):
         TutorEarningsActivation.objects.all().delete()
-        session = self.make(-timedelta(hours=2), started=True)
-        self.assertTrue(self.notes(self.tutor, session).data['completed'])
+        session = self.taught(self.make(-timedelta(hours=2), started=True))
         self.assertIsNone(eligibility.activated_at())
         self.assert_counts(session, False)
 
@@ -79,9 +78,10 @@ class EligibilityTests(EarningsWorld):
         open_past = self.make(-timedelta(hours=26), started=True)
         late = self.make(-timedelta(days=4), started=True)
         self.activate(self.now - timedelta(hours=1))
-        # The tutor's notes still complete the older classes after the activation, however late...
-        for session in (staff_attended, open_past, late):
-            self.assertTrue(self.notes(self.tutor, session).data['completed'])
+        # The tutor still completes the older classes after the activation, however late, and they are attended...
+        self.assertTrue(self.complete(self.tutor, staff_attended).data['completed'])
+        for session in (open_past, late):
+            self.taught(session)
         # ...but none of them ever counts.
         for session in (completed, staff_attended, open_past, late):
             with self.subTest(start_time=session.start_time):
@@ -91,12 +91,12 @@ class EligibilityTests(EarningsWorld):
     def test_a_class_ending_exactly_at_the_activation_counts(self):
         session = self.make(-timedelta(hours=2), started=True)
         self.activate(session.end_time)
-        self.assertTrue(self.notes(self.tutor, session).data['completed'])
+        self.taught(session)
         self.assert_counts(session, True)
         self.activate(session.end_time + timedelta(seconds=1))
         self.assert_counts(session, False)
 
-    def test_after_the_activation_only_the_tutors_own_notes_on_a_started_class_make_it_count(self):
+    def test_after_the_activation_only_the_tutors_completion_of_a_started_class_once_attended_makes_it_count(self):
         self.activate(self.now - timedelta(days=7))
         started_by_mentor = self.make(-timedelta(hours=2), started=True, starter=self.mentor)
         started_by_tutor = self.make(-timedelta(hours=3), started=True)
@@ -107,57 +107,72 @@ class EligibilityTests(EarningsWorld):
         no_show = self.make(-timedelta(hours=8), started=True)
         cancelled = self.make(-timedelta(hours=9), status_value=CANCELLED)
         upcoming = self.make(timedelta(days=1))
+        completed_only = self.make(-timedelta(hours=10), started=True)
+        tutor_notes_only = self.make(-timedelta(hours=11), started=True)
         for session in (started_by_mentor, started_by_tutor):
-            self.assertTrue(self.notes(self.tutor, session).data['completed'])
-        # Nobody started it: the tutor's notes are refused, so it never counts.
-        self.assertEqual(self.notes(self.tutor, unstarted).status_code, status.HTTP_409_CONFLICT)
-        res = self.put(self.mentor, {'id': str(staff_attended.id), 'status': 'ATTENDED'})
+            self.taught(session)
+        # Nobody started it: its tutor cannot complete it, so it never counts.
+        self.assertEqual(self.complete(self.tutor, unstarted).status_code, status.HTTP_409_CONFLICT)
+        # Attendance (the one-hour fallback) without the tutor's completion never counts.
+        res = self.attend(self.mentor, staff_attended)
         self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
-        res = self.put(self.admin, {'id': str(staff_notes.id), 'notes_link': 'https://example.com/staff'})
+        # Nor do staff notes, given with the attendance.
+        res = self.attend(self.admin, staff_notes, notes_link='https://example.com/staff')
         self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
         self.assertEqual(self.record_outcome(self.mentor, no_show, 'STUDENT_NO_SHOW').status_code, status.HTTP_200_OK)
+        # The tutor's completion alone, before its attendance, does not count yet.
+        self.assertTrue(self.complete(self.tutor, completed_only).data['completed'])
+        # Nor do the tutor's notes alone: they never complete a class.
+        res = self.notes(self.tutor, tutor_notes_only)
+        self.assertEqual((res.status_code, res.data['completed']), (status.HTTP_200_OK, False))
 
         counted = {started_by_mentor.pk, started_by_tutor.pk}
         self.assertEqual(self.eligible(), counted)
         for session in (started_by_mentor, started_by_tutor, unstarted, staff_attended, staff_notes, started_only,
-                        no_show, cancelled, upcoming):
+                        no_show, cancelled, upcoming, completed_only, tutor_notes_only):
             with self.subTest(start_time=session.start_time):
                 self.assert_counts(session, session.pk in counted)
 
-    def test_a_counted_class_counts_as_booked_however_late_its_notes(self):
+    def test_a_counted_class_counts_as_booked_however_late_its_completion(self):
         self.activate(self.now - timedelta(days=30))
-        session = self.make(-timedelta(days=12), hours=1.5, started=True)
-        self.assertTrue(self.notes(self.tutor, session).data['completed'])
+        session = self.taught(self.make(-timedelta(days=12), hours=1.5, started=True))
         self.assert_counts(session, True)
         self.assertEqual(session.duration_hours, 1.5)
 
-    def test_notes_days_after_the_class_count_with_no_approval_and_a_recorded_no_show_never(self):
+    def test_a_completion_days_after_the_class_counts_with_no_approval_and_a_recorded_no_show_never(self):
         self.activate(self.now - timedelta(days=7))
         noted = self.make(-timedelta(days=4), started=True)
         recorded = self.make(-timedelta(days=3), started=True)
-        res = self.notes(self.tutor, noted)
-        self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
-        self.assertTrue(res.data['completed'])
+        self.taught(noted)
         self.assert_counts(noted, True)
         self.assertEqual(self.record_outcome(self.mentor, recorded, 'TUTOR_ABSENT').status_code, status.HTTP_200_OK)
-        # Its tutor's notes are refused once its outcome is recorded: it never counts.
+        # Its tutor's completion and notes are refused once its outcome is recorded: it never counts.
+        self.assertEqual(self.complete(self.tutor, recorded).status_code, status.HTTP_409_CONFLICT)
         self.assertEqual(self.notes(self.tutor, recorded).status_code, status.HTTP_409_CONFLICT)
         self.assert_counts(recorded, False)
 
-    def test_a_completion_is_dated_by_the_tutors_notes(self):
+    def test_a_completion_is_dated_by_the_tutors_complete_session(self):
         self.activate(self.now - timedelta(days=7))
         session = self.make(-timedelta(days=4), started=True)
         before = timezone.now()
-        self.notes(self.tutor, session)
+        self.complete(self.tutor, session)
         session.refresh_from_db()
         self.assertGreaterEqual(session.completed_at, before)
         self.assertEqual(session.completed_by, self.tutor)
 
+    def test_a_completion_before_the_scheduled_end_counts_once_attended(self):
+        # Complete Session may come before the scheduled end: the class counts once attended, as booked.
+        self.activate(self.now - timedelta(days=1))
+        session = self.make(-timedelta(minutes=30), hours=1, started=True)
+        self.taught(session)
+        self.assertLess(session.completed_at, session.end_time)
+        self.assert_counts(session, True)
+        self.assertEqual(session.duration_hours, 1.0)
+
     def test_a_completion_no_longer_matching_the_assigned_tutor_never_counts(self):
         # A tutor swapped on a completed row outside the API (the Django admin) takes it out.
         self.activate(self.now - timedelta(days=1))
-        session = self.make(-timedelta(hours=2), started=True)
-        self.notes(self.tutor, session)
+        session = self.taught(self.make(-timedelta(hours=2), started=True))
         self.assert_counts(session, True)
         Session.objects.filter(pk=session.pk).update(tutor=self.other_tutor)
         self.assert_counts(session, False)
@@ -165,8 +180,9 @@ class EligibilityTests(EarningsWorld):
     def test_a_former_tutors_completion_counts_from_the_activation(self):
         old = self.make(-timedelta(days=10), started=True)
         recent = self.make(-timedelta(hours=30), started=True)
+        # Marked attended without the tutor's completion (the one-hour fallback): nothing counts yet.
         for session in (old, recent):
-            res = self.put(self.mentor, {'id': str(session.id), 'status': 'ATTENDED'})
+            res = self.attend(self.mentor, session)
             self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
         self.client.force_authenticate(user=self.admin)
         res = self.client.post('/api/students/reassign/', {
@@ -174,9 +190,11 @@ class EligibilityTests(EarningsWorld):
         }, format='json')
         self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
         self.activate(self.now - timedelta(days=5))
-        self.assertTrue(self.notes(self.tutor, recent).data['completed'])
-        # The old class's notes complete it too, days later -- but it ended before the activation.
-        self.assertTrue(self.notes(self.tutor, old).data['completed'])
+        self.assertEqual(self.eligible(), set())
+        # Its former tutor completes the attended class later, explicitly: then it counts.
+        self.assertTrue(self.complete(self.tutor, recent).data['completed'])
+        # The old one is completed too, days later -- but it ended before the activation.
+        self.assertTrue(self.complete(self.tutor, old).data['completed'])
         self.assertEqual(self.eligible(), {recent.pk})
         self.assert_counts(old, False)
         self.assert_counts(recent, True)

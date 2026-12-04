@@ -1,4 +1,23 @@
+import { ArrowLeft } from 'lucide-react';
 import { Link } from 'react-router-dom';
+
+import { Button } from '@/components/ui/button';
+
+/**
+ * "← Back to Student Profile" above the switcher, on a list page filtered on one student: back to that student's
+ * profile, on the profile tab matching the list (`tab`: 'sessions' or 'exams'). The page shows it only to whoever
+ * may open student profiles (STUDENT_VIEW, the /students route's own rule).
+ */
+export function StudentProfileBackLink({ studentId, tab }) {
+  return (
+    <Button variant="ghost" size="sm" className="text-muted-foreground -ml-2 w-fit" asChild>
+      <Link to={`/students/${studentId}?tab=${tab}`}>
+        <ArrowLeft className="size-4" />
+        Back to Student Profile
+      </Link>
+    </Button>
+  );
+}
 
 /**
  * Sessions | Exams switcher shown when a list page is filtered on one student

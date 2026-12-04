@@ -14,9 +14,12 @@ import { Field, WorkspaceCard } from '@/components/bookings/redemo-workspace/par
 
 const RELATIONSHIPS = [['PARENT', 'Parent'], ['MOTHER', 'Mother'], ['FATHER', 'Father'], ['GUARDIAN', 'Guardian'], ['OTHER', 'Other']];
 
-function ContactFields({ value, onChange, idPrefix }) {
+// `stacked` for narrow containers such as a dialog: three columns there leave
+// each field too little room, so labels wrap. Side by side, the inputs line up
+// on their bottom edge even when a label does wrap.
+function ContactFields({ value, onChange, idPrefix, stacked = false }) {
   const set = (key) => (event) => onChange({ ...value, [key]: event.target.value });
-  return <div className="grid gap-3 sm:grid-cols-3">
+  return <div className={stacked ? 'flex flex-col gap-3' : 'grid gap-3 sm:grid-cols-3 sm:items-end'}>
     <div className="flex flex-col gap-1.5"><Label htmlFor={`${idPrefix}-name`}>Parent / guardian name</Label><Input id={`${idPrefix}-name`} required maxLength={255} value={value.full_name ?? ''} onChange={set('full_name')} /></div>
     <div className="flex flex-col gap-1.5"><Label htmlFor={`${idPrefix}-email`}>Parent email (optional)</Label><Input id={`${idPrefix}-email`} type="email" maxLength={254} value={value.email ?? ''} onChange={set('email')} /></div>
     <div className="flex flex-col gap-1.5"><Label htmlFor={`${idPrefix}-phone`}>Parent phone</Label><Input id={`${idPrefix}-phone`} maxLength={20} value={value.phone ?? ''} onChange={set('phone')} /></div>
@@ -71,7 +74,7 @@ function EditContactDialog({ open, onOpenChange, enquiryId, contact, onChanged }
   return <FormDialog open={open} onOpenChange={onOpenChange} size="lg" title="Billing contact"
     description="Used for this child’s Stripe receipts and invoices. Shared siblings in the same family see the change too."
     onConfirm={save} confirmLabel="Save contact" pending={pending} error={error}>
-    <ContactFields idPrefix="edit-billing" value={value} onChange={setValue} />
+    <ContactFields stacked idPrefix="edit-billing" value={value} onChange={setValue} />
   </FormDialog>;
 }
 
