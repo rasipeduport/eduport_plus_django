@@ -1104,23 +1104,26 @@ class PostSessionWorkflowTests(APITestCase):
     # -- 4-7: tutor may add notes and nothing else -----------------------------
 
     def test_tutor_can_add_notes_to_authorized_session(self):
-        # After a started class: the tutor's notes then also complete it (sessions.lifecycle).
+        # After a started class: the tutor's notes are saved -- they never complete it or change its attendance
+        # (sessions.lifecycle: only Complete Session completes a class).
         session = self.make_session(ended=True, started=True)
         res = self.put(self.tutor, {"id": str(session.id), "notes_link": "  https://example.com/notes "})
         self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
+        self.assertFalse(res.data['completed'])
         session.refresh_from_db()
         self.assertEqual(session.notes_link, 'https://example.com/notes')
-        self.assertEqual(session.status, SessionStatusChoices.ATTENDED)
-        self.assertEqual(session.completed_by, self.tutor)
+        self.assertEqual(session.status, SessionStatusChoices.SCHEDULED)
+        self.assertIsNone(session.completed_at)
+        self.assertIsNone(session.completed_by)
         self.assertEqual(res.data['session']['notes_link'], 'https://example.com/notes')
-        # Same activity entry a mentor's link edit produces, plus the completion.
+        # Same activity entry a mentor's link edit produces, and nothing else.
         log = ActivityLog.objects.filter(action='session.update_links', entity_id=str(session.id)).first()
         self.assertIsNotNone(log)
         self.assertEqual(log.actor_role, 'TUTOR')
         self.assertEqual(log.changes['notes_link'], {"old": None, "new": 'https://example.com/notes'})
         self.assertEqual(
             sorted(ActivityLog.objects.filter(entity_id=str(session.id)).values_list('action', flat=True)),
-            ['session.complete', 'session.update_links'],
+            ['session.update_links'],
         )
 
     def test_tutor_can_update_existing_notes(self):
@@ -1184,7 +1187,13 @@ class PostSessionWorkflowTests(APITestCase):
     # -- 8-13: mentor adds recording/homework and marks attended ---------------
 
     def test_mentor_can_add_recording(self):
-        session = self.make_session()
+        # Resource links wait for the class's attendance (sessions.lifecycle RESOURCES_AFTER_ATTENDANCE).
+        upcoming = self.make_session()
+        res = self.put(self.mentor, {"id": str(upcoming.id), "recording_link": "https://example.com/rec"})
+        self.assertEqual((res.status_code, res.data['code']), (status.HTTP_409_CONFLICT, 'RESOURCES_AFTER_ATTENDANCE'))
+        upcoming.refresh_from_db()
+        self.assertIsNone(upcoming.recording_link)
+        session = self.make_session(SessionStatusChoices.ATTENDED, ended=True)
         res = self.put(self.mentor, {"id": str(session.id), "recording_link": "https://example.com/rec"})
         self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
         session.refresh_from_db()
@@ -1192,7 +1201,10 @@ class PostSessionWorkflowTests(APITestCase):
         self.assertTrue(ActivityLog.objects.filter(action='session.update_links', entity_id=str(session.id)).exists())
 
     def test_mentor_can_add_homework(self):
-        session = self.make_session()
+        upcoming = self.make_session()
+        res = self.put(self.mentor, {"id": str(upcoming.id), "homework_link": "https://example.com/hw"})
+        self.assertEqual((res.status_code, res.data['code']), (status.HTTP_409_CONFLICT, 'RESOURCES_AFTER_ATTENDANCE'))
+        session = self.make_session(SessionStatusChoices.ATTENDED, ended=True)
         res = self.put(self.mentor, {"id": str(session.id), "homework_link": "https://example.com/hw"})
         self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
         session.refresh_from_db()
@@ -1288,10 +1300,11 @@ class PostSessionWorkflowTests(APITestCase):
         self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
         self.assertEqual(res.data['session']['display_status'], 'attended')
         self.assertTrue(res.data['session']['content_complete'])
-        # Attendance stays as the mentor set it; the tutor's notes add their completion.
+        # Attendance stays as the mentor set it; the tutor's notes never add a completion.
         session.refresh_from_db()
         self.assertEqual(session.status, SessionStatusChoices.ATTENDED)
-        self.assertEqual(session.completed_by, self.tutor)
+        self.assertIsNone(session.completed_at)
+        self.assertIsNone(session.completed_by)
         row = self.row(self.list_as(self.mentor), session)
         self.assertEqual(row['display_status'], 'attended')
         self.assertEqual(row['missing_content'], [])

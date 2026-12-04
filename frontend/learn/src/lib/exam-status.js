@@ -15,6 +15,26 @@ export function examStatusBadge(exam) {
   }
 }
 
+/**
+ * Whether the student may join chapter exam `exam` at `now`: still scheduled (not completed, not cancelled), from
+ * the server's `start_opens_at` -- its own rule for how early an exam opens, never counted here -- until the
+ * exam's scheduled end.
+ */
+export function examJoinable(exam, now = Date.now()) {
+  if ((exam?.status || '').toLowerCase() !== 'scheduled') return false;
+  const at = typeof now === 'number' ? now : new Date(now).getTime();
+  const opens = new Date(exam.start_opens_at).getTime();
+  const ends = new Date(exam.end_time).getTime();
+  return Number.isFinite(opens) && at >= opens && at < ends;
+}
+
+/** Whether chapter exam `exam` is still scheduled and its join window is still ahead of `now`. */
+export function examJoinAhead(exam, now = Date.now()) {
+  if ((exam?.status || '').toLowerCase() !== 'scheduled') return false;
+  const at = typeof now === 'number' ? now : new Date(now).getTime();
+  return at < new Date(exam.start_opens_at).getTime();
+}
+
 export function additionalExamStatusBadge(exam) {
   switch ((exam?.status || '').toLowerCase()) {
     case 'submitted':

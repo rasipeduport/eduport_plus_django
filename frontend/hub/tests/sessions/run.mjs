@@ -109,6 +109,15 @@ const rowActions = async () => {
   return [...menu.querySelectorAll('button')].map((el) => ({ label: el.textContent.trim(), disabled: el.disabled, title: el.title, el }));
 };
 const tab = async (label) => click(buttons(label)[0]);
+// The badges in the table's Status column, in order.
+const badges = () => {
+  const column = [...document.querySelectorAll('thead th')].findIndex((th) => th.textContent.trim() === 'Status');
+  assert.ok(column >= 0, 'a Status column');
+  return [...document.querySelectorAll('tbody tr')]
+    .flatMap((tr) => [...(tr.children[column]?.querySelectorAll('[data-slot="badge"]') || [])])
+    .map((el) => el.textContent.trim());
+};
+const AWAITING_NOTE = 'Tutor completed · Awaiting mentor attendance';
 
 // ---------------------------------------------------------------- fixtures
 const HOUR = 3600 * 1000;
@@ -166,34 +175,62 @@ test('Hub and Learn put every class in the same one state, as the backend does',
   }
 });
 
-test("The tutor's notes: none without a Start, complete once it ended however late, edits once completed", () => {
-  const now = new Date();
-  assert.equal(hub.notesMode(session({ startIn: 24 * HOUR }), now), 'not_started');
-  assert.equal(hub.notesMode(session({ startIn: -7 * HOUR }), now), 'not_started');
-  assert.equal(hub.notesMode(session({ startIn: -7 * HOUR, status: 'attended' }), now), 'not_started');
-  assert.equal(hub.notesMode(started(-10 * 60 * 1000), now), 'wait');
-  assert.equal(hub.notesMode(started(-3 * HOUR), now), 'complete');
-  // No deadline: days or weeks later they still complete it.
-  assert.equal(hub.notesMode(started(-50 * HOUR), now), 'complete');
-  assert.equal(hub.notesMode(started(-30 * 24 * HOUR), now), 'complete');
-  assert.equal(hub.notesMode(started(-3 * HOUR, { status: 'attended', completed_at: at(-HOUR) }), now), 'save');
-  assert.equal(hub.notesMode(session({ status: 'cancelled' }), now), null);
-  assert.equal(hub.notesMode(session({ startIn: -5 * HOUR, status: 'not_conducted' }), now), null);
-  // Exactly at its end, and long after.
-  const due = started(-3 * HOUR);
-  assert.equal(hub.notesMode(due, new Date(due.end_time)), 'complete');
-  assert.equal(hub.notesMode(due, new Date(new Date(due.end_time).getTime() + 60 * 24 * HOUR)), 'complete');
+test("The tutor's notes: none without a Start, then at any time -- they never complete the class", () => {
+  assert.equal(hub.notesMode(session({ startIn: 24 * HOUR })), 'not_started');
+  assert.equal(hub.notesMode(session({ startIn: -7 * HOUR })), 'not_started');
+  assert.equal(hub.notesMode(session({ startIn: -7 * HOUR, status: 'attended' })), 'not_started');
+  // From the start on -- under way, over, weeks later, completed, attended -- they are submitted or updated.
+  for (const row of [started(-10 * 60 * 1000), started(-3 * HOUR), started(-30 * 24 * HOUR),
+    started(-10 * 60 * 1000, { completed_at: at(-60 * 1000) }), started(-3 * HOUR, { status: 'attended', completed_at: at(-HOUR) })]) {
+    assert.equal(hub.notesMode(row), 'save', JSON.stringify(row));
+  }
+  assert.equal(hub.notesMode(session({ status: 'cancelled' })), null);
+  assert.equal(hub.notesMode(session({ startIn: -5 * HOUR, status: 'not_conducted' })), null);
   for (const gone of ['notesDueBy', 'lateNotesPending', 'notesOverdue']) assert.equal(hub[gone], undefined, gone);
 });
 
-test('Outcomes and cancelling: recorded once ended without a completion; cancelled only until the end', () => {
+test('Complete Session and Mark Attended: completion once started; attendance once completed or an hour after the end', () => {
+  const now = new Date();
+  assert.ok(!hub.mayComplete(session({ startIn: 24 * HOUR })), 'not before a start');
+  assert.ok(!hub.mayComplete(session({ startIn: -10 * 60 * 1000 })), 'under way but nobody started it');
+  assert.ok(hub.mayComplete(started(-10 * 60 * 1000)), 'in progress');
+  assert.ok(hub.mayComplete(started(-3 * HOUR)), 'over, not completed');
+  assert.ok(hub.mayComplete(started(-3 * HOUR, { status: 'attended' })), 'attended without its completion');
+  assert.ok(!hub.mayComplete(started(-10 * 60 * 1000, { completed_at: at(-60 * 1000) })), 'once only');
+  assert.ok(!hub.mayComplete(started(-3 * HOUR, { status: 'cancelled' })));
+  assert.ok(!hub.mayComplete(started(-3 * HOUR, { status: 'not_conducted' })));
+  // Mark Attended: at once after the completion, or -- without it -- from an hour after the scheduled end.
+  const inProgress = started(-10 * 60 * 1000);
+  assert.ok(!hub.mayMarkAttended(inProgress, now));
+  assert.ok(hub.mayMarkAttended({ ...inProgress, completed_at: at(-60 * 1000) }, now), 'immediately after completion');
+  const ended = started(-2 * HOUR);
+  const end = new Date(ended.end_time).getTime();
+  assert.ok(!hub.mayMarkAttended(ended, new Date(end + HOUR - 1)), 'not a moment before end + 1 hour');
+  assert.ok(hub.mayMarkAttended(ended, new Date(end + HOUR)), 'exactly at end + 1 hour');
+  assert.equal(hub.attendanceOpensAt(ended).getTime(), end + HOUR);
+  assert.ok(!hub.mayMarkAttended(started(-3 * HOUR, { status: 'attended' }), now), 'already attended');
+  // Resource links only once attended; Notes Pending on a completed or attended class still without notes.
+  assert.ok(!hub.mayEditResources(started(-10 * 60 * 1000)), 'not once started');
+  assert.ok(!hub.mayEditResources(started(-10 * 60 * 1000, { completed_at: at(-60 * 1000) })), 'not once completed');
+  assert.ok(!hub.mayEditResources(session({ startIn: -7 * HOUR })), 'not once ended');
+  assert.ok(hub.mayEditResources(started(-3 * HOUR, { status: 'attended' })));
+  assert.ok(hub.notesPending(started(-10 * 60 * 1000, { completed_at: at(-60 * 1000) })));
+  assert.ok(hub.notesPending(started(-3 * HOUR, { status: 'attended' })));
+  assert.ok(!hub.notesPending(started(-10 * 60 * 1000, { completed_at: at(-60 * 1000), notes_link: 'https://n.test/1' })));
+  assert.ok(!hub.notesPending(started(-10 * 60 * 1000)), 'not before completion or attendance');
+});
+
+test('Outcomes and cancelling: recorded once ended without a completion; cancelled only until a start or the end', () => {
   const now = new Date();
   assert.ok(hub.mayRecordOutcome(session({ startIn: -7 * HOUR }), now));
   assert.ok(hub.mayRecordOutcome(started(-3 * HOUR), now));
   assert.ok(!hub.mayRecordOutcome(session({ startIn: -10 * 60 * 1000 }), now), 'not before the end');
   assert.ok(!hub.mayRecordOutcome(started(-3 * HOUR, { status: 'attended', completed_at: at(-HOUR) }), now));
   assert.ok(!hub.mayRecordOutcome(started(-3 * HOUR, { status: 'attended', homework: { id: 'h-1', status: 'assigned' } }), now));
-  assert.ok(hub.mayCancel(session({ startIn: -10 * 60 * 1000 }), now), 'under way it may still be cancelled');
+  assert.ok(hub.mayCancel(session({ startIn: -10 * 60 * 1000 }), now), 'under way with nobody having started it, it may still be cancelled');
+  assert.ok(hub.mayCancel(session({ startIn: 24 * HOUR }), now), 'upcoming as before');
+  assert.ok(!hub.mayCancel(started(-10 * 60 * 1000), now), 'never once someone started it');
+  assert.ok(!hub.mayCancel(started(-10 * 60 * 1000, { completed_at: at(-60 * 1000) }), now), 'nor once completed');
   assert.ok(!hub.mayCancel(session({ startIn: -2 * HOUR }), now), 'never once it has ended');
 });
 
@@ -202,7 +239,8 @@ test('Learn tells the student what happened, never the staff reason', () => {
   const label = (row) => learn.sessionBadge(row, now).label;
   assert.equal(label(session({ startIn: 24 * HOUR })), 'Scheduled');
   assert.equal(label(started(-10 * 60 * 1000)), 'In progress');
-  assert.equal(label(started(-3 * HOUR)), 'Notes pending');
+  assert.equal(label(started(-3 * HOUR)), 'Awaiting update');
+  assert.equal(label(started(-10 * 60 * 1000, { completed_at: at(-60 * 1000) })), 'Completed');
   assert.equal(label(session({ startIn: -7 * HOUR })), 'Awaiting update');
   assert.equal(label(session({ startIn: -7 * HOUR, status: 'attended' })), 'Attended');
   assert.equal(label(started(-11 * HOUR, { status: 'attended', completed_at: at(-9 * HOUR) })), 'Attended');
@@ -223,7 +261,8 @@ test('Sessions page: the tabs follow where each class stands, Needs Action count
   assert.deepEqual(titles().sort(), ['Class 3', 'Class 4', 'Class 5', 'Class 6']);
   assert.ok(document.querySelector('[aria-label="4 need action"]'), 'Needs Action counts its classes');
   assert.ok(text().includes('Nobody started this class'));
-  assert.ok(text().includes("Awaiting the tutor's notes"));
+  assert.ok(text().includes("Awaiting the tutor's completion"));
+  assert.ok(text().includes('Awaiting Completion'));
   await tab('Completed');
   assert.deepEqual(titles(), ['Class 7']);
   await tab('No-show / Not Conducted');
@@ -233,55 +272,664 @@ test('Sessions page: the tabs follow where each class stands, Needs Action count
   assert.deepEqual(titles(), ['Class 9']);
 });
 
-test('Tutor: Submit Notes stays shut until someone started the class and it has ended', async () => {
-  for (const [row, title, path] of [
-    [session({ startIn: 24 * HOUR }), 'Opens once the class has been started and has ended', '/sessions'],
-    [session({ startIn: -7 * HOUR }), 'Nobody started this class, so it takes no notes', '/sessions?tab=needs_action'],
-    [started(-10 * 60 * 1000), 'Opens when the class ends at', '/sessions'],
-  ]) {
+test('Tutor: only Complete Session until they complete the class; then Submit Notes, or Update Notes once notes are in', async () => {
+  const rowMenu = () => document.querySelector('button[aria-label="Row actions"]');
+  // Before anyone started it (to come, or over): nothing to do yet.
+  for (const [row, path] of [[session({ startIn: 24 * HOUR }), '/sessions'], [session({ startIn: -7 * HOUR }), '/sessions?tab=needs_action']]) {
     sessionsApi([row]);
     await open('sessions', { user: TUTOR, path });
-    const [item] = await rowActions();
-    assert.equal(item.label, 'Submit Notes');
-    assert.ok(item.disabled, title);
-    assert.ok(item.title.startsWith(title), item.title);
+    assert.equal(rowMenu(), null, 'no actions before a start');
+    assert.equal(buttons('Complete Session').length, 0);
+    await cleanup(); cleanup = null;
+  }
+  // In progress: Complete Session only -- in the menu and beside the room; no notes yet.
+  sessionsApi([started(-10 * 60 * 1000)]);
+  await open('sessions', { user: TUTOR });
+  assert.ok(document.querySelector('button[aria-label^="Complete Session:"]'), 'Complete Session beside the room');
+  assert.deepEqual((await rowActions()).map((item) => [item.label, item.disabled]), [['Complete Session', false]]);
+  await cleanup(); cleanup = null;
+  // Over and not completed yet, or attended without its completion: still Complete Session only.
+  for (const row of [started(-3 * HOUR), started(-5 * HOUR, { status: 'attended' })]) {
+    sessionsApi([row]);
+    await open('sessions', { user: TUTOR, path: '/sessions?tab=needs_action' });
+    assert.deepEqual((await rowActions()).map((item) => item.label), ['Complete Session']);
+    await cleanup(); cleanup = null;
+  }
+  // Completed: Submit Notes while none are in, Update Notes once they are -- also once attended. No second completion.
+  for (const [row, label] of [
+    [started(-10 * 60 * 1000, { completed_at: at(-60 * 1000) }), 'Submit Notes'],
+    [started(-10 * 60 * 1000, { completed_at: at(-60 * 1000), notes_link: 'https://n.test/1' }), 'Update Notes'],
+    [started(-11 * HOUR, { status: 'attended', completed_at: at(-9 * HOUR) }), 'Submit Notes'],
+    [started(-11 * HOUR, { status: 'attended', completed_at: at(-9 * HOUR), notes_link: 'https://n.test/1' }), 'Update Notes'],
+  ]) {
+    sessionsApi([row]);
+    await open('sessions', { user: TUTOR, path: '/sessions?tab=completed' });
+    assert.deepEqual((await rowActions()).map((item) => [item.label, item.disabled]), [[label, false]], JSON.stringify(row));
+    assert.equal(buttons('Complete Session').length, 0);
+    await cleanup(); cleanup = null;
+  }
+  // Cancelled or recorded as not conducted: nothing.
+  for (const row of [started(-3 * HOUR, { status: 'cancelled' }), started(-3 * HOUR, { status: 'not_conducted', outcome_kind: 'no_show' })]) {
+    sessionsApi([row]);
+    await open('sessions', { user: TUTOR, path: row.status === 'cancelled' ? '/sessions?tab=cancelled' : '/sessions?tab=not_conducted' });
+    assert.equal(rowMenu(), null);
     await cleanup(); cleanup = null;
   }
 });
 
-test("Tutor: the notes complete the class, hours or days after it ended -- never for approval", async () => {
-  const due = started(-3 * HOUR);
-  sessionsApi([due], { 'PUT /api/sessions/': { success: true, completed: true } });
-  await open('sessions', { user: TUTOR, path: '/sessions?tab=needs_action' });
-  let [item] = await rowActions();
-  assert.equal(item.label, 'Submit Notes');
-  await click(item.el);
-  assert.ok(buttons('Submit & Complete').length === 1, text());
+test('Tutor: Complete Session asks first; notes are optional, sent only after the completion, and never complete it themselves', async () => {
+  const row = started(-10 * 60 * 1000);
+  const run = async (handler) => {
+    const order = [];
+    serve({ 'GET /api/students/': [], 'GET /api/sessions/': { sessions: [row] } });
+    const fallback = globalThis.__sessionsApi.handler;
+    globalThis.__sessionsApi.handler = async (entry) => {
+      order.push(`${entry.method} ${entry.url}`);
+      const answer = handler(entry);
+      return answer === undefined ? fallback(entry) : answer;
+    };
+    await open('sessions', { user: TUTOR });
+    await click((await rowActions()).find((item) => item.label === 'Complete Session').el);
+    return order;
+  };
+  const dialogTitled = (title) => [...document.querySelectorAll('[role="dialog"]')].find((el) => el.querySelector('h2')?.textContent.trim() === title);
+  const completed = { data: { success: true, completed: true, session: { ...row, completed_at: at(0) } } };
+
+  // Without notes: confirmed, completed; nothing else sent.
+  let order = await run((entry) => (entry.method === 'POST' ? completed : undefined));
+  let dialog = dialogTitled('Complete Session?');
+  assert.ok(dialog, 'the confirmation opens');
+  assert.match(dialog.textContent, /Are you sure you have completed this session\?/);
+  assert.match(dialog.textContent, /Session Notes \(optional\)/);
+  assert.match(dialog.textContent, /Notes are not required to complete the session\. You can also submit them later from Submit Notes\./);
+  assert.ok(buttons('Cancel').length >= 1);
+  await click(buttons('Confirm Completion')[0]);
+  assert.deepEqual(order.filter((call) => !call.startsWith('GET')), [`POST /api/sessions/${row.id}/complete/`]);
+  assert.equal(dialogTitled('Complete Session?'), undefined, 'it closes');
   await cleanup(); cleanup = null;
 
-  const late = started(-50 * HOUR, { id: 's-late' });
-  sessionsApi([late], { 'PUT /api/sessions/': { success: true, completed: true } });
-  await open('sessions', { user: TUTOR, path: '/sessions?tab=needs_action' });
-  assert.ok(text().includes("Awaiting the tutor's notes"), text());
-  assert.ok(!text().includes('overdue') && !text().includes('Late notes'), text());
-  [item] = await rowActions();
-  assert.equal(item.label, 'Submit Notes');
+  // Cancel sends nothing.
+  order = await run(() => undefined);
+  await click(buttons('Cancel')[0]);
+  assert.deepEqual(order.filter((call) => !call.startsWith('GET')), []);
+  await cleanup(); cleanup = null;
+
+  // With a notes link: the completion first, then the notes.
+  order = await run((entry) => (entry.method === 'POST' ? completed : entry.method === 'PUT' ? { data: { success: true, completed: false } } : undefined));
+  await type(dialogTitled('Complete Session?').querySelector('input[type="url"]'), 'https://docs.example/notes');
+  await click(buttons('Confirm Completion')[0]);
+  assert.deepEqual(order.filter((call) => !call.startsWith('GET')), [`POST /api/sessions/${row.id}/complete/`, 'PUT /api/sessions/']);
+  assert.deepEqual(globalThis.__sessionsApi.calls.find((call) => call.method === 'PUT').data, { id: row.id, notes_link: 'https://docs.example/notes' });
+  await cleanup(); cleanup = null;
+
+  // Notes that fail: the completion stands, and the dialog says the notes can come later.
+  order = await run((entry) => {
+    if (entry.method === 'POST') return completed;
+    if (entry.method === 'PUT') throw Object.assign(new Error('HTTP 500'), { response: { status: 500, data: { error: 'Storage is unavailable' } } });
+    return undefined;
+  });
+  await type(dialogTitled('Complete Session?').querySelector('input[type="url"]'), 'https://docs.example/notes');
+  await click(buttons('Confirm Completion')[0]);
+  dialog = dialogTitled('Complete Session?');
+  assert.ok(dialog, 'it stays open to say so');
+  assert.match(dialog.textContent, /Session completed, but your notes could not be saved: Storage is unavailable\. You can submit them later from Submit Notes\./);
+  assert.equal(buttons('Confirm Completion').length, 0);
+  assert.equal(order.filter((call) => call.startsWith('POST')).length, 1, 'completed once');
+  await cleanup(); cleanup = null;
+
+  // A refused completion (nobody started it, say) says why and leaves the dialog open.
+  order = await run((entry) => {
+    if (entry.method === 'POST') throw Object.assign(new Error('HTTP 409'), { response: { status: 409, data: { error: 'This session has not been started, so it cannot be completed yet. Start it first.', code: 'SESSION_NOT_STARTED' } } });
+    return undefined;
+  });
+  await click(buttons('Confirm Completion')[0]);
+  assert.match(dialogTitled('Complete Session?').textContent, /cannot be completed yet\. Start it first\./);
+});
+
+test('Tutor: Submit Notes, once completed, saves the notes alone -- never another completion', async () => {
+  const row = started(-10 * 60 * 1000, { completed_at: at(-60 * 1000), completed_by_profile: TUTOR_PROFILE });
+  sessionsApi([row], { 'PUT /api/sessions/': { success: true, completed: false } });
+  await open('sessions', { user: TUTOR, path: '/sessions?tab=completed' });
+  assert.ok(badges().includes('Completed'), badges().join(', '));
+  assert.ok(text().includes(AWAITING_NOTE), text());
+  const item = (await rowActions()).find((entry) => entry.label === 'Submit Notes');
   await click(item.el);
-  assert.equal(buttons('Submit & Complete').length, 1);
-  assert.ok(!text().includes('approve'), text());
+  assert.equal(buttons('Submit & Complete').length, 0);
+  assert.match(text(), /Paste a link to your notes or upload the file \(PDF, image, or video\)\. You can update them later\./);
+  await type(document.querySelector('input[type="url"]'), 'https://docs.example/notes');
+  await click(buttons('Submit Notes').find((el) => el.type === 'submit'));
+  assert.deepEqual(calls('PUT', '/api/sessions/').map((call) => call.data), [{ id: row.id, notes_link: 'https://docs.example/notes' }]);
+  assert.equal(globalThis.__sessionsApi.calls.filter((call) => call.url.endsWith('/complete/')).length, 0);
 });
 
 test('Staff: an ended class nobody started offers Record Outcome, never Cancel; one still to come the reverse', async () => {
   sessionsApi([session({ startIn: -7 * HOUR })]);
   await open('sessions', { user: MENTOR, path: '/sessions?tab=needs_action' });
   let labels = (await rowActions()).map((item) => item.label);
-  assert.deepEqual(labels, ['Mark Attended', 'Reschedule', 'Record Outcome', 'Edit Resource Links']);
+  // Resource links wait for the attendance.
+  assert.deepEqual(labels, ['Mark Attended', 'Reschedule', 'Record Outcome']);
   await cleanup(); cleanup = null;
 
   sessionsApi([session({ startIn: 24 * HOUR })]);
   await open('sessions', { user: MENTOR });
   labels = (await rowActions()).map((item) => item.label);
   assert.ok(labels.includes('Cancel Session') && !labels.includes('Record Outcome'), labels.join(', '));
+  assert.ok(!labels.includes('Edit Resource Links'), labels.join(', '));
+});
+
+test('Staff: Mark Attended at once after the tutor completes, else an hour after the end; no Cancel once started; links once attended', async () => {
+  const menu = async (row, path = '/sessions') => {
+    sessionsApi([row]);
+    await open('sessions', { user: MENTOR, path });
+    const items = await rowActions();
+    await cleanup(); cleanup = null;
+    return Object.fromEntries(items.map((item) => [item.label, item]));
+  };
+  // In progress: no Cancel, Mark Attended waiting -- saying why.
+  let items = await menu(started(-10 * 60 * 1000));
+  assert.ok(!('Cancel Session' in items) && !('Edit Resource Links' in items), Object.keys(items).join(', '));
+  assert.ok(items['Mark Attended'].disabled);
+  assert.ok(items['Mark Attended'].title.startsWith('Available once the tutor completes the session, or from'), items['Mark Attended'].title);
+  assert.ok(items['Mark Attended'].title.endsWith('(one hour after its scheduled end)'), items['Mark Attended'].title);
+  // Completed by its tutor, notes still pending: Mark Attended at once.
+  items = await menu(started(-10 * 60 * 1000, { completed_at: at(-60 * 1000), completed_by_profile: TUTOR_PROFILE }), '/sessions?tab=needs_action');
+  assert.equal(items['Mark Attended'].disabled, false);
+  assert.ok(!('Cancel Session' in items) && !('Edit Resource Links' in items), Object.keys(items).join(', '));
+  // Ended 59 minutes ago without the completion: still waiting; 61 minutes ago: open.
+  items = await menu(started(-(HOUR + 59 * 60 * 1000)), '/sessions?tab=needs_action');
+  assert.ok(items['Mark Attended'].disabled);
+  items = await menu(started(-(HOUR + 61 * 60 * 1000)), '/sessions?tab=needs_action');
+  assert.equal(items['Mark Attended'].disabled, false);
+  // Attended: Edit Resource Links, and no more Mark Attended.
+  items = await menu(started(-11 * HOUR, { status: 'attended', completed_at: at(-9 * HOUR) }), '/sessions?tab=completed');
+  assert.ok('Edit Resource Links' in items && !('Mark Attended' in items), Object.keys(items).join(', '));
+});
+
+test('Sessions page: a completed class awaits attendance in Needs Action for staff and under Completed for its tutor', async () => {
+  const row = started(-10 * 60 * 1000, { completed_at: at(-60 * 1000), completed_by_profile: TUTOR_PROFILE });
+  sessionsApi([row]);
+  await open('sessions', { user: MENTOR, path: '/sessions?tab=needs_action' });
+  assert.deepEqual(badges(), ['Completed', 'Notes Pending']);
+  assert.ok(document.querySelector('[aria-label="1 need action"]'));
+  await cleanup(); cleanup = null;
+  // For its tutor it is done: under Completed.
+  sessionsApi([row]);
+  await open('sessions', { user: TUTOR, path: '/sessions?tab=completed' });
+  assert.deepEqual(badges(), ['Completed', 'Notes Pending']);
+  await cleanup(); cleanup = null;
+  // Attended without its tutor's completion: never labelled as completed.
+  sessionsApi([started(-5 * HOUR, { status: 'attended' })]);
+  await open('sessions', { user: MENTOR, path: '/sessions?tab=needs_action' });
+  assert.ok(text().includes('Attended · Not completed'), text());
+  assert.ok(!text().includes('Completed by tutor'), text());
+});
+
+test('Status: "Completed" + Notes Pending (only while notes are missing) + "Tutor completed · Awaiting mentor attendance" until attended, then "Attended"', async () => {
+  const NOTES = { notes_link: 'https://docs.example/notes' };
+  const completed = (extra = {}) => started(-10 * 60 * 1000, { completed_at: at(-60 * 1000), completed_by_profile: TUTOR_PROFILE, ...extra });
+  const attended = (extra = {}) => started(-11 * HOUR, { status: 'attended', completed_at: at(-9 * HOUR), completed_by_profile: TUTOR_PROFILE, ...extra });
+  const seen = async (kind, row, props = {}) => {
+    if (kind === 'sessions') sessionsApi([row]);
+    await open(kind, kind === 'sessions' ? props : { sessions: [row] });
+    const shown = { badges: badges(), text: text() };
+    await cleanup(); cleanup = null;
+    return shown;
+  };
+  // Every view that badges a class: the Sessions page for its tutor, the student's mentor and an administrator,
+  // and the student profile's Sessions tab.
+  const views = [
+    ['tutor', 'sessions', { user: TUTOR, path: '/sessions?tab=completed' }, { user: TUTOR, path: '/sessions?tab=completed' }],
+    ['mentor', 'sessions', { user: MENTOR, path: '/sessions?tab=needs_action' }, { user: MENTOR, path: '/sessions?tab=completed' }],
+    ['admin', 'sessions', { user: ADMIN, path: '/sessions?tab=needs_action' }, { user: ADMIN, path: '/sessions?tab=completed' }],
+    ['profile', 'profile-sessions', {}, {}],
+  ];
+  for (const [who, kind, awaiting, done] of views) {
+    // 1. Completed by its tutor, notes missing.
+    let shown = await seen(kind, completed(), awaiting);
+    assert.deepEqual(shown.badges, ['Completed', 'Notes Pending'], `${who}: ${shown.badges}`);
+    assert.ok(shown.text.includes(AWAITING_NOTE), `${who}: ${shown.text}`);
+    assert.ok(!shown.text.includes('Completed · Awaiting attendance') && !shown.text.includes('awaiting attendance'), `${who}: ${shown.text}`);
+    // 2. Completed, notes in: no Notes Pending, still awaiting the mentor.
+    shown = await seen(kind, completed(NOTES), awaiting);
+    assert.deepEqual(shown.badges, ['Completed'], `${who}: ${shown.badges}`);
+    assert.ok(shown.text.includes(AWAITING_NOTE), `${who}: ${shown.text}`);
+    // 3. Attended: "Attended", the awaiting line gone; Notes Pending stays while the notes are missing.
+    shown = await seen(kind, attended(), done);
+    assert.deepEqual(shown.badges, ['Attended', 'Notes Pending'], `${who}: ${shown.badges}`);
+    assert.ok(!shown.text.includes(AWAITING_NOTE), `${who}: ${shown.text}`);
+    shown = await seen(kind, attended(NOTES), done);
+    assert.deepEqual(shown.badges, ['Attended'], `${who}: ${shown.badges}`);
+    assert.ok(!shown.text.includes(AWAITING_NOTE), `${who}: ${shown.text}`);
+  }
+  // On the Sessions page an attended class still says when its tutor completed it.
+  const page = await seen('sessions', attended(NOTES), { user: MENTOR, path: '/sessions?tab=completed' });
+  assert.ok(page.text.includes('Completed by tutor ·'), page.text);
+});
+
+// ------------------------------------------------- student profile -> Sessions
+const MIN = 60 * 1000;
+const OTHER_TUTOR = { id: 't-b', role: 'TUTOR', permissions: ['accounts.view_tutored_sessions', 'accounts.edit_session_notes'] };
+const MEET = 'https://meet.google.com/aaa-aaaa-aaa';
+// The profile row titled `title`, and what its last cell offers besides the arrow.
+const profileRow = (title) => [...document.querySelectorAll('tbody tr')].find((tr) => tr.querySelector('td:nth-child(2) span')?.textContent === title);
+const offers = (title) => {
+  const cell = profileRow(title).lastElementChild.firstElementChild;
+  return [...cell.children].slice(0, -1).map((el) => el.textContent.trim());
+};
+const PROFILE_ROWS = () => [
+  session({ id: 'p-soon', title: 'Soon', startIn: 10 * MIN }),
+  session({ id: 'p-window', title: 'Window', startIn: 3 * MIN }),
+  started(-10 * MIN, { id: 'p-live', title: 'Live' }),
+  started(-10 * MIN, { id: 'p-done', title: 'Done early', completed_at: at(-MIN), completed_by_profile: TUTOR_PROFILE }),
+  started(-11 * HOUR, { id: 'p-attended', title: 'Taught', status: 'attended', completed_at: at(-9 * HOUR) }),
+  started(-3 * HOUR, { id: 'p-over', title: 'Over' }),
+  session({ id: 'p-cancelled', title: 'Called off', startIn: HOUR, status: 'cancelled' }),
+  session({ id: 'p-nc', title: 'Not held', startIn: -13 * HOUR, status: 'not_conducted', outcome_reason: 'TUTOR_ABSENT', outcome_kind: 'not_conducted' }),
+  session({ id: 'p-later', title: 'Next week', startIn: 7 * 24 * HOUR }),
+];
+
+test('Profile action: a countdown within 24 hours, then from 5 minutes before -- Start in Sessions / Continue for its tutor, Join Meet for staff', () => {
+  const now = Date.now();
+  // [its tutor, the mentor, an administrator, another tutor]
+  const all = (row, when = now) => [TUTOR, MENTOR, ADMIN, OTHER_TUTOR].map((user) => hub.profileSessionAction(row, user, when)?.kind ?? null);
+  assert.deepEqual(all(session({ startIn: 10 * MIN })), ['starts_in', 'starts_in', 'starts_in', null]);
+  assert.deepEqual(all(session({ startIn: 23 * HOUR })), ['starts_in', 'starts_in', 'starts_in', null]);
+  assert.deepEqual(all(session({ startIn: 25 * HOUR })), [null, null, null, null]);
+  // The window opens exactly at start_opens_at (start - 5 minutes), not a moment before.
+  const edge = session({ startIn: 5 * MIN });
+  const opens = new Date(edge.start_opens_at).getTime();
+  assert.deepEqual(all(edge, opens - 1), ['starts_in', 'starts_in', 'starts_in', null]);
+  assert.deepEqual(all(edge, opens), ['start_in_sessions', 'join', 'join', null]);
+  assert.deepEqual(all(session({ startIn: 3 * MIN })), ['start_in_sessions', 'join', 'join', null]);
+  assert.deepEqual(all(session({ startIn: -10 * MIN })), ['start_in_sessions', 'join', 'join', null]);  // under way, nobody started it
+  assert.deepEqual(all(started(-10 * MIN)), ['continue', 'join', 'join', null]);
+  // Nothing once it has ended, been completed (early too) or attended, nor when cancelled, not conducted or never started.
+  for (const row of [
+    started(-3 * HOUR),
+    started(-10 * MIN, { completed_at: at(-MIN) }),
+    started(-11 * HOUR, { status: 'attended', completed_at: at(-9 * HOUR) }),
+    session({ startIn: HOUR, status: 'cancelled' }),
+    session({ startIn: 3 * MIN, status: 'cancelled' }),
+    session({ startIn: -13 * HOUR, status: 'not_conducted', outcome_reason: 'STUDENT_NO_SHOW', outcome_kind: 'no_show' }),
+    session({ startIn: -7 * HOUR }),
+  ]) {
+    assert.deepEqual(all(row), [null, null, null, null], JSON.stringify(row));
+  }
+  assert.equal(hub.profileSessionAction(session({ startIn: 10 * MIN }), MENTOR, now).at.getTime(), new Date(session({ startIn: 10 * MIN }).start_time).getTime());
+  assert.equal(hub.startsInLabel(now + 10 * MIN, now), 'Starts in 10 min');
+  assert.equal(hub.startsInLabel(now + 130 * MIN, now), 'Starts in 2 h 10 min');
+  assert.equal(hub.startsInLabel(now + 3 * HOUR, now), 'Starts in 3 h');
+  assert.equal(hub.startsInLabel(now + 20 * 1000, now), 'Starts in 1 min');
+});
+
+test('Profile Sessions: every row has an arrow to its own row on the Sessions page; Start Session is never offered here', async () => {
+  const rows = PROFILE_ROWS();
+  for (const user of [TUTOR, MENTOR, ADMIN, OTHER_TUTOR]) {
+    await open('profile-sessions', { sessions: rows, user });
+    assert.ok([...document.querySelectorAll('thead th')].some((th) => th.textContent.trim() === 'Actions'), 'the column is named for screen readers');
+    for (const row of rows) {
+      const arrow = document.querySelector(`a[aria-label="Open ${row.title} in Sessions"]`);
+      assert.ok(arrow, `${user.id}: an arrow for ${row.title}`);
+      assert.equal(arrow.getAttribute('href'), `/sessions?student_id=stu-1&session=${row.id}`);
+      assert.ok(profileRow(row.title).lastElementChild.contains(arrow));
+    }
+    assert.ok(![...document.querySelectorAll('a, button')].some((el) => el.textContent.trim() === 'Start Session'), user.id);
+    await cleanup(); cleanup = null;
+  }
+});
+
+test('Profile Sessions: what each row offers -- by its state, the clock, and whether the viewer is its tutor or staff', async () => {
+  const expectFor = {
+    staff: { Soon: ['Starts in 10 min'], Window: ['Join Meet'], Live: ['Join Meet'] },
+    tutor: { Soon: ['Starts in 10 min'], Window: ['Start in Sessions'], Live: ['Continue Session'] },
+    other: {},
+  };
+  for (const [user, who] of [[MENTOR, 'staff'], [ADMIN, 'staff'], [TUTOR, 'tutor'], [OTHER_TUTOR, 'other']]) {
+    await open('profile-sessions', { sessions: PROFILE_ROWS(), user });
+    for (const { title } of PROFILE_ROWS()) {
+      assert.deepEqual(offers(title), expectFor[who][title] || [], `${user.id} ${title}`);
+    }
+    if (who === 'staff') {
+      for (const title of ['Window', 'Live']) {
+        const join = profileRow(title).querySelector('a[aria-label^="Join Meet"]');
+        assert.equal(join.getAttribute('href'), MEET);
+        assert.equal(join.getAttribute('target'), '_blank');
+      }
+    }
+    if (who === 'tutor') {
+      // Both lead to the class's own row on the Sessions page, where Start, Join Meet and Complete Session are.
+      assert.equal(profileRow('Window').querySelector('a[aria-label="Start in Sessions: Window"]').getAttribute('href'), '/sessions?student_id=stu-1&session=p-window');
+      assert.equal(profileRow('Live').querySelector('a[aria-label="Continue Session: Live"]').getAttribute('href'), '/sessions?student_id=stu-1&session=p-live');
+      assert.ok(!text().includes('Join Meet'), text());
+    }
+    await cleanup(); cleanup = null;
+  }
+  // Staff without a room to join are told why, as everywhere else.
+  await open('profile-sessions', {
+    sessions: [
+      session({ id: 'p-a', title: 'No link', startIn: 3 * MIN, tutor_meet_link: null }),
+      session({ id: 'p-b', title: 'No tutor', startIn: 3 * MIN, tutor: null, tutor_profile: null, tutor_meet_link: null }),
+    ],
+    user: MENTOR,
+  });
+  assert.deepEqual(offers('No link'), ["Tutor's Meet link not set"]);
+  assert.deepEqual(offers('No tutor'), ['No tutor assigned']);
+  assert.equal(document.querySelectorAll('a[aria-label^="Join Meet"]').length, 0);
+});
+
+test('Profile Sessions: the countdown moves with the clock, and Join Meet appears as the 5-minute window opens', async () => {
+  const ticks = [];
+  const realSetInterval = globalThis.setInterval;
+  const realNow = Date.now;
+  globalThis.setInterval = (fn, delay, ...rest) => {
+    if (delay === 15000) ticks.push(fn);
+    return realSetInterval(fn, delay, ...rest);
+  };
+  try {
+    await open('profile-sessions', { sessions: [session({ id: 'p-edge', title: 'Edge', startIn: 5 * MIN + 30 * 1000 })], user: MENTOR });
+    assert.deepEqual(offers('Edge'), ['Starts in 6 min']);
+    assert.ok(ticks.length > 0, 'the tab keeps a clock');
+    Date.now = () => realNow() + MIN;
+    await act(async () => ticks.forEach((tick) => tick()));
+    await settle();
+    assert.deepEqual(offers('Edge'), ['Join Meet']);
+  } finally {
+    globalThis.setInterval = realSetInterval;
+    Date.now = realNow;
+  }
+});
+
+test("Profile Sessions: the arrow opens the Sessions page on that class's own tab, its row in view and highlighted", async () => {
+  const rows = [
+    session({ id: 'p-soon', title: 'Soon', startIn: 10 * MIN }),
+    started(-10 * MIN, { id: 'p-done', title: 'Done early', completed_at: at(-MIN), completed_by_profile: TUTOR_PROFILE }),
+  ];
+  sessionsApi(rows);
+  await open('profile-sessions', { sessions: rows, user: MENTOR });
+  await click(document.querySelector('a[aria-label="Open Done early in Sessions"]'));
+  // For the mentor it awaits attendance: Needs Action, not Upcoming.
+  assert.deepEqual([...document.querySelectorAll('tbody tr')].map((tr) => tr.dataset.sessionId), ['p-done']);
+  assert.equal(document.querySelector('tr[data-session-id="p-done"]').dataset.highlighted, 'true');
+});
+
+test('Sessions page: ?session= opens the tab its class is filed under for the viewer, outranks ?tab=, scrolls to it and highlights it', async () => {
+  const awaiting = started(-10 * MIN, { id: 's-awaiting', title: 'Awaiting', completed_at: at(-MIN), completed_by_profile: TUTOR_PROFILE });
+  const rows = [...CASES.map(([, row], i) => ({ ...row, id: `s-${i}`, title: `Class ${i}` })), awaiting];
+  const GROUPS = {
+    upcoming: ['s-0', 's-1', 's-2'],
+    needs_action: ['s-3', 's-4', 's-5', 's-6'],
+    completed: ['s-7'],
+    not_conducted: ['s-8'],
+    cancelled: ['s-9'],
+  };
+  const scrolled = [];
+  const realScroll = window.HTMLElement.prototype.scrollIntoView;
+  window.HTMLElement.prototype.scrollIntoView = function record() { scrolled.push(this.dataset?.sessionId); };
+  try {
+    for (const [user, focus, tabId, extra = ''] of [
+      [MENTOR, 's-0', 'upcoming'],              // upcoming
+      [MENTOR, 's-2', 'upcoming'],              // in progress
+      [MENTOR, 's-3', 'needs_action'],          // awaiting completion
+      [MENTOR, 's-4', 'needs_action'],          // attended, not completed
+      [MENTOR, 's-5', 'needs_action'],          // not started
+      [MENTOR, 's-7', 'completed'],             // completed and attended
+      [MENTOR, 's-8', 'not_conducted'],
+      [MENTOR, 's-9', 'cancelled'],
+      [MENTOR, 's-awaiting', 'needs_action'],   // completed, awaiting the mentor's attendance
+      [ADMIN, 's-awaiting', 'needs_action'],
+      [TUTOR, 's-awaiting', 'completed'],       // done, for its tutor
+      [MENTOR, 's-7', 'completed', '&tab=cancelled'],
+    ]) {
+      sessionsApi(rows);
+      scrolled.length = 0;
+      await open('sessions', { user, path: `/sessions?student_id=stu-1${extra}&session=${focus}` });
+      const awaitingTab = user === TUTOR ? 'completed' : 'needs_action';
+      const expected = [...GROUPS[tabId], ...(awaitingTab === tabId ? ['s-awaiting'] : [])].sort();
+      assert.deepEqual([...document.querySelectorAll('tbody tr')].map((tr) => tr.dataset.sessionId).sort(), expected, `${user.id} ${focus}${extra}`);
+      assert.equal(document.querySelector(`tr[data-session-id="${focus}"]`).dataset.highlighted, 'true', focus);
+      assert.equal(document.querySelectorAll('tr[data-highlighted]').length, 1);
+      assert.deepEqual(scrolled, [focus]);
+      assert.ok(!text().includes('could not be found'));
+      await cleanup(); cleanup = null;
+    }
+  } finally {
+    window.HTMLElement.prototype.scrollIntoView = realScroll;
+  }
+});
+
+test('Sessions page: an unknown ?session= says so and shows the list as usual; the student name leads back to the profile', async () => {
+  const students = { 'GET /api/students/': [{ id: 'stu-1', full_name: 'Riya' }] };
+  // The Mentor role views its students' profiles (accounts.view_mentored_students).
+  const mentor = { ...MENTOR, permissions: [...MENTOR.permissions, 'accounts.view_mentored_students'] };
+  sessionsApi([session({ id: 's-up', title: 'Up', startIn: HOUR })], students);
+  await open('sessions', { user: mentor, path: '/sessions?student_id=stu-1&session=s-gone' });
+  assert.match(text(), /The session you opened could not be found in your list, so the full list is shown instead\./);
+  assert.deepEqual([...document.querySelectorAll('tbody tr')].map((tr) => tr.dataset.sessionId), ['s-up']);
+  assert.equal(document.querySelectorAll('tr[data-highlighted]').length, 0);
+  const back = [...document.querySelectorAll('a')].find((a) => a.textContent.trim() === 'Riya');
+  assert.ok(back, 'the student name is a link');
+  assert.equal(back.getAttribute('href'), '/students/stu-1?tab=sessions');
+  await cleanup(); cleanup = null;
+  // Without ?session= there is nothing to say; and whoever may not open student profiles gets the name as text.
+  sessionsApi([session({ id: 's-up', title: 'Up', startIn: HOUR })], students);
+  await open('sessions', { user: MENTOR, path: '/sessions?student_id=stu-1' });
+  assert.ok(!text().includes('could not be found'));
+  assert.equal(document.querySelectorAll('tr[data-highlighted]').length, 0);
+  assert.ok(text().includes('Sessions for Riya'));
+  assert.ok(![...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Riya'));
+});
+
+test('Sessions page: Back to Student Profile shows only on a student-filtered list, beside the name link, and leads to the profile Sessions tab', async () => {
+  const backLink = () => [...document.querySelectorAll('a')].find((a) => a.textContent.trim() === 'Back to Student Profile');
+  const students = { 'GET /api/students/': [{ id: 'stu-1', full_name: 'Riya' }] };
+  const mentor = { ...MENTOR, permissions: [...MENTOR.permissions, 'accounts.view_mentored_students'] };
+  const rows = [session({ id: 'b-up', title: 'Up', startIn: HOUR })];
+  // From the profile's arrow: the focused row is still highlighted, and the link sits beside the banner's name link.
+  sessionsApi(rows, students);
+  await open('profile-sessions', { sessions: rows, user: mentor });
+  assert.equal(backLink(), undefined, 'not on the profile itself');
+  await click(document.querySelector('a[aria-label="Open Up in Sessions"]'));
+  assert.equal(document.querySelector('tr[data-session-id="b-up"]').dataset.highlighted, 'true');
+  assert.equal(backLink()?.getAttribute('href'), '/students/stu-1?tab=sessions');
+  assert.equal([...document.querySelectorAll('a')].find((a) => a.textContent.trim() === 'Riya')?.getAttribute('href'), '/students/stu-1?tab=sessions');
+  await click(backLink());
+  assert.ok(document.querySelector('a[aria-label="Open Up in Sessions"]'), 'back on the profile Sessions tab');
+  assert.equal(backLink(), undefined);
+  await cleanup(); cleanup = null;
+  // The unfiltered list has no student to go back to.
+  sessionsApi(rows, students);
+  await open('sessions', { user: mentor, path: '/sessions' });
+  assert.equal(backLink(), undefined);
+  await cleanup(); cleanup = null;
+  // Whoever may not open student profiles (no STUDENT_VIEW, as for the name link) gets no link to one.
+  sessionsApi(rows, students);
+  await open('sessions', { user: MENTOR, path: '/sessions?student_id=stu-1' });
+  assert.equal(backLink(), undefined);
+  assert.ok(text().includes('Sessions for Riya'));
+});
+
+test('Exams tab: Back to Student Profile too, to the profile Exams tab -- the Sessions tab keeps its own; only on a student-filtered list', async () => {
+  const backLink = () => [...document.querySelectorAll('a')].find((a) => a.textContent.trim() === 'Back to Student Profile');
+  const switcher = (label) => [...document.querySelectorAll('a')].find((a) => a.textContent.trim() === label);
+  let router = null;
+  const onRouter = (r) => { router = r; };
+  const landed = () => {
+    assert.ok(document.querySelector('[data-testid="profile-stand-in"]'), 'on the student profile');
+    return `${router.state.location.pathname}${router.state.location.search}`;
+  };
+  const api = {
+    'GET /api/students/': [{ id: 'stu-1', full_name: 'Riya' }],
+    'GET /api/exams/': { exams: [] },
+    'GET /api/additional-exams/': { additional_exams: [] },
+  };
+  const admin = { ...ADMIN, permissions: [...ADMIN.permissions, 'accounts.view_all_exams', 'accounts.view_all_students'] };
+  // Sessions -> Exams through the switcher: each tab's link returns to its own profile tab, for the same student.
+  sessionsApi([], api);
+  await open('student-pages', { user: admin, path: '/sessions?student_id=stu-1', onRouter });
+  assert.equal(backLink()?.getAttribute('href'), '/students/stu-1?tab=sessions');
+  await click(switcher('Exams'));
+  assert.ok(text().includes('Exams for Riya'), 'the Exams tab, filtered on the same student');
+  assert.equal(backLink()?.getAttribute('href'), '/students/stu-1?tab=exams');
+  await click(backLink());
+  assert.equal(landed(), '/students/stu-1?tab=exams');
+  await cleanup(); cleanup = null;
+  // Exams -> Sessions, then back: the profile's Sessions tab.
+  sessionsApi([], api);
+  await open('student-pages', { user: admin, path: '/exams?student_id=stu-1', onRouter });
+  await click(switcher('Sessions'));
+  assert.ok(text().includes('Sessions for Riya'));
+  await click(backLink());
+  assert.equal(landed(), '/students/stu-1?tab=sessions');
+  await cleanup(); cleanup = null;
+  // No student filter: no link.
+  sessionsApi([], api);
+  await open('student-pages', { user: admin, path: '/exams' });
+  assert.equal(backLink(), undefined);
+  await cleanup(); cleanup = null;
+  // Whoever may not open student profiles gets no link to one.
+  sessionsApi([], api);
+  await open('student-pages', { user: { ...ADMIN, permissions: [...ADMIN.permissions, 'accounts.view_all_exams'] }, path: '/exams?student_id=stu-1' });
+  assert.ok(text().includes('Exams for Riya'));
+  assert.equal(backLink(), undefined);
+});
+
+// The Sessions table's Meeting cell for the row `id`, and the links and buttons in it.
+const meetingCell = (id) => {
+  const column = [...document.querySelectorAll('thead th')].findIndex((th) => th.textContent.trim() === 'Meeting');
+  assert.ok(column >= 0, 'a Meeting column');
+  return document.querySelector(`tr[data-session-id="${id}"]`).children[column];
+};
+const cellOffers = (cell) => [...cell.querySelectorAll('a, button')].map((el) => el.textContent.trim());
+
+test("Role rule: Start Session is its assigned tutor's alone; the mentor and administrators only ever join, in the same window", () => {
+  const now = Date.now();
+  const TEACHING_ADMIN = { ...ADMIN, id: 't-a' };  // an administrator who is also the class's assigned tutor
+  // [its tutor, the mentor, an administrator, another tutor, an administrator teaching it]
+  const all = (row, when = now) => [TUTOR, MENTOR, ADMIN, OTHER_TUTOR, TEACHING_ADMIN].map((user) => hub.sessionRoleAction(row, user, when));
+  assert.deepEqual(all(session({ startIn: 10 * MIN })), ['not_open', 'not_open', 'not_open', null, 'not_open']);
+  const edge = session({ startIn: 5 * MIN });
+  const opens = new Date(edge.start_opens_at).getTime();
+  assert.deepEqual(all(edge, opens - 1), ['not_open', 'not_open', 'not_open', null, 'not_open']);
+  assert.deepEqual(all(edge, opens), ['start', 'join', 'join', null, 'start']);
+  assert.deepEqual(all(session({ startIn: -10 * MIN })), ['start', 'join', 'join', null, 'start']);  // under way, nobody started it
+  assert.deepEqual(all(started(-10 * MIN)), ['continue', 'join', 'join', null, 'continue']);
+  for (const row of [
+    started(-3 * HOUR),
+    started(-10 * MIN, { completed_at: at(-MIN) }),
+    started(-11 * HOUR, { status: 'attended', completed_at: at(-9 * HOUR) }),
+    session({ startIn: 3 * MIN, status: 'cancelled' }),
+    session({ startIn: -13 * HOUR, status: 'not_conducted', outcome_reason: 'STUDENT_NO_SHOW', outcome_kind: 'no_show' }),
+    session({ startIn: -7 * HOUR }),
+  ]) {
+    assert.deepEqual(all(row), [null, null, null, null, null], JSON.stringify(row));
+  }
+});
+
+test('Sessions page: Start Session only for its assigned tutor; the mentor and administrators get Join Meet in the same window, never Start', async () => {
+  const rows = [
+    session({ id: 'm-soon', title: 'Soon', startIn: 10 * MIN }),
+    session({ id: 'm-window', title: 'Window', startIn: 3 * MIN }),
+    started(-10 * MIN, { id: 'm-live', title: 'Live' }),
+  ];
+  const expected = {
+    tutor: { 'm-soon': [], 'm-window': ['Start Session'], 'm-live': ['Join Meet', 'Complete Session'] },
+    staff: { 'm-soon': [], 'm-window': ['Join Meet'], 'm-live': ['Join Meet'] },
+    other: { 'm-soon': [], 'm-window': [], 'm-live': [] },
+  };
+  for (const [user, who] of [[TUTOR, 'tutor'], [MENTOR, 'staff'], [ADMIN, 'staff'], [OTHER_TUTOR, 'other']]) {
+    sessionsApi(rows);
+    await open('sessions', { user, path: '/sessions?tab=upcoming' });
+    for (const row of rows) {
+      assert.deepEqual(cellOffers(meetingCell(row.id)), expected[who][row.id], `${user.id} ${row.title}`);
+    }
+    const soon = meetingCell('m-soon').textContent.trim();
+    if (who === 'tutor') assert.match(soon, /^Start opens \d/);
+    else if (who === 'staff') assert.match(soon, /^Join opens \d/);
+    else assert.equal(soon, '—');
+    if (who === 'staff') {
+      for (const id of ['m-window', 'm-live']) {
+        const join = meetingCell(id).querySelector('a');
+        assert.equal(join.getAttribute('href'), MEET);
+        assert.equal(join.getAttribute('target'), '_blank');
+      }
+    }
+    assert.equal(buttons('Start Session').length, who === 'tutor' ? 1 : 0, user.id);
+    await cleanup(); cleanup = null;
+  }
+});
+
+test('Sessions page: completed, attended, cancelled and not-conducted classes offer nobody Start Session or Join Meet', async () => {
+  const rows = [
+    started(-10 * MIN, { id: 'x-done', title: 'Done early', completed_at: at(-MIN), completed_by_profile: TUTOR_PROFILE }),
+    started(-11 * HOUR, { id: 'x-attended', title: 'Taught', status: 'attended', completed_at: at(-9 * HOUR) }),
+    session({ id: 'x-cancelled', title: 'Called off', startIn: 3 * MIN, status: 'cancelled' }),  // in what was its window
+    session({ id: 'x-nc', title: 'Not held', startIn: -13 * HOUR, status: 'not_conducted', outcome_reason: 'TUTOR_ABSENT', outcome_kind: 'not_conducted' }),
+  ];
+  for (const user of [TUTOR, MENTOR, ADMIN]) {
+    for (const tab of ['needs_action', 'completed', 'not_conducted', 'cancelled']) {
+      sessionsApi(rows);
+      await open('sessions', { user, path: `/sessions?tab=${tab}` });
+      assert.equal(buttons('Start Session').length, 0, `${user.id} ${tab}`);
+      assert.ok(![...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Join Meet'), `${user.id} ${tab}`);
+      if (tab === 'cancelled') assert.equal(meetingCell('x-cancelled').textContent.trim(), '—');
+      await cleanup(); cleanup = null;
+    }
+  }
+});
+
+test('Profile → Sessions page: a class offers each role the same step on both pages', async () => {
+  const rows = [session({ id: 'c-window', title: 'Window', startIn: 3 * MIN }), started(-10 * MIN, { id: 'c-live', title: 'Live' })];
+  // Its tutor: Start in Sessions leads to its row, where Start Session is; Continue Session to Join Meet + Complete Session.
+  sessionsApi(rows);
+  await open('profile-sessions', { sessions: rows, user: TUTOR });
+  await click(document.querySelector('a[aria-label="Start in Sessions: Window"]'));
+  assert.equal(document.querySelector('tr[data-session-id="c-window"]').dataset.highlighted, 'true');
+  assert.deepEqual(cellOffers(meetingCell('c-window')), ['Start Session']);
+  assert.deepEqual(cellOffers(meetingCell('c-live')), ['Join Meet', 'Complete Session']);
+  await cleanup(); cleanup = null;
+  // The mentor and an administrator: Join Meet on the profile, Join Meet on the Sessions page -- never Start Session.
+  for (const user of [MENTOR, ADMIN]) {
+    sessionsApi(rows);
+    await open('profile-sessions', { sessions: rows, user });
+    assert.deepEqual(offers('Window'), ['Join Meet']);
+    assert.deepEqual(offers('Live'), ['Join Meet']);
+    await click(document.querySelector('a[aria-label="Open Window in Sessions"]'));
+    assert.equal(document.querySelector('tr[data-session-id="c-window"]').dataset.highlighted, 'true');
+    assert.deepEqual(cellOffers(meetingCell('c-window')), ['Join Meet']);
+    assert.deepEqual(cellOffers(meetingCell('c-live')), ['Join Meet']);
+    assert.equal(buttons('Start Session').length, 0, user.id);
+    await cleanup(); cleanup = null;
+  }
+});
+
+test('Mark Attended saves the attendance first, then uploads its files; a failed file leaves the attendance saved', async () => {
+  const row = started(-10 * 60 * 1000, { completed_at: at(-60 * 1000), completed_by_profile: TUTOR_PROFILE });
+  const order = [];
+  serve({ 'GET /api/students/': [], 'GET /api/sessions/': { sessions: [row] } });
+  const fallback = globalThis.__sessionsApi.handler;
+  globalThis.__sessionsApi.handler = async (entry) => {
+    if (entry.method === 'PUT' && entry.url === '/api/sessions/') { order.push(`PUT ${entry.data.status}`); return { data: { success: true } }; }
+    if (entry.method === 'POST' && entry.url === `/api/sessions/${row.id}/files/recording/`) {
+      order.push('POST recording');
+      throw Object.assign(new Error('HTTP 500'), { response: { status: 500, data: { error: 'Storage is unavailable' } } });
+    }
+    return fallback(entry);
+  };
+  await open('sessions', { user: MENTOR, path: '/sessions?tab=needs_action' });
+  const [attend] = (await rowActions()).filter((item) => item.label === 'Mark Attended');
+  await click(attend.el);
+  // The recording as an upload.
+  await click([...document.querySelectorAll('[role="tab"]')].find((el) => el.textContent.trim() === 'Upload File'));
+  const file = new File(['%PDF-rec'], 'rec.pdf', { type: 'application/pdf' });
+  const picker = document.querySelector('input[type="file"]');
+  Object.defineProperty(picker, 'files', { configurable: true, value: [file] });
+  await act(async () => picker.dispatchEvent(new window.Event('change', { bubbles: true })));
+  await settle();
+  await click(buttons('Mark Attended').find((el) => el.type === 'submit'));
+  assert.deepEqual(order, ['PUT ATTENDED', 'POST recording']);
+  assert.ok(text().includes('Marked attended, but this file could not be uploaded: Recording (Storage is unavailable). Add it from Edit Resource Links.'), text());
+  assert.equal(buttons('Close').length >= 1, true);
+  assert.equal(buttons('Mark Attended').filter((el) => el.type === 'submit').length, 0, 'the attendance is not offered again');
 });
 
 test('Record Outcome: a reason from the list, Other only with its note, posted as chosen', async () => {
@@ -337,6 +985,7 @@ test('Learn: Upcoming and Past, each class labelled for the student', async () =
   const rows = [
     session({ id: 'l-0', title: 'Next', startIn: 24 * HOUR }),
     started(-3 * HOUR, { id: 'l-1', title: 'Started' }),
+    started(-5 * HOUR, { id: 'l-6', title: 'Done early', completed_at: at(-4.5 * HOUR) }),
     session({ id: 'l-2', title: 'Unstarted', startIn: -7 * HOUR }),
     session({ id: 'l-3', title: 'Missed one', startIn: -13 * HOUR, status: 'not_conducted', outcome_kind: 'no_show' }),
     session({ id: 'l-4', title: 'Not held one', startIn: -15 * HOUR, status: 'not_conducted', outcome_kind: 'not_conducted' }),
@@ -346,8 +995,115 @@ test('Learn: Upcoming and Past, each class labelled for the student', async () =
   await open('learn-sessions', { sessions: rows });
   assert.ok(text().includes('Next') && !text().includes('Unstarted'), text());
   await tab('Past');
-  for (const words of ['Notes pending', 'Awaiting update', 'Missed', 'Not held']) assert.ok(text().includes(words), words);
+  for (const words of ['Awaiting update', 'Completed', 'Missed', 'Not held']) assert.ok(text().includes(words), words);
   assert.ok(!text().includes('Called off'));
+});
+
+// ------------------------------------------------- New Session: plan details
+// "View plan details" shows the student's own tuition plan PDF (GET /api/sales/students/<id>/plan/pdf/) over the
+// drawer -- never a Drive folder -- and an empty state when no quoted plan is in their quota.
+const STUDENTS = [
+  { id: 'stu-1', full_name: 'Riya', student_code: 'EDP1', total_class_quota: 10, tutor_profile: TUTOR_PROFILE, timezone: 'Asia/Kolkata' },
+  { id: 'stu-2', full_name: 'Arjun', student_code: 'EDP2', total_class_quota: 10, tutor_profile: TUTOR_PROFILE, timezone: 'Asia/Dubai' },
+];
+const planUrl = (id) => `/api/sales/students/${id}/plan/pdf/`;
+const refused = (status, body) => Object.assign(new Error(`HTTP ${status}`), { response: { status, data: body } });
+// Each student's answer: the text of their PDF, or a refusal to throw.
+const servePlans = (plans) => {
+  serve({ 'GET /api/students/': STUDENTS, 'GET /api/sessions/': { sessions: [] } });
+  const fallback = globalThis.__sessionsApi.handler;
+  globalThis.__sessionsApi.handler = async (entry) => {
+    const id = entry.method === 'GET' && Object.keys(plans).find((key) => entry.url === planUrl(key));
+    if (!id) return fallback(entry);
+    if (plans[id] instanceof Error) throw plans[id];
+    return { data: new Blob([plans[id]], { type: 'application/pdf' }) };
+  };
+};
+// The PDFs the preview was given, in memory as the page holds them.
+async function previewingPdfs(run) {
+  const shown = [];
+  const { createObjectURL, revokeObjectURL } = URL;
+  URL.createObjectURL = (blob) => { shown.push(blob); return `blob:plan/${shown.length}`; };
+  URL.revokeObjectURL = () => {};
+  try { await run(shown); } finally { Object.assign(URL, { createObjectURL, revokeObjectURL }); }
+}
+const dialogs = () => [...document.querySelectorAll('[role="dialog"]')];
+const dialogTitled = (title) => dialogs().find((el) => el.querySelector('h2')?.textContent.trim() === title);
+const openDrawer = async (user, studentId) => {
+  await open('sessions', { user, path: `/sessions?student_id=${studentId}` });
+  await click(buttons('New Session')[0]);
+  assert.ok(dialogTitled('New Session'), 'the New Session drawer opens');
+};
+
+test('New Session: View plan details opens the student’s own plan PDF over the drawer, which keeps what was entered', async () => {
+  await previewingPdfs(async (shown) => {
+    servePlans({ 'stu-1': '%PDF-riya', 'stu-2': '%PDF-arjun' });
+    await openDrawer(MENTOR, 'stu-1');
+    const drawer = dialogTitled('New Session');
+    assert.equal(drawer.querySelector('a[href*="drive.google"]'), null, 'no Drive link');
+    assert.ok(!text().includes('in Drive'));
+    await type(document.getElementById('session-title'), 'Fractions revision');
+    await click(buttons('View plan details')[0]);
+    assert.deepEqual(calls('GET', planUrl('stu-1')).map((entry) => entry.params), [{ disposition: 'inline' }]);
+    assert.equal(calls('GET', planUrl('stu-2')).length, 0);
+    const preview = dialogTitled('PDF preview');
+    assert.ok(preview, 'the PDF opens in the preview dialog');
+    assert.equal(preview.querySelector('iframe').getAttribute('src'), 'blob:plan/1');
+    assert.equal(await shown[0].text(), '%PDF-riya');
+    await click([...preview.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Close'));
+    assert.equal(dialogTitled('PDF preview'), undefined, 'the preview closes');
+    assert.ok(dialogTitled('New Session'), 'the drawer stays open');
+    assert.equal(document.getElementById('session-title').value, 'Fractions revision', 'what was entered is kept');
+  });
+});
+
+test('New Session: each student opens their own plan PDF', async () => {
+  await previewingPdfs(async (shown) => {
+    servePlans({ 'stu-1': '%PDF-riya', 'stu-2': '%PDF-arjun' });
+    await openDrawer(ADMIN, 'stu-2');
+    await click(buttons('View plan details')[0]);
+    assert.equal(calls('GET', planUrl('stu-1')).length, 0);
+    assert.equal(calls('GET', planUrl('stu-2')).length, 1);
+    assert.equal(await shown[0].text(), '%PDF-arjun');
+  });
+});
+
+test('New Session: a student with no quoted plan gets an empty state, never another document', async () => {
+  await previewingPdfs(async (shown) => {
+    servePlans({ 'stu-1': refused(404, { error: 'NO_PLAN_PDF', message: 'This student has no tuition plan PDF.' }) });
+    await openDrawer(MENTOR, 'stu-1');
+    await type(document.getElementById('session-title'), 'Kept title');
+    await click(buttons('View plan details')[0]);
+    const empty = dialogTitled('Plan details');
+    assert.ok(empty, 'an empty state opens');
+    assert.match(empty.textContent, /No plan PDF for this student/);
+    assert.equal(document.querySelector('iframe'), null, 'no document is shown');
+    assert.equal(shown.length, 0);
+    assert.equal(dialogTitled('PDF preview'), undefined);
+    await click([...empty.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Close'));
+    assert.equal(dialogTitled('Plan details'), undefined);
+    assert.ok(dialogTitled('New Session'));
+    assert.equal(document.getElementById('session-title').value, 'Kept title');
+  });
+});
+
+test('New Session: a plan PDF that cannot be fetched says why, and offers Try again only when it can help', async () => {
+  await previewingPdfs(async () => {
+    servePlans({ 'stu-1': refused(404, { error: 'NOT_FOUND', message: 'No such student among yours.' }) });
+    await openDrawer(MENTOR, 'stu-1');
+    await click(buttons('View plan details')[0]);
+    let problem = dialogTitled('Plan details');
+    assert.match(problem.textContent, /This student is not among yours\./);
+    assert.ok(!problem.textContent.includes('No plan PDF'));
+    assert.equal(buttons('Try again').length, 0);
+    await click([...problem.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Close'));
+    // A connection that failed can be tried again.
+    globalThis.__sessionsApi.handler = async () => { throw new Error('Network Error'); };
+    await click(buttons('View plan details')[0]);
+    problem = dialogTitled('Plan details');
+    assert.match(problem.textContent, /Could not reach the server/);
+    assert.equal(buttons('Try again').length, 1);
+  });
 });
 
 // ---------------------------------------------------------------------- run

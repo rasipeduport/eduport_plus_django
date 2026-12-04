@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  BanknoteIcon, CircleCheckIcon, ClockIcon, CreditCardIcon, DownloadIcon, EyeIcon, HistoryIcon, HourglassIcon, PlusIcon,
-  RepeatIcon, ShoppingBagIcon, WalletIcon, ZapIcon,
+  BanknoteIcon, CircleCheckIcon, ClockIcon, CreditCardIcon, DownloadIcon, ExternalLinkIcon, EyeIcon, HistoryIcon, HourglassIcon,
+  PlusIcon, RepeatIcon, ShoppingBagIcon, WalletIcon, ZapIcon,
 } from 'lucide-react';
 
 import api from '@/lib/api';
@@ -94,7 +94,7 @@ export function StudentFinance({ studentId }) {
     <AdditionalHoursCard studentId={studentId} group={group} />
     <div className="grid min-w-0 gap-6 lg:grid-cols-3">
       <div className="flex min-w-0 flex-col gap-6 lg:col-span-2">
-        <FinancePaymentHistory studentId={studentId} purchases={overview.purchases} group={group} />
+        <FinancePaymentHistory studentId={studentId} purchases={overview.purchases} imported={overview.imported_history ?? null} group={group} />
         <div ref={autopayRef} className="scroll-mt-6"><AutopayAgreements agreements={overview.autopay} /></div>
       </div>
       {/* What is owed and what to do about it come first on a phone. */}
@@ -151,33 +151,60 @@ function PurchaseStatus({ row }) {
 
 const planOf = (row) => (row.plan_type ? `${row.syllabus} · ${quotePlanLabel(row)}` : '—');
 
+/**
+ * A prefilled student's payments from before Eduport Plus (backend student_finance `imported_history`), listed beside
+ * the purchases so they can be found -- read-only, and never presented as a purchase: no quote or plan ever existed.
+ */
+const importedEntry = (history) => ({ ...history, id: `imported-history-${history.sale_id}`, imported: true });
+const importedSpan = (row) => (row.first_payment_date
+  ? `${formatDate(row.first_payment_date)} – ${formatDate(row.last_payment_date)}` : null);
+const importedPlan = (row) => `${row.payments} ${row.payments === 1 ? 'payment' : 'payments'} imported from the source sheets; not a purchase`;
+
+function ImportedType({ row }) {
+  return <span className="flex flex-col items-start gap-1">
+    <Badge variant="outline">Imported history</Badge>
+    <span className="text-muted-foreground text-xs">Before Eduport Plus{importedSpan(row) ? ` · ${importedSpan(row)}` : ''}</span>
+  </span>;
+}
+
+const ImportedStatus = () => <Badge variant="outline">Imported · read-only</Badge>;
+
 function PurchasesOverview({ overview, onAdd, onOpen }) {
+  const rows = overview.imported_history ? [...overview.purchases, importedEntry(overview.imported_history)] : overview.purchases;
   const columns = [
-    { key: 'type', header: 'Purchase type', className: 'whitespace-normal', cell: (row) => <PurchaseType row={row} /> },
-    { key: 'reference', header: 'Reference', cell: (row) => row.quote_reference ?? '—' },
-    { key: 'plan', header: 'Plan / package', className: 'min-w-48 whitespace-normal', cell: planOf },
+    { key: 'type', header: 'Purchase type', className: 'whitespace-normal', cell: (row) => (row.imported ? <ImportedType row={row} /> : <PurchaseType row={row} />) },
+    { key: 'reference', header: 'Reference', cell: (row) => (row.imported ? 'Source sheets' : row.quote_reference ?? '—') },
+    { key: 'plan', header: 'Plan / package', className: 'min-w-48 whitespace-normal', cell: (row) => (row.imported ? importedPlan(row) : planOf(row)) },
     { key: 'classes', header: 'Classes', cell: (row) => row.classes ?? '—' },
-    { key: 'total', header: 'Total', cell: (row) => wholeAed(row.package_amount) },
-    { key: 'paid', header: 'Paid', cell: (row) => wholeAed(row.paid_amount) },
-    { key: 'pending', header: 'Pending', cell: (row) => wholeAed(row.outstanding_amount) },
-    { key: 'status', header: 'Payment status', cell: (row) => <PurchaseStatus row={row} /> },
-    { key: 'actions', header: { srOnly: 'Actions' }, cell: (row) => <Button size="sm" variant="outline" onClick={() => onOpen(row.id)}><EyeIcon />View details</Button> },
+    { key: 'total', header: 'Total', cell: (row) => wholeAed(row.imported ? row.amount : row.package_amount) },
+    { key: 'paid', header: 'Paid', cell: (row) => wholeAed(row.imported ? row.amount : row.paid_amount) },
+    { key: 'pending', header: 'Pending', cell: (row) => (row.imported ? '—' : wholeAed(row.outstanding_amount)) },
+    { key: 'status', header: 'Payment status', cell: (row) => (row.imported ? <ImportedStatus /> : <PurchaseStatus row={row} />) },
+    { key: 'actions', header: { srOnly: 'Actions' }, cell: (row) => (row.imported
+      ? <span className="text-muted-foreground block max-w-28 text-xs whitespace-normal">Listed in Payment history</span>
+      : <Button size="sm" variant="outline" onClick={() => onOpen(row.id)}><EyeIcon />View details</Button>) },
   ];
   return <WorkspaceCard icon={CreditCardIcon} title="Purchases overview"
     action={<Button size="sm" onClick={onAdd} disabled={!overview.can_add}><PlusIcon />New purchase</Button>}>
     {overview.blockers.map((blocker) => <Notice key={`${blocker.code}:${blocker.sale_id}`}>{blocker.message}</Notice>)}
     <p className="text-muted-foreground text-sm">{overview.student.full_name} · {overview.student.student_code} · {overview.account.reference}. Each purchase is its own sale on this account; adding one never changes an earlier purchase or its payments.</p>
-    <ResponsiveList label="Purchases" columns={columns} rows={overview.purchases} minTableWidth={900}
-      renderCard={(row) => <article className="flex flex-col gap-2 rounded-lg border p-3 text-sm">
+    <ResponsiveList label="Purchases" columns={columns} rows={rows} minTableWidth={900}
+      renderCard={(row) => (row.imported ? <article className="flex flex-col gap-2 rounded-lg border border-dashed p-3 text-sm">
+        <div className="flex flex-wrap items-start justify-between gap-2"><ImportedType row={row} /><ImportedStatus /></div>
+        <p className="font-medium">{importedPlan(row)}</p>
+        <p className="text-muted-foreground">{row.classes} classes · Paid {wholeAed(row.amount)} · Listed in Payment history</p>
+      </article> : <article className="flex flex-col gap-2 rounded-lg border p-3 text-sm">
         <div className="flex flex-wrap items-start justify-between gap-2"><PurchaseType row={row} /><PurchaseStatus row={row} /></div>
         <p className="font-medium">{row.quote_reference ?? '—'} · {planOf(row)}</p>
         <p className="text-muted-foreground">{row.classes} classes · Total {wholeAed(row.package_amount)} · Paid {wholeAed(row.paid_amount)} · Pending {wholeAed(row.outstanding_amount)}</p>
         <div><Button size="sm" variant="outline" onClick={() => onOpen(row.id)}><EyeIcon />View details</Button></div>
-      </article>} />
+      </article>)} />
   </WorkspaceCard>;
 }
 
-const recordedBy = (row) => (row.collection_source === 'AUTOPAY' ? 'Automatic collection' : `Recorded by ${row.recorded_by.name}`);
+// A prefilled student's earlier payment, imported from the source sheet with its screenshot link (backend students.legacy_import).
+const recordedBy = (row) => (row.collection_source === 'AUTOPAY' ? 'Automatic collection'
+  : row.imported ? `Imported from the ${row.imported.source.toLowerCase()} by ${row.recorded_by.name}` : `Recorded by ${row.recorded_by.name}`);
 
 /**
  * When a payment happened -- a Stripe payment's verification, or the day a
@@ -196,7 +223,7 @@ function PaymentStatus({ row }) {
   return <Badge variant={row.status === 'SUCCEEDED' ? 'success' : row.status === 'PENDING' ? 'warning' : 'outline'}>{label}</Badge>;
 }
 
-function FinancePaymentHistory({ studentId, purchases, group }) {
+function FinancePaymentHistory({ studentId, purchases, imported = null, group }) {
   const reloadKey = group?.key ?? 0;
   const settled = group?.settled;
   useRefreshPart(group, 'history');
@@ -221,7 +248,9 @@ function FinancePaymentHistory({ studentId, purchases, group }) {
 
   const filter = (key) => (value) => { setFilters((current) => ({ ...current, [key]: value })); setPage(1); };
   const receipt = (row, label = null) => (row.proof_url ? <Button variant="outline" size={label ? 'sm' : 'icon'} onClick={() => files.download(row.proof_url, row.proof_name)}
-    disabled={Boolean(files.pending)} aria-label={`Download receipt ${row.proof_name}`}><DownloadIcon />{label}</Button> : '—');
+    disabled={Boolean(files.pending)} aria-label={`Download receipt ${row.proof_name}`}><DownloadIcon />{label}</Button>
+    : row.imported?.evidence_url ? <Button variant="outline" size={label ? 'sm' : 'icon'} asChild><a href={row.imported.evidence_url} target="_blank"
+      rel="noopener noreferrer" aria-label="Open the payment screenshot (imported)"><ExternalLinkIcon />{label}</a></Button> : '—');
   const columns = [
     { key: 'date', header: 'Date and time', className: 'whitespace-normal', cell: (row) => <PaidAt row={row} /> },
     { key: 'type', header: 'Payment type', className: 'whitespace-normal', cell: (row) => <span>{PAYMENT_TYPES[row.payment_type] ?? row.payment_type}<span className="text-muted-foreground block text-xs">{row.purchase_reference ?? '—'}</span></span> },
@@ -236,7 +265,8 @@ function FinancePaymentHistory({ studentId, purchases, group }) {
   return <WorkspaceCard icon={HistoryIcon} title="Payment history">
     <ListToolbar active={active} onClear={() => { setFilters(NO_FILTERS); setPage(1); }}>
       <FilterSelect label="Purchase" placeholder="All purchases" value={filters.sale} onChange={filter('sale')}
-        options={purchases.map((row) => ({ value: row.id, label: `${row.quote_reference ?? '—'} · ${PURCHASE_KINDS[row.kind] ?? row.kind}` }))} />
+        options={[...purchases.map((row) => ({ value: row.id, label: `${row.quote_reference ?? '—'} · ${PURCHASE_KINDS[row.kind] ?? row.kind}` })),
+          ...(imported ? [{ value: imported.sale_id, label: 'Imported history · before Eduport Plus' }] : [])]} />
       <FilterSelect label="Status" placeholder="All statuses" value={filters.status} onChange={filter('status')} options={PAYMENT_STATUSES} />
       <FilterSelect label="Method" placeholder="All methods" value={filters.method} onChange={filter('method')} options={PAYMENT_METHODS} />
     </ListToolbar>
@@ -248,7 +278,7 @@ function FinancePaymentHistory({ studentId, purchases, group }) {
           <p>{PAYMENT_TYPES[row.payment_type] ?? row.payment_type} · {row.purchase_reference ?? '—'} · {row.method_label}</p>
           <p className="text-muted-foreground"><PaidAt row={row} /></p>
           <p className="text-muted-foreground break-all">{referenceOf(row) || 'No reference'}</p>
-          {row.proof_url ? <div>{receipt(row, 'Receipt')}</div> : null}
+          {row.proof_url || row.imported?.evidence_url ? <div>{receipt(row, row.proof_url ? 'Receipt' : 'Screenshot')}</div> : null}
         </article>} />
       : <p className="text-muted-foreground text-sm">{active ? 'No payments match these filters.' : 'No payments yet.'}</p>}
     {data && data.count > HISTORY_PAGE_SIZE ? <Pagination page={data.page} pageSize={data.page_size} total={data.count} onPageChange={setPage} pending={pending} /> : null}

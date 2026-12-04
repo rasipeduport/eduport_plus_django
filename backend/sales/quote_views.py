@@ -141,6 +141,29 @@ class QuotePdfView(SyllabusPdfView, APIView):
         return quote_pdf_response(request, quote)
 
 
+class StudentPlanPdfView(SyllabusPdfView, APIView):
+    """
+    GET /api/sales/students/<id>/plan/pdf/[?disposition=inline]: the student's tuition plan PDF
+    (sales.student_plan): the quote of the plan in their quota, drawn from the quote alone, as it was issued.
+    For whoever may schedule the student's sessions (the Hub's New Session drawer): create_session, with the
+    student in their sessions scope. 404 NO_PLAN_PDF when no quoted plan is in the student's quota.
+    """
+    permission_classes = [IsAuthenticated, HasAppPermission('accounts.create_session')]
+
+    def get(self, request, pk, *args, **kwargs):
+        from core.querysets import reaches
+        from students.models import Student
+        from .student_plan import current_plan_purchase
+        student = Student.objects.filter(pk=pk).first()
+        if student is None or not reaches('sessions', request.user, student, request):
+            return _error('NOT_FOUND', 'No such student among yours.', status.HTTP_404_NOT_FOUND)
+        purchase = current_plan_purchase(student)
+        if purchase is None:
+            return _error('NO_PLAN_PDF', 'This student has no tuition plan PDF: no quoted plan is in their class quota.',
+                          status.HTTP_404_NOT_FOUND)
+        return quote_pdf_response(request, purchase.quote)
+
+
 class QuoteCancelView(APIView):
     """POST /api/sales/quotes/<id>/cancel/ {"reason"}: an issued quote withdrawn by an administrator."""
     permission_classes = [IsAuthenticated, HasAppPermission(quotes.MANAGE_QUOTES)]

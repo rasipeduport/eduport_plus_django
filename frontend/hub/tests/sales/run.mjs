@@ -2708,7 +2708,8 @@ test('Unquoted token with a pending Stripe link waits for payment and offers no 
     await open(paymentPath, PAYMENT_BDE);
     await waitForAmount();
     assert.match(cardText('Token reservation – TOK000009'), new RegExp(`Token paymentAwaiting token payment · ${status}`));
-    assert.match(bodyText(), /Awaiting payment.*AED 100 · Token reservation/);
+    assert.match(bodyText(), /Awaiting payment.*AED 100Token reservation/);
+    assert.match(bodyText(), url ? /Awaiting paymentPayment link is ready for the parent\.Pending/ : /Awaiting paymentThe Stripe payment link is being prepared\.Pending/);
     assert.ok(button('Copy payment link'));
     for (const row of TUITION_ROWS) assert.equal(bodyText().includes(row), false, `no tuition total "${row}" before a plan`);
     assert.equal(link('Choose tuition plan'), undefined);
@@ -3127,7 +3128,7 @@ test('After enrollment the enquiry keeps the sale and its history but collects n
   await open(paymentPath, PAYMENT_BDE);
   assert.match(bodyText(), /Outstanding balanceAED 200.*Enrollment complete\. Payment records remain available here; further payments are collected by the student’s mentor or an administrator from the student’s Finance tab/);
   assert.match(bodyText(), /Payment history/);
-  for (const label of ['Generate Stripe payment link', 'Confirm received payment', 'Copy payment link', 'Expire unpaid link']) {
+  for (const label of ['Generate Stripe payment link', 'Confirm received payment', 'Copy payment link', 'Expire link']) {
     assert.equal(Boolean(button(label)), false, `${label} is not offered after enrollment`);
   }
   assert.equal(/Collect (remaining balance|initial tuition)|Awaiting payment/.test(bodyText()), false);
@@ -3297,7 +3298,7 @@ test('A mentor adds a purchase from the Finance tab as a new sale, then collects
   assert.deepEqual(Object.keys(linked).sort(), ['classes', 'request_id']);
   assert.equal(linked.classes, '10');
   assert.match(bodyText(), /Awaiting payment/);
-  await click(button('Expire unpaid link'));
+  await click(button('Expire link'));
   assert.equal(expired, true);
   assert.equal(calls('POST', `/api/sales/payments/link-1/expire/`).length, 0, 'never the enquiry’s route');
   await click(button('Back to Finance'));
@@ -3741,6 +3742,34 @@ const submitForm =(id) => fire(document.getElementById(id), new window.Event('su
 const financeServe = (extra = {}) => ({
   [`GET /api/students/${PURCHASE_STUDENT}/profile/`]: studentProfile(), [`GET ${FINANCE}`]: financeOverview(),
   [`GET ${STUDENT_PAYMENTS}`]: paymentsPage([historyRow()]), [`GET ${HOURS}`]: hoursOverview(), ...extra,
+});
+
+test('A prefilled student’s imported history: listed read-only beside the purchases and in the payment history, never as a purchase', async () => {
+  const imported = { sale_id: 'imported-sale', payments: 2, tuition_payments: 1, classes: '79', amount: '2627', token_amount: '100',
+    first_payment_date: '2026-05-05', last_payment_date: '2026-05-24' };
+  const importedRow = historyRow({ id: 'imported-balance', sale_id: 'imported-sale', purchase_kind: 'HISTORICAL',
+    purchase_reference: 'Imported history · Token Balance Payment', payment_type: 'INITIAL', method: 'IMPORTED', method_label: 'Imported record · PG',
+    collection_source: 'IMPORTED', transaction_reference: '', proof_url: null, proof_name: '', amount: '2527', classes: '79', payment_date: '2026-05-24',
+    recorded_by: { id: 'admin', name: 'admin' }, imported: { source: 'Recurring sales sheet', source_file: 'recurring.csv', sheet_row: 20,
+      sales_type: 'Token Balance Payment', original_payment_type: 'PG', evidence_url: 'https://example.slack.com/files/U1/F1/receipt.pdf', flags: [] } });
+  const sales = [];
+  serve({
+    [`GET /api/students/${PURCHASE_STUDENT}/profile/`]: studentProfile(),
+    [`GET ${FINANCE}`]: financeOverview({ purchases: [], imported_history: imported,
+      summary: { ...financeOverview().summary, purchased_classes: '79', paid_classes: '79', total_amount: '2627', paid_amount: '2627' } }),
+    [`GET ${STUDENT_PAYMENTS}`]: ({ params }) => { sales.push(params?.sale ?? ''); return ok(paymentsPage([importedRow])); },
+  });
+  await open(financePath, BUYING_MENTOR);
+  assert.match(bodyText(), /Purchases overview.*Imported historyBefore Eduport Plus · .*Source sheets2 payments imported from the source sheets; not a purchase79AED 2,627AED 2,627—Imported · read-onlyListed in Payment history/);
+  assert.equal(Boolean(button('View details')), false, 'the imported history opens no purchase and offers nothing to collect');
+  assert.match(bodyText(), /Imported from the recurring sales sheet by admin.*Initial purchaseImported history · Token Balance Payment.*Imported record · PG/);
+  const screenshot = document.querySelector('a[aria-label="Open the payment screenshot (imported)"]');
+  assert.equal(screenshot?.getAttribute('href'), 'https://example.slack.com/files/U1/F1/receipt.pdf');
+  assert.equal(screenshot?.getAttribute('target'), '_blank');
+  // The payment history can be narrowed to the imported payments, like any purchase's.
+  await choose('Purchase', 'Imported history · before Eduport Plus');
+  await settle();
+  assert.equal(sales.at(-1), 'imported-sale');
 });
 
 test('Additional hours: on the Finance tab, apart from every tuition figure; an administrator adds hours after the API’s eligibility check', async () => {

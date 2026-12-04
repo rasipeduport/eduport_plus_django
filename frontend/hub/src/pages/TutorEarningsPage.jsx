@@ -47,7 +47,7 @@ const RATES = [
   { value: 'global', label: 'Global rate only' },
 ];
 
-/** "6 notes due, 1 report due, 2 being added": what is not counted yet across every tutor, or null. */
+/** "6 completion due, 1 report due, 2 being added": what is not counted yet across every tutor, or null. */
 function notCountedLine(counts) {
   const parts = Object.entries(counts || {})
     .filter(([, count]) => count > 0)

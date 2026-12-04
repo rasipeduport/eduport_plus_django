@@ -52,13 +52,10 @@ class LedgerWorld(EarningsWorld):
         return rates.start_pricing(self.admin, data)
 
     def completed(self, ago, hours=1, tutor=None):
-        """A class that started ``ago`` (and was started then) and lasted ``hours``, completed now by its tutor's notes."""
+        """A class that started ``ago`` (and was started then) and lasted ``hours``, completed now by its tutor and marked attended."""
         tutor = tutor or self.tutor
         session = self.make(-ago, hours=hours, started=True, tutor=tutor)
-        res = self.notes(tutor, session)
-        self.assertTrue(res.data['completed'], res.data)
-        session.refresh_from_db()
-        return session
+        return self.taught(session, tutor=tutor)
 
     def earnings(self, **filters):
         return EarningEntry.objects.filter(kind=EntryKind.EARNING, **filters)
@@ -207,16 +204,33 @@ class SyncTests(LedgerWorld):
         self.price()
         counted = self.completed(timedelta(days=1))
         staff_attended = self.make(-timedelta(days=2), started=True)
-        self.put(self.mentor, {'id': str(staff_attended.id), 'status': 'ATTENDED'})
+        self.attend(self.mentor, staff_attended)
         notes_due = self.make(-timedelta(days=3), started=True)
         not_started = self.make(-timedelta(days=4))
-        ledger.reconcile()
-        self.assertEqual(set(self.earnings().values_list('source_id', flat=True)), {counted.pk})
-        # Notes days later still count: the next run earns the class.
+        # The tutor's notes alone never complete a class, so they never earn it.
         self.notes(self.tutor, notes_due)
         ledger.reconcile()
-        self.assertEqual(set(self.earnings().values_list('source_id', flat=True)), {counted.pk, notes_due.pk})
+        self.assertEqual(set(self.earnings().values_list('source_id', flat=True)), {counted.pk})
+        # A completion and attendance days later still count: the next run earns the class.
+        self.taught(notes_due)
+        # Attended without its tutor's completion, it counts once its tutor completes it.
+        self.assertTrue(self.complete(self.tutor, staff_attended).data['completed'])
+        ledger.reconcile()
+        self.assertEqual(set(self.earnings().values_list('source_id', flat=True)), {counted.pk, notes_due.pk, staff_attended.pk})
         self.assertFalse(self.earnings(source_id=not_started.pk).exists())
+
+    def test_a_class_completed_and_attended_early_is_earned_only_after_its_scheduled_end(self):
+        # Complete Session and Mark Attended may both come before the scheduled end; the ledger still
+        # writes the earning only once the class's scheduled end has passed, at the rate and length as booked.
+        self.price()
+        session = self.taught(self.make(-timedelta(minutes=20), hours=1, started=True))
+        self.assertLess(session.completed_at, session.end_time)
+        ledger.reconcile()
+        self.assertFalse(self.earnings(source_id=session.pk).exists())
+        ledger.reconcile(now=session.end_time + timedelta(minutes=1))
+        earning = self.earnings().get(source_id=session.pk)
+        self.assertEqual(earning.units, Decimal('1'))
+        self.assertEqual(earning.class_end, session.end_time)
 
     @override_settings(TUTOR_EARNINGS_SYNC_ENABLED=False)
     def test_a_sync_switched_off_writes_nothing(self):

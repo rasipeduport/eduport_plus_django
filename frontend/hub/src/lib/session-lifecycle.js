@@ -1,16 +1,22 @@
-// Where a normal session stands -- Start Session, the completion its tutor's
-// notes make (whenever they come in after the class) and a recorded outcome
-// (backend sessions.lifecycle).
+// Where a normal session stands -- Start Session, its tutor's explicit Complete
+// Session, Mark Attended and a recorded outcome (backend sessions.lifecycle).
+// Notes are the tutor's own record of the class: they never complete it and
+// never change its attendance.
 // Every moment here is an instant from the API (UTC ISO), so the window is the
 // same whatever zone the device is in; only labels are formatted, in the zone
 // the Sessions table already reads in. The server decides every start,
-// completion and outcome -- this only says what to offer.
+// completion, attendance and outcome -- this only says what to offer.
+
+import { PERMISSIONS, can } from './access';
 
 const instant = (iso) => (iso ? new Date(iso).getTime() : NaN);
 const ms = (now) => (now instanceof Date ? now.getTime() : now);
+const statusOf = (session) => (session?.status || '').toLowerCase();
 
 // The backend's START_EARLY, read only when an answer lacks `start_opens_at`.
 const START_EARLY_MS = 5 * 60 * 1000;
+// The backend's ATTENDANCE_FALLBACK: without its tutor's completion, a class may be marked attended this long after its end.
+const ATTENDANCE_FALLBACK_MS = 60 * 60 * 1000;
 
 /** The first moment its tutor may start the session, as a Date: the API's `start_opens_at`. */
 export function startOpensAt(session) {
@@ -34,9 +40,10 @@ export function hasEnded(session, now) {
  * the same fields so the page moves on with its clock: 'upcoming' (not
  * started, not ended -- under way with nobody having started it included),
  * 'in_progress' (started, not ended), 'notes_due' (started, ended, its tutor's
- * completion not in), 'not_started' (ended with nobody having started it),
- * 'completed', 'not_conducted' (No-show / Not Conducted, as recorded) or
- * 'cancelled'.
+ * completion not in: "Awaiting Completion"), 'not_started' (ended with nobody
+ * having started it), 'completed' (its tutor's Complete Session -- awaiting
+ * attendance while scheduled, attended once attended), 'not_conducted'
+ * (No-show / Not Conducted, as recorded) or 'cancelled'.
  */
 export function classState(session, now) {
   const status = (session?.status || '').toLowerCase();
@@ -56,9 +63,47 @@ export function mayRecordOutcome(session, now) {
   return (state === 'notes_due' || state === 'not_started') && !session?.homework;
 }
 
-/** Whether it may still be cancelled: a scheduled class, until its scheduled end (then its outcome is recorded). */
+/**
+ * Whether it may still be cancelled: a scheduled class nobody has started, until its scheduled end. A started
+ * class is completed, attended, or -- once it ends -- recorded as its outcome instead.
+ */
 export function mayCancel(session, now) {
-  return (session?.status || '').toLowerCase() === 'scheduled' && !hasEnded(session, now);
+  return statusOf(session) === 'scheduled' && !session?.started_at && !hasEnded(session, now);
+}
+
+/**
+ * Whether its assigned tutor may complete it (Complete Session): once someone started it, any time -- before or
+ * after its scheduled end -- until it is completed; never a cancelled class or one recorded as not conducted. A class
+ * attended without its tutor's completion may still be completed.
+ */
+export function mayComplete(session) {
+  const status = statusOf(session);
+  return (status === 'scheduled' || status === 'attended') && Boolean(session?.started_at) && !session?.completed_at;
+}
+
+/** When it may be marked attended without its tutor's completion: an hour after its scheduled end. */
+export function attendanceOpensAt(session) {
+  return new Date(instant(session?.end_time) + ATTENDANCE_FALLBACK_MS);
+}
+
+/**
+ * Whether an administrator or the student's mentor may mark it attended now: a scheduled class its tutor has
+ * completed, whenever that was, or -- without that completion -- from an hour after its scheduled end.
+ */
+export function mayMarkAttended(session, now) {
+  if (statusOf(session) !== 'scheduled') return false;
+  return Boolean(session?.completed_at) || ms(now) >= attendanceOpensAt(session).getTime();
+}
+
+/** Whether staff may edit its resource links (recording, notes, homework): only once it is attended. */
+export function mayEditResources(session) {
+  return statusOf(session) === 'attended';
+}
+
+/** Whether a completed or attended class still lacks its tutor's notes ("Notes Pending"). */
+export function notesPending(session) {
+  const done = Boolean(session?.completed_at) || statusOf(session) === 'attended';
+  return done && Boolean(session?.started_at) && !(session?.notes_link || '').trim();
 }
 
 /**
@@ -74,20 +119,72 @@ export function startState(session, now) {
   return 'upcoming';
 }
 
+// How far ahead a student profile's Sessions row counts down to a class ("Starts in ...").
+const COUNTDOWN_HORIZON_MS = 24 * 60 * 60 * 1000;
+
 /**
- * What the assigned tutor's notes do now: 'not_started' (nobody started the
- * class: no notes at all), 'wait' (started, not over yet), 'complete' (started
- * and ended: they complete it, however long after the class they come in),
- * 'save' (completed: an edit), or null (cancelled, or recorded as not
- * conducted: no notes).
+ * The one role rule behind both the Sessions table's Meeting cell and a student profile's Sessions row, from
+ * startState and classState: Start Session belongs to the class's assigned tutor alone; the student's mentor and
+ * administrators (manage_session) never start it -- they join the tutor's room, in the same window, from 5 minutes
+ * before the class until it ends or is completed.
+ *  - 'not_open': nobody has started it and the window is not open yet;
+ *  - 'start': its assigned tutor, the window open and nobody has started it;
+ *  - 'continue': its assigned tutor, started and neither ended nor completed;
+ *  - 'join': the student's mentor or an administrator, the window open or the class started, neither ended nor
+ *    completed.
+ * Null otherwise: completed, attended, ended, cancelled, not conducted -- and always for anyone else, such as a
+ * tutor looking at a class assigned to another tutor.
  */
-export function notesMode(session, now) {
-  const status = (session?.status || '').toLowerCase();
+export function sessionRoleAction(session, user, now) {
+  const tutor = isAssignedTutor(session, user);
+  if (!tutor && !can(user, PERMISSIONS.manageSession)) return null;
+  const start = startState(session, now);
+  if (start === 'upcoming') return 'not_open';
+  if (start === 'ready') return tutor ? 'start' : 'join';
+  if (start === 'started' && classState(session, now) === 'in_progress') return tutor ? 'continue' : 'join';
+  return null;
+}
+
+/**
+ * What a student profile's Sessions row offers beside its arrow (sessionRoleAction) -- a pointer, never Start
+ * Session itself, which stays on the Sessions page:
+ *  - 'starts_in' (`at`: its start): the window not open yet, the class within the next 24 hours;
+ *  - 'start_in_sessions': its assigned tutor, the window open and nobody has started it;
+ *  - 'continue': its assigned tutor, started and neither ended nor completed;
+ *  - 'join': the student's mentor or an administrator, the window open or started, neither ended nor completed.
+ * Null otherwise.
+ */
+export function profileSessionAction(session, user, now) {
+  const action = sessionRoleAction(session, user, now);
+  if (action === 'not_open') {
+    const at = new Date(instant(session.start_time));
+    return at.getTime() - ms(now) <= COUNTDOWN_HORIZON_MS ? { kind: 'starts_in', at } : null;
+  }
+  if (action === 'start') return { kind: 'start_in_sessions' };
+  return action ? { kind: action } : null;
+}
+
+/** "Starts in 45 min", "Starts in 2 h 10 min", "Starts in 3 h": the countdown to `at`, rounded up to the minute. */
+export function startsInLabel(at, now) {
+  const minutes = Math.max(1, Math.ceil((ms(at) - ms(now)) / 60000));
+  if (minutes < 60) return `Starts in ${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `Starts in ${hours} h ${rest} min` : `Starts in ${hours} h`;
+}
+
+/**
+ * Whether the assigned tutor may write the class's notes now: 'not_started'
+ * (nobody started the class: no notes yet), 'save' (started: submitted or
+ * updated at any time -- before or after its completion or attendance; notes
+ * never complete it), or null (cancelled, or recorded as not conducted: no
+ * notes).
+ */
+export function notesMode(session) {
+  const status = statusOf(session);
   if (status === 'cancelled' || status === 'not_conducted') return null;
-  if (session?.completed_at) return 'save';
   if (!session?.started_at) return 'not_started';
-  if (!hasEnded(session, now)) return 'wait';
-  return 'complete';
+  return 'save';
 }
 
 // Why a class was not conducted (backend SessionOutcomeReason), and what it does to the student's credit.
@@ -114,14 +211,15 @@ export function bookedLength(session) {
   return hours === 1 ? '1 hour' : `${hours} hours`;
 }
 
-// What a refused Start or completion says (backend sessions.lifecycle), by its code.
+// What a refused Start, completion or outcome says (backend sessions.lifecycle), by its code. Codes whose wording
+// depends on the request (CLASS_NOT_ENDED, SESSION_NOT_STARTED) keep the server's own message.
 const REFUSALS = {
   START_TOO_EARLY: 'It is too early to start. You can start from 5 minutes before the scheduled time.',
   START_WINDOW_CLOSED: "This session's scheduled time has passed, so it can no longer be started.",
   SESSION_CANCELLED: 'This session was cancelled.',
   SESSION_ATTENDED: 'This session is already attended.',
-  CLASS_NOT_ENDED: 'This class has not ended yet. Submit your notes once it ends to complete it.',
-  SESSION_NOT_STARTED: 'This class was not started, so notes cannot be submitted for it.',
+  SESSION_STARTED: 'This session has started, so it can no longer be cancelled. Once its scheduled time ends, record its outcome instead.',
+  RESOURCES_AFTER_ATTENDANCE: 'Resource links can be added once the session is marked attended.',
   OUTCOME_RECORDED: "This class's outcome is already recorded.",
   SESSION_COMPLETED: 'This class was completed by its tutor.',
   HOMEWORK_EXISTS: 'This class has homework set through it, so it cannot be recorded as not conducted.',

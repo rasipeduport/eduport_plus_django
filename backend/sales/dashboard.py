@@ -99,8 +99,9 @@ def _purchases():
 
 def _received(date_from, date_to):
     """The payments received on the span's dates (every one up to ``date_to`` for All Time), each with its type."""
-    rows = list(payments.received_payments(Payment.objects.filter(date_on_dates('payment_date', date_from, date_to)))
-                .select_related('sale'))
+    # What Eduport Plus collected: a prefilled student's imported history is not a sale made here.
+    rows = list(payments.received_payments(Payment.objects.filter(date_on_dates('payment_date', date_from, date_to))
+                                           .exclude(method=PaymentMethod.IMPORTED)).select_related('sale'))
     installments = {row.payment_id: row for row in AutopayInstallment.objects.filter(payment__in=rows)}
     return [(row, payment_type(row, installments.get(row.pk))) for row in rows]
 
@@ -264,7 +265,7 @@ def _pending():
 
 def _recent():
     """The latest payments received, whatever the span."""
-    rows = list(payments.received_payments(Payment.objects.all()).select_related('sale__student', 'sale__account')
+    rows = list(payments.received_payments(Payment.objects.exclude(method=PaymentMethod.IMPORTED)).select_related('sale__student', 'sale__account')
                 .order_by(F('verified_at').desc(nulls_last=True), '-created_at')[:RECENT_ROWS])
     installments = {row.payment_id: row for row in AutopayInstallment.objects.filter(payment__in=rows)}
     data = []

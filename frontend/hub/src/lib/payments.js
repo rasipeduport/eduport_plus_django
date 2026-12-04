@@ -27,7 +27,7 @@ export const PAYMENT_METHODS = [
   { value: 'AJAS_INDIA', label: 'AJAS – CEO Indian Account' },
 ];
 // What a purchase is, how far it is paid, and what each payment was for (sales.student_finance).
-export const PURCHASE_KINDS = { NEW: 'Initial enrollment', TOKEN: 'Initial enrollment', ADDITIONAL: 'Additional purchase' };
+export const PURCHASE_KINDS = { NEW: 'Initial enrollment', TOKEN: 'Initial enrollment', ADDITIONAL: 'Additional purchase', HISTORICAL: 'Imported history' };
 export const PURCHASE_STATUSES = {
   PAID: { label: 'Completed', variant: 'success' },
   PARTIALLY_PAID: { label: 'Partially paid', variant: 'warning' },

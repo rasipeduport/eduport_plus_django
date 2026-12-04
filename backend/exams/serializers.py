@@ -1,5 +1,6 @@
 from rest_framework import serializers
 from sessions.serializers import ProfileBriefSerializer, StudentBriefSerializer
+from .lifecycle import start_opens_at
 from .models import Exam, ExamFile, AdditionalExam, AdditionalExamFile, ExamFileKind
 
 
@@ -37,6 +38,16 @@ class ExamSerializer(serializers.ModelSerializer):
     mentor_meet_link = serializers.CharField(source='mentor.mentor_meet_link', read_only=True, default=None)
     files = ExamFileSerializer(many=True, read_only=True)
     file_count = serializers.SerializerMethodField()
+    # The lifecycle (exams.lifecycle): Start Exam opens at start_opens_at (5
+    # minutes before start_time, by the server's rule -- clients never count
+    # the 5 minutes themselves); started_at / completed_at say it is in
+    # progress / completed, and the staff see who did each.
+    start_opens_at = serializers.SerializerMethodField()
+    started_by_profile = ProfileBriefSerializer(source='started_by', read_only=True)
+    completed_by_profile = ProfileBriefSerializer(source='completed_by', read_only=True)
+
+    # Who started or completed an exam is for the staff: a student's own read leaves them out.
+    STAFF_ONLY_FIELDS = ('started_by_profile', 'completed_by_profile')
 
     class Meta:
         model = Exam
@@ -44,11 +55,15 @@ class ExamSerializer(serializers.ModelSerializer):
             'id', 'student_id', 'students', 'mentor', 'mentor_profile', 'type', 'chapter_name',
             'start_time', 'end_time', 'status', 'score', 'max_score', 'recording_link',
             'cancellation_reason', 'created_at', 'updated_at', 'files', 'file_count', 'mentor_meet_link',
+            'start_opens_at', 'started_at', 'started_by_profile', 'completed_at', 'completed_by_profile',
         ]
         read_only_fields = fields
 
     def get_file_count(self, obj):
         return len(obj.files.all())
+
+    def get_start_opens_at(self, obj):
+        return start_opens_at(obj).isoformat()
 
     def to_representation(self, instance):
         ret = super().to_representation(instance)
@@ -56,6 +71,10 @@ class ExamSerializer(serializers.ModelSerializer):
         for key in ('status', 'type'):
             if ret.get(key):
                 ret[key] = ret[key].lower()
+        request = self.context.get('request')
+        if request is not None and getattr(request.user, 'role', None) == 'STUDENT':
+            for key in self.STAFF_ONLY_FIELDS:
+                ret.pop(key, None)
         return ret
 
 

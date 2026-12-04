@@ -16,6 +16,7 @@ from students.models import Student, StudentNote
 from students.serializers import StudentNoteSerializer
 from students.services import (
     build_profile_stats,
+    historical_hours,
     pending_assignment,
     profile_highlights,
     quota_stats,
@@ -200,13 +201,17 @@ class StudentDashboardView(APIView):
             state_q(ClassState.UPCOMING, now) | state_q(ClassState.IN_PROGRESS, now), student=student,
         ).count()
         attended_count = Session.objects.filter(student=student, status=SessionStatusChoices.ATTENDED).count()
+        # Hours a prefilled student attended before Eduport Plus: shown on their own, never added to the classes above.
+        historical = historical_hours(student)
 
         # Next class: scheduled and not yet ended, so a class under way stays
-        # (and stays joinable) until its scheduled end.
+        # (and stays joinable) until its scheduled end -- unless its tutor has
+        # completed it (it still holds its booked time until it is attended).
         next_sess = Session.objects.filter(
             student=student,
             status=SessionStatusChoices.SCHEDULED,
-            end_time__gt=now
+            end_time__gt=now,
+            completed_at__isnull=True,
         ).order_by('start_time').first()
 
         # Last completed class (attended, sorted desc)
@@ -216,11 +221,14 @@ class StudentDashboardView(APIView):
         ).order_by('-start_time').first()
 
         # Exams for the "Up next" / "Recent" slots (Learn compares them with
-        # the next/last session client-side).
+        # the next/last session client-side). Like the next class, the next
+        # exam stays until its scheduled end, so it is joinable through its
+        # whole window (from 5 minutes before it) -- unless it is completed
+        # (ATTENDED) first.
         from exams.models import Exam, ExamStatusChoices
         from exams.serializers import ExamSerializer
         next_exam = Exam.objects.filter(
-            student=student, status=ExamStatusChoices.SCHEDULED, start_time__gte=now
+            student=student, status=ExamStatusChoices.SCHEDULED, end_time__gt=now
         ).order_by('start_time').first()
         last_exam = Exam.objects.filter(
             student=student, status=ExamStatusChoices.ATTENDED
@@ -239,6 +247,7 @@ class StudentDashboardView(APIView):
             "meet_link": student.meet_link or "",
             "scheduled_count": scheduled_count,
             "attended_count": attended_count,
+            **({"historical_attended_hours": historical} if historical else {}),
             "next_session": for_student(SessionSerializer(next_sess).data) if next_sess else None,
             "last_session": for_student(SessionSerializer(last_sess).data) if last_sess else None,
             "next_exam": ExamSerializer(next_exam, context={'request': request}).data if next_exam else None,
@@ -310,7 +319,10 @@ class StudentListView(APIView):
                 {"error": "NOT_FOUND", "message": "Student not found."},
                 status=status.HTTP_404_NOT_FOUND
             )
-            
+        # The values as read, to save only what this request changes: a class credit or an Additional Hours
+        # allocation committed meanwhile changes total_class_quota, and a full save would write it back.
+        loaded = {field.attname: getattr(student, field.attname) for field in Student._meta.concrete_fields}
+
         if not scope_students(Student.objects.filter(pk=student.pk), request.user, request).exists():
             return Response(
                 {"error": "FORBIDDEN", "message": "You can only update details for your allocated students."},
@@ -436,7 +448,8 @@ class StudentListView(APIView):
                 }
                 student.admission_date = new_date
 
-        student.save()
+        student.save(update_fields=[name for name, value in loaded.items() if getattr(student, name) != value
+                                    and name != 'updated_at'] + ['updated_at'])
 
         if profile_changes:
             log_activity(

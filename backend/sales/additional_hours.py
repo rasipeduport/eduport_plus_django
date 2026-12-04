@@ -116,7 +116,7 @@ def _credited(rows):
     installments = {row.payment_id: row for row in AutopayInstallment.objects.filter(payment__in=rows)}
     credited, uncredited = [], []
     for row in rows:
-        (credited if payments.classes_credited(row, installments.get(row.pk)) else uncredited).append(row)
+        (credited if payments.classes_credited(row) else uncredited).append(row)
     return credited, uncredited, installments
 
 
@@ -163,9 +163,15 @@ def _plan(purchase):
 
 
 def credited_plan_classes(student):
-    """The classes the existing rules credited to ``student``'s quota: enrollment's, then each Autopay installment's."""
-    credited, _uncredited, _installments = _credited(_received_tuition(sale__student=student))
-    return sum((row.classes for row in credited), ZERO)
+    """The classes verified tuition credited to ``student``'s quota, from the class-credit ledger (sales.class_credits)."""
+    from .class_credits import credited_hours
+    return credited_hours(student)
+
+
+def opening_paid_hours(student):
+    """A prefilled student's paid hours from before Eduport Plus kept their records (students.StudentOpeningBalance)."""
+    from students.models import StudentOpeningBalance
+    return StudentOpeningBalance.objects.filter(student=student).values_list('paid_hours', flat=True).first() or ZERO
 
 
 def active_hours(student):
@@ -173,10 +179,11 @@ def active_hours(student):
 
 
 def reconciliation(student):
-    """Whether ``student``'s quota is what it should be: credited plan classes plus active additional hours."""
-    credited, added = credited_plan_classes(student), active_hours(student)
-    expected = credited + added
-    return {'quota': plain(student.total_class_quota), 'credited_plan_classes': plain(credited),
+    """Whether ``student``'s quota is what it should be: opening paid hours, credited plan classes and active additional hours."""
+    opening, credited, added = opening_paid_hours(student), credited_plan_classes(student), active_hours(student)
+    expected = opening + credited + added
+    return {'quota': plain(student.total_class_quota), **({'opening_paid_hours': plain(opening)} if opening else {}),
+            'credited_plan_classes': plain(credited),
             'additional_hours': plain(added), 'expected_quota': plain(expected),
             'reconciles': student.total_class_quota == expected}
 
@@ -224,7 +231,8 @@ def eligibility(student):
     quota = reconciliation(student)
     if not quota['reconciles']:
         problems.append(_problem(
-            'QUOTA_MISMATCH', f'The student’s quota is {_hours(student.total_class_quota)}, but their credited plan '
+            'QUOTA_MISMATCH', f'The student’s quota is {_hours(student.total_class_quota)}, but their '
+                              f'{"opening hours, " if "opening_paid_hours" in quota else ""}credited plan '
                               f'classes and additional hours add up to {quota["expected_quota"]} hrs. '
                               'Resolve the mismatch before adding hours.', quota=quota))
     return {'eligible': not problems, 'problems': problems, 'quota': quota, 'plans': plans}

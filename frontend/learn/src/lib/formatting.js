@@ -96,6 +96,12 @@ export function formatSessionDateTime(startIso, endIso, zone, { relative = 'futu
   return { dateLabel, timeLabel };
 }
 
+/** `10:10 AM` in `zone`. */
+export function formatTime(iso, zone) {
+  if (!iso) return '';
+  return formatter(zone || FALLBACK_TIMEZONE, { hour: 'numeric', minute: '2-digit', hour12: true }).format(toDate(iso));
+}
+
 /** `Jun 24, 2026` in `zone`. */
 export function formatDate(iso, zone) {
   if (!iso) return '';

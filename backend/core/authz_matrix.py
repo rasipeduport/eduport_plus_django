@@ -566,6 +566,8 @@ SCENARIOS = [
     # stu_a's mentor and the administrators are told it is too early; everyone
     # else is refused.
     Scenario('sessions.start.a', 'post', '/api/sessions/{ses_a_one}/start/'),
+    # Complete Session: the assigned tutor only, once the class has been started (ses_a_one is not).
+    Scenario('sessions.complete.a', 'post', '/api/sessions/{ses_a_one}/complete/'),
     # No-show / Not Conducted (the student's mentor and the administrators) and
     # an outcome's correction or revocation (administrators only),
     # sessions.lifecycle. ses_a_att has its homework under way and no recorded
@@ -586,6 +588,10 @@ SCENARIOS = [
     Scenario('exams.reschedule.a', 'put', '/api/exams/', _reschedule_exam),
     Scenario('exams.cancel.a', 'put', '/api/exams/', lambda w: {'id': w.id('exam_a'), 'status': 'CANCELLED', 'cancellation_reason': 'Matrix'}),
     Scenario('exams.result.a', 'post', '/api/exams/{exam_a}/result/', {'score': 8, 'max_score': 10}),
+    # Start Exam / Mark as Completed (exams.lifecycle): record_exam_result within the exam scope. exam_a is
+    # weeks away and not started, so whoever passes the gate is answered by the lifecycle (too early / not started).
+    Scenario('exams.start.a', 'post', '/api/exams/{exam_a}/start/'),
+    Scenario('exams.complete.a', 'post', '/api/exams/{exam_a}/complete/'),
     Scenario('exams.chapter_names.a', 'get', '/api/exams/chapter-names/?student_id={stu_a}'),
     Scenario('exams.file.a', 'get', '/api/exams/files/{ef_a}/'),
     Scenario('additional.list', 'get', '/api/additional-exams/'),
@@ -902,6 +908,14 @@ SCENARIOS += [
     Scenario('student_finance.foreign', 'get', '/api/sales/students/{stu_b}/finance/'),
     Scenario('student_finance.payments', 'get', '/api/sales/students/{stu_a}/payments/'),
     Scenario('student_finance.proof', 'get', '/api/sales/purchases/{stu_a}/payments/{stu_a}/proof/'),
+]
+
+
+# A student's tuition plan PDF (the New Session drawer's "View plan details"): whoever may schedule
+# the student's sessions -- create_session, with the student in their sessions scope.
+SCENARIOS += [
+    Scenario('sessions.plan_pdf.a', 'get', '/api/sales/students/{stu_a}/plan/pdf/?disposition=inline'),
+    Scenario('sessions.plan_pdf.b', 'get', '/api/sales/students/{stu_b}/plan/pdf/?disposition=inline'),
 ]
 
 

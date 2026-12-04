@@ -318,12 +318,17 @@ def assert_additional_exam_transition(exam, new_status):
 def handover_open_exams(student_filter, new_mentor):
     """
     Hand a mentor's OPEN exam work to ``new_mentor`` (the exam parts of the
-    Hub's reassign RPCs): scheduled chapter exams and assigned/submitted
-    additional exams. Completed work keeps the mentor who handled it.
+    Hub's reassign RPCs): scheduled chapter exams nobody has started yet and
+    assigned/submitted additional exams. Completed work keeps the mentor who
+    handled it, and so does a chapter exam already started -- it is held in
+    its mentor's Meet room (exams.lifecycle); the new mentor can still record
+    its result, since that follows the student's mentor.
     ``student_filter`` is a Q() selecting the students concerned.
     Returns (exams_repointed, additional_exams_repointed).
     """
-    exams = Exam.objects.filter(student_filter, status=ExamStatusChoices.SCHEDULED).update(mentor=new_mentor)
+    exams = Exam.objects.filter(
+        student_filter, status=ExamStatusChoices.SCHEDULED, started_at__isnull=True
+    ).update(mentor=new_mentor)
     add = AdditionalExam.objects.filter(
         student_filter,
         status__in=[AdditionalExamStatusChoices.ASSIGNED, AdditionalExamStatusChoices.SUBMITTED],

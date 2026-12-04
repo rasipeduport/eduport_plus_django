@@ -175,15 +175,27 @@ def consumes_credit(session):
     return True
 
 
+def historical_attended_hours(student):
+    """
+    Hours a prefilled student attended before Eduport Plus kept their classes
+    (students.StudentOpeningBalance), or 0. They are not Session rows.
+    """
+    from students.models import StudentOpeningBalance
+    hours = StudentOpeningBalance.objects.filter(student_id=student.pk).values_list('attended_hours', flat=True).first()
+    return float(hours or 0)
+
+
 def calculate_credits_used(student):
     """
-    Total hours consumed by the student's sessions: every class but a
-    cancelled one, or one recorded as not conducted for a reason other than
-    the student's no-show (CREDIT_RETURNED). A class nobody has recorded an
+    Total hours of the student's quota used: every class but a cancelled one,
+    or one recorded as not conducted for a reason other than the student's
+    no-show (CREDIT_RETURNED), plus the hours a prefilled student had already
+    attended (historical_attended_hours). A class nobody has recorded an
     outcome for keeps its hours used: the clock alone never changes a quota.
+    The booking check, the Hub's quota card and Additional Hours all read it.
     """
     existing_sessions = Session.objects.filter(student=student).exclude(CREDIT_RETURNED)
-    credits_used = 0.0
+    credits_used = historical_attended_hours(student)
     for s in existing_sessions:
         credits_used += (s.end_time - s.start_time).total_seconds() / 3600.0
     return credits_used

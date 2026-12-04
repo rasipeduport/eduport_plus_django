@@ -9,12 +9,15 @@ import { isHttpsUrl, isScoreValid } from '@/lib/exam-status';
 import { MultiFileInput } from './multi-file-input';
 
 /**
- * Record (scheduled -> attended) or edit (attended) a chapter exam's result:
+ * Record (completed -> scored) or edit (scored) a chapter exam's result:
  * score X/Y, optional https recording link, question-paper files with
- * Remove / Undo on existing ones. The Hub's MarkResultDialog.
+ * Remove / Undo on existing ones. The Hub's MarkResultDialog. Only for a
+ * completed exam -- Mark as Completed comes first (backend exams.lifecycle);
+ * whether it is an edit follows the score, not the status, since a completed
+ * exam is ATTENDED before its result is in.
  */
 export function MarkResultDialog({ exam, open, onOpenChange, onSaved }) {
-  const isEditing = (exam?.status || '').toLowerCase() === 'attended';
+  const isEditing = exam?.score != null && exam?.max_score != null;
 
   const [score, setScore] = useState('');
   const [maxScore, setMaxScore] = useState('');
@@ -82,7 +85,7 @@ export function MarkResultDialog({ exam, open, onOpenChange, onSaved }) {
       description={exam?.chapter_name}
       error={error}
       onConfirm={handleConfirm}
-      confirmLabel={isEditing ? 'Save Changes' : 'Mark Attended'}
+      confirmLabel={isEditing ? 'Save Changes' : 'Record Result'}
       pendingLabel="Saving…"
       confirmDisabled={!canConfirm}
       pending={pending}
