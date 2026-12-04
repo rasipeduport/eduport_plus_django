@@ -39,6 +39,7 @@ from .models import (
     ExamFileKind,
 )
 from .serializers import ExamSerializer, AdditionalExamSerializer
+from . import lifecycle
 from .services import (
     ExamStateError,
     derive_chapter_names,
@@ -73,20 +74,27 @@ def _ctx(request):
     return {'request': request}
 
 
-def _forbidden(message):
-    return Response({"error": "Forbidden", "message": message}, status=status.HTTP_403_FORBIDDEN)
+def _forbidden(message, code=None):
+    body = {"error": "Forbidden", "message": message}
+    if code:
+        body["code"] = code
+    return Response(body, status=status.HTTP_403_FORBIDDEN)
 
 
-def _refusal(request, student, *perms):
+def _refusal(request, student, *perms, coded=False):
     """
     The 403 for a caller who lacks one of ``perms``, or whose exam scope does
     not reach ``student`` (admins reach every student, a mentor their
-    allocated students); None when they may go ahead.
+    allocated students); None when they may go ahead. ``coded`` adds the
+    lifecycle refusal code (Start Exam / Mark as Completed); every other
+    caller answers exactly as before.
     """
     if not all(has_app_permission(request.user, perm, request) for perm in perms):
-        return _forbidden("You do not have permission to do this.")
+        return _forbidden("You do not have permission to do this.", lifecycle.EXAM_NOT_ALLOWED if coded else None)
     if not reaches('exams', request.user, student, request):
-        return _forbidden("You can only manage exams for your allocated students.")
+        return _forbidden(
+            "You can only manage exams for your allocated students.", lifecycle.EXAM_OUT_OF_SCOPE if coded else None
+        )
     return None
 
 
@@ -108,17 +116,25 @@ def _student_persona_error(request):
     )
 
 
+def _related(model):
+    """What a row's serializer reads: the chapter exam also names who started and completed it."""
+    related = ['student', 'student__profile', 'student__mentor', 'mentor']
+    if model is Exam:
+        related += ['started_by', 'completed_by']
+    return related
+
+
 def _lookup(model, pk):
     """Row by id, tolerating a malformed id (-> None, the view answers 404)."""
     try:
-        return model.objects.select_related('student', 'student__profile', 'student__mentor', 'mentor').get(id=pk)
+        return model.objects.select_related(*_related(model)).get(id=pk)
     except (model.DoesNotExist, ValidationError, ValueError, TypeError):
         return None
 
 
 def _visible_queryset(model, request):
     """Rows the caller may read: selected persona for students, exam scope for staff."""
-    qs = model.objects.select_related('student', 'student__profile', 'student__mentor', 'mentor').prefetch_related('files')
+    qs = model.objects.select_related(*_related(model)).prefetch_related('files')
     if request.user.role == 'STUDENT':
         student = resolve_selected_student(request)
         return qs.filter(student=student) if student else qs.none()
@@ -274,11 +290,11 @@ class ExamsView(APIView):
             if not (data.get("cancellation_reason") or "").strip():
                 return Response({"error": "A cancellation reason is required"}, status=status.HTTP_400_BAD_REQUEST)
 
-        if exam.status != ExamStatusChoices.SCHEDULED:
-            return Response(
-                {"error": "Only a scheduled exam can be rescheduled or cancelled"},
-                status=status.HTTP_409_CONFLICT
-            )
+        # Only a scheduled exam nobody has started (exams.lifecycle).
+        try:
+            lifecycle.check_changeable(exam)
+        except lifecycle.ExamLifecycleError as exc:
+            return Response(exc.response_data(), status=exc.status)
 
         wants_reschedule = any(k in data for k in RESCHEDULE_FIELDS)
         new_start = new_end = None
@@ -308,18 +324,28 @@ class ExamsView(APIView):
             "start_time": exam.start_time.isoformat(),
             "end_time": exam.end_time.isoformat(),
         }
-        with transaction.atomic():
-            if new_start:
-                exam.start_time = new_start
-                exam.end_time = new_end
-            if new_status:
-                try:
+        # Re-read under lock and write only what changes: a Start landing
+        # meanwhile is refused here, never overwritten.
+        try:
+            with transaction.atomic():
+                exam = lifecycle.locked(exam)
+                lifecycle.check_changeable(exam)
+                fields = ['updated_at']
+                if new_start:
+                    exam.start_time = new_start
+                    exam.end_time = new_end
+                    fields += ['start_time', 'end_time']
+                if new_status:
                     assert_exam_transition(exam, new_status)
-                except ExamStateError as exc:
-                    return Response({"error": str(exc)}, status=status.HTTP_409_CONFLICT)
-                exam.status = new_status
-                exam.cancellation_reason = data.get("cancellation_reason").strip()
-            exam.save()
+                    exam.status = new_status
+                    exam.cancellation_reason = data.get("cancellation_reason").strip()
+                    fields += ['status', 'cancellation_reason']
+                exam.save(update_fields=fields)
+        except lifecycle.ExamLifecycleError as exc:
+            return Response(exc.response_data(), status=exc.status)
+        except ExamStateError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_409_CONFLICT)
+        exam = _lookup(Exam, exam.id)
 
         after = {
             "status": exam.status.lower(),
@@ -379,8 +405,9 @@ class ExamResultView(APIView):
     """
     POST /api/exams/<id>/result/ (multipart): record or edit the result.
     score + max_score (required), optional recording_link, optional `files`
-    (question paper), optional `remove_file_ids`. Marks the exam attended on
-    the first call; later calls edit it. New uploads are rolled back on
+    (question paper), optional `remove_file_ids`. Only on a completed exam
+    (Mark as Completed made it ATTENDED; exams.lifecycle): the first call
+    records the result, later calls edit it. New uploads are rolled back on
     failure; existing files are only removed after the row update succeeds.
     """
     permission_classes = [IsAuthenticated, HasAppPermission('accounts.record_exam_result')]
@@ -393,8 +420,10 @@ class ExamResultView(APIView):
         refusal = _refusal(request, exam.student, 'accounts.record_exam_result')
         if refusal:
             return refusal
-        if exam.status == ExamStatusChoices.CANCELLED:
-            return Response({"error": "A cancelled exam has no result to record"}, status=status.HTTP_409_CONFLICT)
+        try:
+            lifecycle.check_result_allowed(exam)
+        except lifecycle.ExamLifecycleError as exc:
+            return Response(exc.response_data(), status=exc.status)
 
         data = request.data
         try:
@@ -431,21 +460,25 @@ class ExamResultView(APIView):
         if len(to_remove) != len(set(remove_ids)):
             return Response({"error": "A file to remove does not belong to this exam"}, status=status.HTTP_400_BAD_REQUEST)
 
-        was_scheduled = exam.status == ExamStatusChoices.SCHEDULED
-        before = {"score": exam.score, "max_score": exam.max_score, "recording_link": exam.recording_link}
         stored = []
         try:
             with transaction.atomic():
-                assert_exam_transition(exam, ExamStatusChoices.ATTENDED)
+                # Re-read under lock: completed still, and only the result
+                # columns written -- the start and completion stay as they are.
+                exam = lifecycle.locked(exam)
+                lifecycle.check_result_allowed(exam)
+                first_result = exam.score is None
+                if 'recording_link' not in data:
+                    recording_link = exam.recording_link
+                before = {"score": exam.score, "max_score": exam.max_score, "recording_link": exam.recording_link}
                 stored = store_exam_files(exam, validated, request.user)
-                exam.status = ExamStatusChoices.ATTENDED
                 exam.score = score
                 exam.max_score = max_score
                 exam.recording_link = recording_link
-                exam.save()
-        except ExamStateError as exc:
+                exam.save(update_fields=['score', 'max_score', 'recording_link', 'updated_at'])
+        except lifecycle.ExamLifecycleError as exc:
             discard_file_bytes(stored)
-            return Response({"error": str(exc)}, status=status.HTTP_409_CONFLICT)
+            return Response(exc.response_data(), status=exc.status)
         except Exception:
             discard_file_bytes(stored)
             return Response(
@@ -457,20 +490,11 @@ class ExamResultView(APIView):
         for row in to_remove:
             row.delete()
 
-        if was_scheduled:
-            changes = {
-                "status": {"old": "scheduled", "new": "attended"},
-                "score": {"old": None, "new": score},
-                "max_score": {"old": None, "new": max_score},
-            }
-            if recording_link:
-                changes["recording_link"] = {"old": None, "new": recording_link}
-        else:
-            after = {"score": score, "max_score": max_score, "recording_link": recording_link}
-            changes = {k: {"old": before[k], "new": after[k]} for k in before if before[k] != after[k]}
+        after = {"score": score, "max_score": max_score, "recording_link": recording_link}
+        changes = {k: {"old": before[k], "new": after[k]} for k in before if before[k] != after[k]}
 
         log_activity(
-            action='exam.mark_attended' if was_scheduled else 'exam.update_result',
+            action='exam.record_result' if first_result else 'exam.update_result',
             entity_type='exam',
             entity_id=str(exam.id),
             entity_label=exam.chapter_name,
@@ -481,6 +505,85 @@ class ExamResultView(APIView):
         )
         exam = _lookup(Exam, exam.id)
         return Response({"success": True, "exam": ExamSerializer(exam, context=_ctx(request)).data}, status=status.HTTP_200_OK)
+
+
+class _ExamLifecycleView(APIView):
+    """
+    Start Exam / Mark as Completed (exams.lifecycle). Reached with
+    accounts.record_exam_result -- the administrators and mentors who run
+    chapter exams -- and then only for a student within the caller's exam
+    scope (an administrator every student, a mentor their own). Answers the
+    exam as it now stands, with ``changed`` false when it was already started
+    (or completed): a repeat changes nothing and logs nothing.
+    """
+    permission_classes = [IsAuthenticated, HasAppPermission('accounts.record_exam_result')]
+
+    def transition(self, exam, user):
+        raise NotImplementedError
+
+    def log(self, exam, request):
+        raise NotImplementedError
+
+    def post(self, request, exam_id, *args, **kwargs):
+        exam = _lookup(Exam, exam_id)
+        if not exam:
+            return Response({"error": "Exam not found"}, status=status.HTTP_404_NOT_FOUND)
+        refusal = _refusal(request, exam.student, 'accounts.record_exam_result', coded=True)
+        if refusal:
+            return refusal
+        try:
+            with transaction.atomic():
+                exam, changed = self.transition(exam, request.user)
+        except lifecycle.ExamLifecycleError as exc:
+            return Response(exc.response_data(), status=exc.status)
+        exam = _lookup(Exam, exam.id)
+        if changed:
+            self.log(exam, request)
+        return Response(
+            {"success": True, "changed": changed, "exam": ExamSerializer(exam, context=_ctx(request)).data},
+            status=status.HTTP_200_OK,
+        )
+
+
+class ExamStartView(_ExamLifecycleView):
+    """POST /api/exams/<id>/start/ -- from 5 minutes before the exam until it ends (server clock)."""
+
+    def transition(self, exam, user):
+        return lifecycle.start_exam(exam, user)
+
+    def log(self, exam, request):
+        log_activity(
+            action='exam.start',
+            entity_type='exam',
+            entity_id=str(exam.id),
+            entity_label=exam.chapter_name,
+            student=exam.student,
+            changes={"started_at": {"old": None, "new": exam.started_at.isoformat()}},
+            context={"start_time": exam.start_time.isoformat(), "end_time": exam.end_time.isoformat()},
+            request=request,
+        )
+
+
+class ExamCompleteView(_ExamLifecycleView):
+    """POST /api/exams/<id>/complete/ -- once started; the exam becomes ATTENDED, its result still to record."""
+
+    def transition(self, exam, user):
+        return lifecycle.complete_exam(exam, user)
+
+    def log(self, exam, request):
+        log_activity(
+            action='exam.complete',
+            entity_type='exam',
+            entity_id=str(exam.id),
+            entity_label=exam.chapter_name,
+            student=exam.student,
+            changes={
+                "status": {"old": "scheduled", "new": "attended"},
+                "completed_at": {"old": None, "new": exam.completed_at.isoformat()},
+            },
+            context={"started_at": exam.started_at.isoformat(), "end_time": exam.end_time.isoformat()},
+            request=request,
+        )
 
 
 class _FileDownloadBase(APIView):

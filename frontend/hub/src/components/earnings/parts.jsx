@@ -255,9 +255,9 @@ export function MonthsCard({ months, onPick }) {
   );
 }
 
-/** Where to act on a class not counted yet, for a tutor: their notes, or their booking's report. */
+/** Where to act on a class not counted yet, for a tutor: their Complete Session, or their booking's report. */
 function notCountedAction(item) {
-  if (item.reason === 'NOTES_DUE') return { to: '/sessions?tab=needs_action', label: 'Submit notes' };
+  if (item.reason === 'NOTES_DUE') return { to: '/sessions?tab=needs_action', label: 'Complete session' };
   if (item.reason === 'REPORT_DUE') {
     const type = item.class_type === 'DIAGNOSTIC' ? 'diagnostic' : 'demo';
     return { to: `/my-bookings/${type}/${item.source_id}`, label: 'Write report' };

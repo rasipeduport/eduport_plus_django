@@ -217,7 +217,7 @@ test("My Earnings: the tutor's own figures, sessions and hours apart, and no adm
   await open('mine');
   const shown = text();
   for (const words of ['₹975', '₹500', '₹475', 'Pending amount', '1 session · 1.5 payable hours', '₹450 / hour', 'Your rate',
-    'Notes due', 'Typed wrongly', 'How a class counts']) {
+    'Completion due', 'Typed wrongly', 'How a class counts']) {
     assert.ok(shown.includes(words), `${words} in ${shown}`);
   }
   for (const words of ['Record payment', 'Void payment', 'Reverse earning', 'Add adjustment', 'Rate source', 'Global rate', 'Tutor rate',
@@ -225,7 +225,7 @@ test("My Earnings: the tutor's own figures, sessions and hours apart, and no adm
     assert.ok(!shown.includes(words), `no ${words}`);
   }
   assert.equal(document.querySelectorAll('button[aria-label^="Actions for"]').length, 0, 'no row actions');
-  assert.ok(document.querySelector('a[href="/sessions?tab=needs_action"]'), 'a way to submit the notes due');
+  assert.ok(document.querySelector('a[href="/sessions?tab=needs_action"]'), 'a way to complete the sessions due');
   // Only ever the tutor's own endpoints, naming no tutor.
   const urls = globalThis.__earningsApi.calls.map((c) => c.url);
   assert.ok(urls.every((url) => url.startsWith('/api/earnings/me/')), urls.join(', '));
@@ -241,7 +241,7 @@ test('Admin overview: every tutor, balances, the not-counted note and what needs
   await open('overview', { user: ADMIN });
   const shown = text();
   for (const words of ['₹1,11,425', '₹82,900', '₹28,525', 'Tutor A', '₹7,625', 'Nothing earned yet', 'Tutor rate', 'Global rate',
-    'Session hours', '6 notes due', '1 slot not over yet', 'Needs review']) {
+    'Session hours', '6 completion due', '1 slot not over yet', 'Needs review']) {
     assert.ok(shown.includes(words), `${words} in ${shown}`);
   }
   assert.ok(document.querySelector(`a[href="/tutor-earnings/${TUTOR_ID}"]`));

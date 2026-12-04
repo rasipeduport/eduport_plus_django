@@ -39,7 +39,8 @@ function formatMoment(value) {
 /**
  * Purchased comes from the enrolment sheet's "No of classes paid for" column
  * (synced hourly); used and remaining are hours of booked classes, exactly as
- * the scheduling sheet shows them.
+ * the scheduling sheet shows them. A prefilled student's hours attended before
+ * Eduport Plus also count as used, and are shown apart from the booked ones.
  *
  * "Sync from sheet" asks the API to re-read the sheet for this student right
  * now, for when a payment has just been recorded and the hourly sync is too
@@ -54,8 +55,14 @@ function QuotaBar({ quota, studentId, canSync, onSynced, paymentManaged = false,
 
   const purchased = quota.purchased || 0;
   const used = quota.used_hours || 0;
+  // A prefilled student's hours attended before Eduport Plus count against the quota, but they were never
+  // booked here: they are shown on their own, never as booked hours (backend students.StudentOpeningBalance).
+  const historical = Number(quota.historical_attended_hours) || 0;
+  const booked = Math.max(0, used - historical);
   const over = quota.remaining_hours < 0;
   const pct = purchased > 0 ? Math.min(100, (used / purchased) * 100) : 0;
+  const historicalPct = purchased > 0 ? Math.min(100, (historical / purchased) * 100) : 0;
+  const bookedPct = purchased > 0 ? Math.min(100 - historicalPct, (booked / purchased) * 100) : 0;
 
   const handleSync = async () => {
     setSyncing(true);
@@ -93,7 +100,12 @@ function QuotaBar({ quota, studentId, canSync, onSynced, paymentManaged = false,
       fields={[
         // With additional hours (sales.additional_hours) part of the quota may still be owed for: no longer all "paid".
         { label: paymentManaged ? (additional ? 'Class quota' : 'Paid quota') : 'Purchased', value: `${formatNumber(purchased)} hrs` },
-        { label: 'Used', value: `${formatNumber(used)} hrs` },
+        ...(historical > 0
+          ? [
+              { label: 'Attended before Eduport Plus', value: `${formatNumber(historical)} hrs` },
+              { label: 'Booked in Eduport Plus', value: `${formatNumber(booked)} hrs` },
+            ]
+          : [{ label: 'Used', value: `${formatNumber(used)} hrs` }]),
         {
           label: 'Remaining',
           value: (
@@ -105,18 +117,27 @@ function QuotaBar({ quota, studentId, canSync, onSynced, paymentManaged = false,
       ]}
     >
       <div className="mt-4">
-        <div className="bg-muted h-2 w-full overflow-hidden rounded-full">
-          <div
-            className={cn('h-full rounded-full transition-all', over ? 'bg-destructive' : 'bg-primary')}
-            style={{ width: `${over ? 100 : pct}%` }}
-          />
-        </div>
+        {historical > 0 && !over ? (
+          <div className="bg-muted flex h-2 w-full overflow-hidden rounded-full">
+            <div className="bg-muted-foreground/40 h-full" style={{ width: `${historicalPct}%` }} title="Attended before Eduport Plus" />
+            <div className="bg-primary h-full transition-all" style={{ width: `${bookedPct}%` }} title="Booked in Eduport Plus" />
+          </div>
+        ) : (
+          <div className="bg-muted h-2 w-full overflow-hidden rounded-full">
+            <div
+              className={cn('h-full rounded-full transition-all', over ? 'bg-destructive' : 'bg-primary')}
+              style={{ width: `${over ? 100 : pct}%` }}
+            />
+          </div>
+        )}
         <p className="text-muted-foreground mt-2 text-xs">
           {purchased === 0
             ? paymentManaged ? 'No paid class quota available.' : 'Nothing paid for yet — set "No of classes paid for" in the enrolment sheet before booking classes.'
             : over
               ? `Over the ${paymentManaged ? 'paid' : 'purchased'} quota by ${formatNumber(Math.abs(quota.remaining_hours))} hrs.`
-              : `${formatNumber(used)} of ${formatNumber(purchased)} hrs booked. Cancelled classes are not counted.`}
+              : historical > 0
+                ? `${formatNumber(historical)} hrs attended before Eduport Plus · ${formatNumber(booked)} hrs booked in Eduport Plus. Cancelled classes are not counted.`
+                : `${formatNumber(used)} of ${formatNumber(purchased)} hrs booked. Cancelled classes are not counted.`}
         </p>
         {additional ? (
           <p className="text-muted-foreground mt-1 text-xs">
@@ -252,9 +273,10 @@ export function OverviewTab({ student, stats, highlights, user, onOpenTab, onSyn
   const sessions = stats.sessions ?? {};
   const homework = stats.homework ?? {};
 
+  const historicalHours = Number(quota?.historical_attended_hours) || 0;
   const toReview = homework.submitted ?? 0;
   const missingContent = sessions.pending ?? 0;
-  // Ended classes still waiting: their tutor's notes, or (nobody started them) their outcome.
+  // Ended classes still waiting: their tutor's completion, or (nobody started them) their outcome.
   const awaiting = (sessions.notes_due ?? 0) + (sessions.not_started ?? 0);
 
   // Four counters, each a different question. The quota tile is the headline
@@ -276,9 +298,15 @@ export function OverviewTab({ student, stats, highlights, user, onOpenTab, onSyn
           hint: `${sessions.cancelled ?? 0} cancelled · ${sessions.not_conducted ?? 0} not conducted`,
         },
     {
-      label: 'Classes attended',
+      // Classes attended in Eduport Plus (a count of sessions); a prefilled student's earlier hours are on their own line.
+      label: historicalHours > 0 ? 'Classes attended in Eduport Plus' : 'Classes attended',
       value: sessions.attended ?? 0,
-      hint: `${sessions.upcoming ?? 0} upcoming`,
+      hint: historicalHours > 0 ? (
+        <>
+          {`${sessions.upcoming ?? 0} upcoming`}
+          <span className="block">{`${formatNumber(historicalHours)} hrs attended before Eduport Plus`}</span>
+        </>
+      ) : `${sessions.upcoming ?? 0} upcoming`,
     },
     exams
       ? {
@@ -294,7 +322,7 @@ export function OverviewTab({ student, stats, highlights, user, onOpenTab, onSyn
     {
       label: 'Needs attention',
       value: toReview + missingContent + awaiting,
-      hint: `${plural(toReview, 'homework', 'homework')} to review · ${plural(missingContent, 'class', 'classes')} missing content · ${plural(awaiting, 'class', 'classes')} awaiting notes or outcome`,
+      hint: `${plural(toReview, 'homework', 'homework')} to review · ${plural(missingContent, 'class', 'classes')} missing content · ${plural(awaiting, 'class', 'classes')} awaiting completion or outcome`,
       tone: toReview + missingContent + awaiting > 0 ? 'warning' : 'default',
     },
   ];

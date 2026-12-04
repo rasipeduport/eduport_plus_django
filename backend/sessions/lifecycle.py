@@ -11,21 +11,35 @@ scheduled start until its scheduled end, recorded as ``started_at`` and
 it. A start never completes a class and never earns anything on its own; who
 started it never matters.
 
-A start is what opens the tutor's notes: no start, no notes. Once a class has
-been started -- by anyone -- its assigned tutor's own notes (the notes link
-through PUT /api/sessions/, or an uploaded notes file) complete it, at any
-time after its scheduled end (CLASS_NOT_ENDED before; tutor_notes_target):
-there is no deadline and nothing to approve. The same write sets the status
-to ATTENDED and records ``completed_at`` and ``completed_by``, the tutor's
-completion, exactly once -- later notes change the notes, never the
-completion. Notes or recordings from an administrator or a mentor never
-complete a class, and nor does their Mark Attended -- that records
-operational attendance only.
+Three things follow a start, each its own step and none implying another:
+
+- Complete Session (complete_session, POST /api/sessions/<id>/complete/):
+  its assigned tutor's explicit statement that they have taught the class,
+  any time once someone has started it -- before or after its scheduled end,
+  with or without notes. It records ``completed_at`` and ``completed_by``
+  exactly once; a repeat changes nothing. The status stays as it is: a
+  completed class is still SCHEDULED until it is marked attended, so it
+  keeps holding its booked time.
+- The tutor's notes (the notes link through PUT /api/sessions/, or an
+  uploaded notes file; tutor_notes_target): theirs to add or replace any
+  time once the class has been started -- before or after its completion,
+  before or after it is attended. Notes never complete a class and never
+  change its attendance.
+- Mark Attended (an administrator or the student's mentor, PUT
+  /api/sessions/): the class's attendance, once its tutor has completed it,
+  or -- without that completion -- from ATTENDANCE_FALLBACK after its
+  scheduled end (may_mark_attended). Attendance never completes a class:
+  a class attended without its tutor's completion stays uncompleted, and its
+  tutor may still complete it afterwards. Resource links (recording, notes,
+  homework) from staff wait for the attendance (RESOURCES_AFTER_ATTENDANCE).
+
+A class someone has started is no longer cancelled: what happened to it is
+completed, attended, or recorded as its outcome once it ends.
 
 What actually happened to a class that was not conducted is recorded by hand,
 never by the clock: No-show / Not Conducted (record_outcome), by an
 administrator or the student's mentor, once its scheduled end has passed and
-while its tutor's notes have not completed it, for a reason in
+while its tutor has not completed it, for a reason in
 SessionOutcomeReason. It is final: only an administrator holding
 accounts.correct_session_outcome may correct its reason or revoke it, with a
 note saying why (correct_outcome, revoke_outcome); every record, correction
@@ -37,8 +51,10 @@ Where a class stands (class_state) is derived, never stored:
                    under way that nobody has started yet included)
     IN_PROGRESS    started, its scheduled end still to come
     NOTES_DUE      started, ended, its tutor's completion not in yet
+                   (labelled "Awaiting Completion")
     NOT_STARTED    ended with nobody having started it
-    COMPLETED      completed by its tutor's notes
+    COMPLETED      completed by its tutor (Complete Session): awaiting its
+                   attendance while SCHEDULED, attended once ATTENDED
     NOT_CONDUCTED  No-show / Not Conducted, as recorded
     CANCELLED      by its status
 
@@ -64,6 +80,8 @@ from .models import Session, SessionOutcomeReason, SessionStatusChoices
 
 # Start opens this long before the scheduled start and stays open until the scheduled end.
 START_EARLY = timedelta(minutes=5)
+# Without its tutor's completion, a class may be marked attended this long after its scheduled end.
+ATTENDANCE_FALLBACK = timedelta(hours=1)
 
 # Who may correct or revoke a recorded outcome: administrators only.
 CORRECT_OUTCOME = 'accounts.correct_session_outcome'
@@ -87,10 +105,8 @@ INVALID_OUTCOME = 'INVALID_OUTCOME'
 SESSION_STARTED = 'SESSION_STARTED'
 SESSION_ENDED = 'SESSION_ENDED'
 SESSION_CHANGED = 'SESSION_CHANGED'
-
-# What the tutor's notes do (notes_mode).
-NOTES_COMPLETE = 'complete'  # started and ended, whenever they come in: they complete it
-NOTES_EDIT = 'edit'          # already completed: an edit
+# Staff resource links (recording, notes, homework) wait for the class's attendance (sessions.views).
+RESOURCES_AFTER_ATTENDANCE = 'RESOURCES_AFTER_ATTENDANCE'
 
 
 class ClassState(TextChoices):
@@ -217,17 +233,69 @@ def log_start(session, request):
     )
 
 
+# ---------------------------------------------------------------- completion
+
+def complete_session(session, tutor, now=None):
+    """
+    Complete Session: ``tutor`` states that they have taught ``session``;
+    returns (session, changed). Call inside ``transaction.atomic()``. Only its
+    assigned tutor (NOT_ASSIGNED), never on a cancelled class
+    (SESSION_CANCELLED) or one recorded as not conducted (OUTCOME_RECORDED),
+    and only once someone has started it (SESSION_NOT_STARTED) -- then at any
+    time, before or after its scheduled end, notes or no notes. Records
+    ``completed_at`` (the server's clock read under the lock; ``now`` pins it)
+    and ``completed_by``; the status is left as it is: SCHEDULED until the
+    class is marked attended, or ATTENDED for a class attended without its
+    tutor's completion. A class already completed is left as it is
+    (changed false), however often Complete is sent again.
+    """
+    session = locked(session)
+    at = now or timezone.now()
+    if session.tutor_id is None or session.tutor_id != tutor.pk:
+        raise SessionStateError(NOT_ASSIGNED, 'Only the tutor assigned to this session can complete it.', status=403)
+    if session.status == SessionStatusChoices.CANCELLED:
+        raise SessionStateError(SESSION_CANCELLED, 'This session was cancelled, so it cannot be completed.')
+    if session.status == SessionStatusChoices.NOT_CONDUCTED:
+        raise SessionStateError(
+            OUTCOME_RECORDED, "This class's outcome is recorded as not conducted, so it cannot be completed.",
+        )
+    if session.completed_at is not None:
+        return session, False
+    if session.started_at is None:
+        raise SessionStateError(
+            SESSION_NOT_STARTED, 'This session has not been started, so it cannot be completed yet. Start it first.',
+        )
+    session.completed_at = at
+    session.completed_by = tutor
+    session.save(update_fields=['completed_at', 'completed_by', 'updated_at'])
+    return session, True
+
+
+def may_mark_attended(session, now):
+    """
+    Whether ``session`` may be marked attended at ``now``: once its tutor has
+    completed it, whenever that was, or -- without that completion -- from
+    ATTENDANCE_FALLBACK after its scheduled end (attendance_opens_at).
+    """
+    return session.completed_at is not None or now >= attendance_opens_at(session)
+
+
+def attendance_opens_at(session):
+    """When ``session`` may be marked attended without its tutor's completion."""
+    return session.end_time + ATTENDANCE_FALLBACK
+
+
 # ------------------------------------------------------------- tutor's notes
 
-def notes_mode(session, tutor, now, cancelled_message):
+def check_tutor_notes(session, tutor, cancelled_message):
     """
-    What ``tutor``'s notes do to ``session`` as it is now (a NOTES_* value),
-    or the refusal: only its assigned tutor (NOT_ASSIGNED), never on a
-    cancelled class (400, ``cancelled_message``) or one whose outcome is
-    recorded (OUTCOME_RECORDED); once completed, they are edits. Until then
-    only once someone has started it (SESSION_NOT_STARTED) and its scheduled
-    end has passed (CLASS_NOT_ENDED); then they complete it, however long
-    after its end they come in.
+    Refuse ``tutor``'s notes on ``session`` unless they may write them: only
+    its assigned tutor (NOT_ASSIGNED), never on a cancelled class (400,
+    ``cancelled_message``) or one whose outcome is recorded
+    (OUTCOME_RECORDED), and only once someone has started it
+    (SESSION_NOT_STARTED). Then at any time -- before or after its scheduled
+    end, its completion or its attendance. Notes are the tutor's record of
+    the class: they never complete it and never change its attendance.
     """
     if session.tutor_id is None or session.tutor_id != tutor.pk:
         raise SessionStateError(NOT_ASSIGNED, 'You can only add notes to the sessions assigned to you.', status=403)
@@ -237,43 +305,20 @@ def notes_mode(session, tutor, now, cancelled_message):
         raise SessionStateError(
             OUTCOME_RECORDED, "This class's outcome is recorded as not conducted, so it takes no notes.",
         )
-    if session.completed_at is not None:
-        return NOTES_EDIT
     if session.started_at is None:
         raise SessionStateError(
             SESSION_NOT_STARTED, 'This class was not started, so notes cannot be submitted for it.',
         )
-    if now < session.end_time:
-        raise SessionStateError(
-            CLASS_NOT_ENDED,
-            'This class has not ended yet. Submit your notes once it ends to complete it.',
-            ends_at=session.end_time.isoformat(),
-        )
-    return NOTES_COMPLETE
 
 
-def tutor_notes_target(session, tutor, now, cancelled_message):
+def tutor_notes_target(session, tutor, cancelled_message):
     """
-    ``session`` re-read under its lock for ``tutor``'s notes, and what those
-    notes do (notes_mode): (session, mode). Call inside ``transaction.atomic()``.
+    ``session`` re-read under its lock for ``tutor``'s notes (check_tutor_notes).
+    Call inside ``transaction.atomic()``.
     """
     session = locked(session)
-    return session, notes_mode(session, tutor, now, cancelled_message)
-
-
-def apply_notes(session, mode, tutor, at):
-    """What ``mode`` writes besides the notes themselves; returns the fields to save."""
-    if mode == NOTES_COMPLETE:
-        return mark_completed(session, tutor, at)
-    return []
-
-
-def mark_completed(session, tutor, at):
-    """Complete ``session`` (its tutor's notes are in); returns the fields to save."""
-    session.status = SessionStatusChoices.ATTENDED
-    session.completed_at = at
-    session.completed_by = tutor
-    return ['status', 'completed_at', 'completed_by']
+    check_tutor_notes(session, tutor, cancelled_message)
+    return session
 
 
 def log_completion(session, before_status, request, **context):
@@ -452,7 +497,7 @@ def revoke_outcome(session, user, correction_note, request=None):
     An administrator's revocation of a recorded outcome made by mistake
     (accounts.correct_session_outcome, else NOT_ALLOWED), with
     ``correction_note`` saying why: the class gets back the status it had
-    before -- a started one takes its tutor's notes again. Call inside
+    before -- a started one may be completed by its tutor again. Call inside
     ``transaction.atomic()``. Returns (session, before): the outcome it
     removed.
     """

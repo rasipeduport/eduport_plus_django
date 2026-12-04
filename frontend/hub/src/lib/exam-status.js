@@ -1,20 +1,91 @@
 // Exam status vocabulary and file limits, mirroring backend/exams (services.py,
-// settings EXAM_FILE_MAX_BYTES / EXAM_MAX_FILES_PER_UPLOAD). Keep in step.
+// lifecycle.py, settings EXAM_FILE_MAX_BYTES / EXAM_MAX_FILES_PER_UPLOAD). Keep in step.
+import { PERMISSIONS, can } from './access';
+import { startOpensAt } from './session-lifecycle';
 
-export const EXAM_STATUS_LABEL = { scheduled: 'Scheduled', attended: 'Attended', cancelled: 'Cancelled' };
-export const EXAM_STATUS_VARIANT = { scheduled: 'secondary', attended: 'success', cancelled: 'destructive' };
+const toMs = (value) => (typeof value === 'number' ? value : new Date(value).getTime());
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
- * Status-only label for a chapter exam. The marks never appear here -- the
- * tables have their own Score column. An attended exam with a recorded
- * result reads "Scored" (the backend status stays ATTENDED).
+ * Where a chapter exam stands (backend exams.lifecycle), from its stored
+ * status and its Start Exam / Mark as Completed -- Scheduled -> In Progress ->
+ * Completed (its result pending) -> Scored:
+ *  - 'scheduled': SCHEDULED, nobody started it, its scheduled end still ahead;
+ *  - 'in_progress': started, before its scheduled end;
+ *  - 'awaiting_completion': started, its scheduled end passed, not yet marked completed;
+ *  - 'not_started': nobody started it by its scheduled end (only cancelling is left);
+ *  - 'completed': ATTENDED, its score still to record ("Result Pending");
+ *  - 'scored': ATTENDED with its score (exams scored before the lifecycle too);
+ *  - 'cancelled'.
  */
-export function examStatusLabel(exam) {
+export function examState(exam, now = Date.now()) {
   const status = (exam?.status || '').toLowerCase();
-  if (status === 'attended' && exam.score != null && exam.max_score != null) {
-    return 'Scored';
+  if (status === 'cancelled') return 'cancelled';
+  if (status === 'attended') return exam.score != null && exam.max_score != null ? 'scored' : 'completed';
+  const ended = toMs(now) >= toMs(exam?.end_time);
+  if (exam?.started_at) return ended ? 'awaiting_completion' : 'in_progress';
+  return ended ? 'not_started' : 'scheduled';
+}
+
+export const EXAM_STATE_LABEL = {
+  scheduled: 'Scheduled',
+  in_progress: 'In Progress',
+  awaiting_completion: 'Awaiting Completion',
+  not_started: 'Not Started',
+  completed: 'Completed',
+  scored: 'Scored',
+  cancelled: 'Cancelled',
+};
+export const EXAM_STATE_VARIANT = {
+  scheduled: 'secondary',
+  in_progress: 'info',
+  awaiting_completion: 'warning',
+  not_started: 'warning',
+  completed: 'info',
+  scored: 'success',
+  cancelled: 'destructive',
+};
+
+/**
+ * Status-only label for a chapter exam (examState). The marks never appear
+ * here -- the tables have their own Score column; a completed exam still to be
+ * scored also gets a "Result Pending" chip (components/exams/exam-status-badge).
+ */
+export function examStatusLabel(exam, now = Date.now()) {
+  return EXAM_STATE_LABEL[examState(exam, now)];
+}
+
+/**
+ * What a chapter exam offers `user` in the Exams table's action column, for
+ * whoever holds Record Exam Results -- the student's mentor and the
+ * administrators; the API also checks the student is theirs:
+ *  - 'starts_in' (`at`, its start): nobody started it, the 5-minute window is
+ *    not open yet and the exam is within the next 24 hours;
+ *  - 'start': from `start_opens_at` (the server's 5 minutes before the start)
+ *    until its scheduled end, nobody has started it -- Start Exam;
+ *  - 'complete': started and not completed, before or after its scheduled end
+ *    -- Join Meet and Mark as Completed;
+ *  - 'record_result': completed, its result still to record; 'edit_result': scored.
+ * Null otherwise: not started by its end (it can only be cancelled), cancelled,
+ * further than a day away, or a viewer without the permission.
+ */
+export function examAction(exam, user, now = Date.now()) {
+  if (!can(user, PERMISSIONS.recordExamResult)) return null;
+  const state = examState(exam, now);
+  if (state === 'scheduled') {
+    if (toMs(now) >= startOpensAt(exam).getTime()) return { kind: 'start' };
+    const at = new Date(exam.start_time);
+    return at.getTime() - toMs(now) <= DAY_MS ? { kind: 'starts_in', at } : null;
   }
-  return EXAM_STATUS_LABEL[status] || 'Scheduled';
+  if (state === 'in_progress' || state === 'awaiting_completion') return { kind: 'complete' };
+  if (state === 'completed') return { kind: 'record_result' };
+  if (state === 'scored') return { kind: 'edit_result' };
+  return null;
+}
+
+/** Whether a chapter exam may still be rescheduled or cancelled: scheduled, and nobody has started it. */
+export function examChangeable(exam) {
+  return (exam?.status || '').toLowerCase() === 'scheduled' && !exam?.started_at;
 }
 
 export const ADDITIONAL_STATUS_LABEL = { assigned: 'Assigned', submitted: 'Submitted', scored: 'Scored' };

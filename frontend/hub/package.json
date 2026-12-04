@@ -20,6 +20,7 @@
     "test:sessions": "node tests/sessions/run.mjs",
     "test:earnings": "node tests/earnings/run.mjs",
     "test:data-freshness": "node tests/data-freshness/run.mjs",
+    "test:exams": "node tests/exams/run.mjs",
     "test:sales:browser": "node tests/sales/browser/collection-intention.mjs"
   },
   "dependencies": {

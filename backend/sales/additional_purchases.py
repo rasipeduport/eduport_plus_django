@@ -9,8 +9,9 @@ of the student's purchases is sales.student_finance's.
 Cases the existing business rules do not define are refused with an explicit
 code until a decision is made (see docs/student-financial-identity.md):
 Autopay for an additional purchase, an earlier sale with an outstanding balance,
-and an earlier Autopay agreement still collecting. Payments of an additional
-purchase record money only: no rule credits their classes yet.
+and an earlier Autopay agreement still collecting. Each verified payment of an
+additional purchase adds its own classes to the student's quota, once
+(sales.class_credits), as every tuition payment does.
 """
 import dataclasses
 import uuid
@@ -89,7 +90,7 @@ def sale_summary(sale):
 def blockers(account):
     """Earlier-sale states that no established rule covers: no new purchase until decided."""
     found = []
-    for sale in account.sales.order_by('created_at'):
+    for sale in account.sales.exclude(kind=SaleKind.HISTORICAL).order_by('created_at'):
         summary = sale_summary(sale)
         if summary['autopay_status'] and summary['autopay_status'] not in ('COMPLETED', 'CANCELLED'):
             found.append({'code': 'EARLIER_AUTOPAY_ACTIVE', 'sale_id': summary['id'],
@@ -106,7 +107,7 @@ def overview(actor, student_id, request=None, syllabus_id=None):
     data = {
         'student': {'id': str(student.pk), 'student_code': student.student_code, 'full_name': student.full_name},
         'account': {'id': str(account.pk), 'reference': account.reference},
-        'sales': [sale_summary(sale) for sale in account.sales.order_by('created_at')],
+        'sales': [sale_summary(sale) for sale in account.sales.exclude(kind=SaleKind.HISTORICAL).order_by('created_at')],
         'blockers': found, 'can_add': not found,
         'catalogue': services.catalogue_rows(services.by_grade_and_title(services.catalogue())),
         'syllabus': None,

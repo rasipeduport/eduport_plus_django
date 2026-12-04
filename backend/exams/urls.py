@@ -1,5 +1,7 @@
 from django.urls import path
-from .views import ExamsView, ChapterNamesView, ExamDetailView, ExamResultView, ExamFileDownloadView
+from .views import (
+    ExamsView, ChapterNamesView, ExamDetailView, ExamResultView, ExamFileDownloadView, ExamStartView, ExamCompleteView,
+)
 
 app_name = 'exams'
 
@@ -13,4 +15,8 @@ urlpatterns = [
     path('<uuid:exam_id>', ExamDetailView.as_view()),
     path('<uuid:exam_id>/result/', ExamResultView.as_view(), name='exam-result'),
     path('<uuid:exam_id>/result', ExamResultView.as_view()),
+    path('<uuid:exam_id>/start/', ExamStartView.as_view(), name='exam-start'),
+    path('<uuid:exam_id>/start', ExamStartView.as_view()),
+    path('<uuid:exam_id>/complete/', ExamCompleteView.as_view(), name='exam-complete'),
+    path('<uuid:exam_id>/complete', ExamCompleteView.as_view()),
 ]

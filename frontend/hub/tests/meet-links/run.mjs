@@ -77,7 +77,8 @@ const quiet = console.error;
 console.error = () => {};
 process.on('unhandledRejection', () => {});
 
-const { mount, act, createColumns, tutorColumns } = await import(pathToFileURL(bundle).href);
+const { mount, act, createColumns, tutorColumns, examJoinAhead, examJoinable } = await import(pathToFileURL(bundle).href);
+const learnExams = { examJoinAhead, examJoinable };
 const rooms = await import(pathToFileURL(libsBundle).href);
 
 // ------------------------------------------------------------------ helpers
@@ -138,11 +139,20 @@ const session = (extra = {}) => {
 };
 const noLink = (extra = {}) => session({ id: 's-2', tutor: 't-n', tutor_profile: { id: 't-n', full_name: 'Tutor N', email: 'n@hub.test' }, tutor_meet_link: null, ...extra });
 const noTutor = (extra = {}) => session({ id: 's-3', tutor: null, tutor_profile: null, tutor_meet_link: null, ...extra });
-const exam = (extra = {}) => ({
-  id: 'e-1', student_id: 'stu-1', chapter_name: 'Fractions', status: 'scheduled', type: 'chapter',
-  start_time: at(2 * HOUR), end_time: at(3 * HOUR), mentor: 'm-1', mentor_profile: { id: 'm-1', full_name: 'Mentor One', email: 'm@hub.test' },
-  mentor_meet_link: MENTOR_LINK, students: { full_name: 'Riya', meet_link: STUDENT_LINK }, files: [], file_count: 0, ...extra,
-});
+// A chapter exam as the API returns it, `startIn` from now (2 h by default), with the server's start_opens_at
+// (5 minutes before it): Learn's Join Exam is open from then until its scheduled end.
+const exam = (extra = {}) => {
+  const start = extra.startIn ?? 2 * HOUR;
+  const { startIn: _s, ...rest } = extra;
+  return {
+    id: 'e-1', student_id: 'stu-1', chapter_name: 'Fractions', status: 'scheduled', type: 'chapter',
+    start_time: at(start), end_time: at(start + HOUR), start_opens_at: at(start - 5 * 60 * 1000),
+    mentor: 'm-1', mentor_profile: { id: 'm-1', full_name: 'Mentor One', email: 'm@hub.test' },
+    mentor_meet_link: MENTOR_LINK, students: { full_name: 'Riya', meet_link: STUDENT_LINK }, files: [], file_count: 0, ...rest,
+  };
+};
+// Inside its join window: starts in 2 minutes.
+const IN_WINDOW = { startIn: 2 * 60 * 1000 };
 const ADMIN = { id: 'admin', role: 'ADMIN', permissions: ['accounts.view_all_sessions', 'accounts.manage_session', 'accounts.create_session', 'accounts.cancel_session'] };
 const TUTOR = { id: 't-a', role: 'TUTOR', permissions: ['accounts.view_tutored_sessions', 'accounts.edit_session_notes'] };
 const sessionsApi = (rows) => serve({ 'GET /api/students/': [], 'GET /api/sessions/': { sessions: rows } });
@@ -161,13 +171,24 @@ test('The room helpers read the owner\'s link only: never the student\'s, never 
 });
 
 test("Sessions table: Join Meet opens the class's tutor room; a missing room is said, never replaced", async () => {
-  sessionsApi([session(), noLink(), noTutor()]);
+  // From 5 minutes before the class (start_opens_at): staff join, never start.
+  const inWindow = { startIn: 2 * 60 * 1000 };
+  sessionsApi([session(inWindow), noLink(inWindow), noTutor(inWindow)]);
   await open('sessions', { user: ADMIN, path: '/sessions' });
   assert.ok(hrefs().includes(TUTOR_LINK), text());
   assert.ok(!hrefs().includes(STUDENT_LINK));
   assert.ok(text().includes("Tutor's Meet link not set"));
   assert.ok(text().includes('No tutor assigned'));
   assert.equal(hrefs().filter((href) => href.includes('meet.google.com')).length, 1, 'one room for the one class that has one');
+  assert.equal(buttons('Start Session').length, 0);
+  await cleanup(); cleanup = null;
+  // Before that, the room is not offered yet; a missing one is still said.
+  sessionsApi([session(), noLink(), noTutor()]);
+  await open('sessions', { user: ADMIN, path: '/sessions' });
+  assert.ok(!hrefs().some((href) => href.includes('meet.google.com')), text());
+  assert.match(text(), /Join opens \d/);
+  assert.ok(text().includes("Tutor's Meet link not set"));
+  assert.ok(text().includes('No tutor assigned'));
 });
 
 test("Sessions table: a tutor joins their started class in their own room", async () => {
@@ -239,6 +260,36 @@ test("Student profile: no student-level Join; Next Up joins the class in the tut
   assert.ok(!hrefs().some((href) => href.includes('meet.google.com')));
 });
 
+test('Hours attended before Eduport Plus: shown on their own in the Hub and in Learn, never as booked or as classes attended here', async () => {
+  const user = { id: 'admin', role: 'ADMIN', permissions: [] };
+  const student = { id: 'stu-1', full_name: 'Ashmit', student_code: 'EDP00016', status: 'active', quota_source: 'PAYMENTS' };
+  const prefilled = { quota: { purchased: 72, used_hours: 62, remaining_hours: 10, historical_attended_hours: 62 },
+    sessions: { attended: 0, upcoming: 0 }, homework: {}, exams: null };
+  await open('overview', { student, stats: prefilled, highlights: {}, user });
+  assert.ok(text().includes('Classes attended in Eduport Plus'), text());
+  assert.ok(text().includes('62 hrs attended before Eduport Plus'));
+  assert.match(text(), /Attended before Eduport Plus ?62 hrs/);
+  assert.match(text(), /Booked in Eduport Plus ?0 hrs/);
+  assert.ok(text().includes('62 hrs attended before Eduport Plus · 0 hrs booked in Eduport Plus. Cancelled classes are not counted.'));
+  assert.ok(!/62 of 72 hrs booked|Used ?62/.test(text()), 'historical hours are never booked or "used" hours here');
+  await cleanup(); cleanup = null;
+
+  // A student without history keeps the plain figures.
+  await open('overview', { student, stats: { quota: { purchased: 10, used_hours: 4, remaining_hours: 6 }, sessions: { attended: 2, upcoming: 1 },
+    homework: {}, exams: null }, highlights: {}, user });
+  assert.ok(text().includes('4 of 10 hrs booked. Cancelled classes are not counted.'));
+  assert.match(text(), /Used ?4 hrs/);
+  assert.ok(!text().includes('before Eduport Plus'));
+  await cleanup(); cleanup = null;
+
+  // Learn: Attended counts the classes attended in Eduport Plus; the earlier hours have their own line.
+  await open('learn-classes', { totalClassQuota: '72.0', scheduledCount: 0, attendedCount: 0, historicalAttendedHours: 61.5 });
+  assert.ok(text().includes('61.5 hrs attended before Eduport Plus. They are part of your class credits and are not counted in Attended above.'), text());
+  await cleanup(); cleanup = null;
+  await open('learn-classes', { totalClassQuota: '10.0', scheduledCount: 1, attendedCount: 2, historicalAttendedHours: null });
+  assert.ok(!text().includes('before Eduport Plus'));
+});
+
 test("Learn: the next class card joins the tutor's room, or says it is not available", async () => {
   stubWindowOpen();
   await open('learn-class', { nextSession: session(), meetLink: STUDENT_LINK });
@@ -259,24 +310,91 @@ test("Learn: the next class card joins the tutor's room, or says it is not avail
 
 test("Learn: the next exam card joins the mentor's room, never a tutor's or the student's", async () => {
   stubWindowOpen();
-  await open('learn-exam', { exam: exam({ tutor_meet_link: TUTOR_LINK }), meetLink: STUDENT_LINK });
+  await open('learn-exam', { exam: exam({ ...IN_WINDOW, tutor_meet_link: TUTOR_LINK }), meetLink: STUDENT_LINK });
   assert.ok(text().includes('meet.google.com/mmm-mone-mmm'));
   await click(buttons('Join Exam')[0]);
   assert.deepEqual(opened, [[MENTOR_LINK, '_blank', undefined]]);
   await cleanup(); cleanup = null;
 
-  await open('learn-exam', { exam: exam({ mentor_meet_link: null }) });
+  await open('learn-exam', { exam: exam({ ...IN_WINDOW, mentor_meet_link: null }) });
   assert.ok(text().includes("Your mentor's Meet link is not available yet."));
   assert.ok(buttons('Join Exam')[0].disabled);
 });
 
 test("Learn: each scheduled exam in the Exams list joins its own mentor's room", async () => {
   stubWindowOpen();
-  await open('learn-exams', { exams: [exam(), exam({ id: 'e-2', chapter_name: 'Decimals', mentor_meet_link: null })], meetLink: STUDENT_LINK });
+  await open('learn-exams', { exams: [exam(IN_WINDOW), exam({ ...IN_WINDOW, id: 'e-2', chapter_name: 'Decimals', mentor_meet_link: null })], meetLink: STUDENT_LINK });
   await click(buttons('Join Exam')[0]);
   assert.deepEqual(opened, [[MENTOR_LINK, '_blank', undefined]]);
   assert.ok(buttons('Meet link not available')[0].disabled);
   assert.ok(text().includes("Your mentor's Meet link is not available yet."));
+});
+
+test('Learn: Join Exam opens exactly at the server\'s start_opens_at and closes at the scheduled end', () => {
+  const row = exam({ startIn: 30 * 60 * 1000 });
+  const opens = new Date(row.start_opens_at).getTime();
+  const ends = new Date(row.end_time).getTime();
+  assert.equal(learnExams.examJoinable(row, opens - 1), false, 'one instant before');
+  assert.equal(learnExams.examJoinable(row, opens), true, 'exactly at the boundary');
+  assert.equal(learnExams.examJoinable(row, ends - 1), true);
+  assert.equal(learnExams.examJoinable(row, ends), false, 'from the scheduled end');
+  assert.equal(learnExams.examJoinAhead(row, opens - 1), true);
+  assert.equal(learnExams.examJoinAhead(row, opens), false);
+  // The window is the server's: a different start_opens_at moves it, Learn counts no minutes of its own.
+  const early = { ...row, start_opens_at: new Date(opens - 10 * 60 * 1000).toISOString() };
+  assert.equal(learnExams.examJoinable(early, opens - 5 * 60 * 1000), true);
+  for (const status of ['attended', 'cancelled']) {
+    assert.equal(learnExams.examJoinable({ ...row, status }, opens), false, status);
+  }
+});
+
+test('Learn: the next exam card shows Join Exam only inside its window -- before it, when Join opens; never once it has ended', async () => {
+  stubWindowOpen();
+  await open('learn-exam', { exam: exam({ startIn: 30 * 60 * 1000 }) });
+  assert.equal(buttons('Join Exam').length, 0, 'not before the window');
+  assert.match(text(), /Join opens at \d{1,2}:\d{2}/);
+  await cleanup(); cleanup = null;
+  await open('learn-exam', { exam: exam(IN_WINDOW) });
+  assert.equal(buttons('Join Exam').length, 1);
+  assert.ok(!text().includes('Join opens at'));
+  await cleanup(); cleanup = null;
+  // Started 10 minutes ago and still under way: joinable until its end.
+  await open('learn-exam', { exam: exam({ startIn: -10 * 60 * 1000, started_at: at(-10 * 60 * 1000) }) });
+  assert.equal(buttons('Join Exam').length, 1);
+  await cleanup(); cleanup = null;
+  await open('learn-exam', { exam: exam({ startIn: -2 * HOUR }) });
+  assert.equal(buttons('Join Exam').length, 0, 'not after the scheduled end');
+  assert.ok(!text().includes('Join opens at'));
+});
+
+test('Learn: in the Exams list, Join Exam only inside the window; none once completed or cancelled; additional exams as before', async () => {
+  stubWindowOpen();
+  await open('learn-exams', {
+    exams: [
+      exam({ id: 'e-later', chapter_name: 'Later', startIn: 3 * HOUR }),
+      exam({ ...IN_WINDOW, id: 'e-now', chapter_name: 'Now' }),
+      exam({ id: 'e-over', chapter_name: 'Overran', startIn: -2 * HOUR }),
+    ],
+    additionalExams: [{ id: 'a-1', title: 'Worksheet A', status: 'assigned', created_at: at(-HOUR), question_paper: [], answer_sheet: [] }],
+  });
+  assert.equal(buttons('Join Exam').length, 1, 'only the exam inside its window');
+  assert.match(text(), /Join opens at \d{1,2}:\d{2}/);
+  assert.ok(text().includes('Worksheet A'), 'the additional exam is listed as before');
+  await click(buttons('Join Exam')[0]);
+  assert.deepEqual(opened, [[MENTOR_LINK, '_blank', undefined]]);
+  await cleanup(); cleanup = null;
+  // Completed (attended, its result still to come) and cancelled exams are past: no Join.
+  await open('learn-exams', {
+    exams: [
+      exam({ ...IN_WINDOW, id: 'e-done', chapter_name: 'Done', status: 'attended' }),
+      exam({ ...IN_WINDOW, id: 'e-off', chapter_name: 'Off', status: 'cancelled' }),
+    ],
+  });
+  assert.equal(buttons('Join Exam').length, 0);
+  await click(buttons('Past')[0]);
+  assert.ok(text().includes('Done') && text().includes('Off'));
+  assert.equal(buttons('Join Exam').length, 0);
+  assert.ok(text().includes('Attended'), 'completed, its result still to come');
 });
 
 test("Team: a team manager sets a mentor's Meet link with the same PUT, as mentor_meet_link", async () => {

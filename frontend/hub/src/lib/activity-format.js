@@ -59,6 +59,9 @@ export const ACTION_LABELS = {
   'exam.reschedule': 'Exam rescheduled',
   'exam.cancel': 'Exam cancelled',
   'exam.mark_attended': 'Exam marked attended',
+  'exam.start': 'Exam started',
+  'exam.complete': 'Exam completed',
+  'exam.record_result': 'Exam result recorded',
   'exam.update_result': 'Exam result updated',
   'additional_exam.create': 'Additional exam assigned',
   'additional_exam.submit': 'Answer sheet submitted',
@@ -352,6 +355,15 @@ export function describeActivity(row) {
       const s = c.score?.new;
       const m = c.max_score?.new;
       return s != null && m != null ? `Marked the exam attended — scored ${s}/${m}` : 'Marked the exam attended';
+    }
+    case 'exam.start':
+      return 'Started the exam';
+    case 'exam.complete':
+      return 'Marked the exam completed';
+    case 'exam.record_result': {
+      const s = c.score?.new;
+      const m = c.max_score?.new;
+      return s != null && m != null ? `Recorded the exam result — scored ${s}/${m}` : 'Recorded the exam result';
     }
     case 'exam.update_result': {
       const s = c.score;

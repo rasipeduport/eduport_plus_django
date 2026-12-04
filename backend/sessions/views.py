@@ -508,6 +508,14 @@ class SessionsView(APIView):
                         },
                         status=status.HTTP_409_CONFLICT
                     )
+                # A class someone has started is no longer cancelled: it is
+                # completed, attended, or -- once it ends -- recorded as its outcome.
+                if new_status == 'CANCELLED' and session.started_at is not None:
+                    return Response(
+                        {"error": "This session has started, so it can no longer be cancelled. Once its scheduled time ends, record its outcome instead.",
+                         "code": lifecycle.SESSION_STARTED},
+                        status=status.HTTP_409_CONFLICT
+                    )
                 # A class is cancelled only until its scheduled end; after
                 # that, what happened to it is recorded as its outcome.
                 if new_status == 'CANCELLED' and timezone.now() >= session.end_time:
@@ -535,6 +543,15 @@ class SessionsView(APIView):
                     link_updates[field] = normalize_link(data[field])
                 except ValueError as exc:
                     return Response({"error": f"{field} {exc}"}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Resource links wait for the class's attendance (sessions.lifecycle):
+        # on an attended class, or in the request that marks it attended.
+        if link_updates and (new_status or session.status) != SessionStatusChoices.ATTENDED:
+            return Response(
+                {"error": "Resource links can be added once the session is marked attended.",
+                 "code": lifecycle.RESOURCES_AFTER_ATTENDANCE},
+                status=status.HTTP_409_CONFLICT
+            )
 
         # The assignment behind a submitted or scored homework is locked.
         if 'homework_link' in link_updates:
@@ -595,18 +612,21 @@ class SessionsView(APIView):
                     status=status.HTTP_409_CONFLICT
                 )
 
-        # Attended means the class took place: never before its scheduled end,
-        # and never together with a move of that end.
+        # Attended means the class took place: once its tutor has completed it,
+        # or -- without that completion -- an hour after its scheduled end
+        # (sessions.lifecycle.may_mark_attended); never together with a move
+        # of that end. Attendance never completes the class.
         if new_status == 'ATTENDED' and session.status != SessionStatusChoices.ATTENDED:
             if new_start_time:
                 return Response(
                     {"error": "Reschedule a session and mark it attended separately."},
                     status=status.HTTP_400_BAD_REQUEST
                 )
-            if timezone.now() < session.end_time:
+            if not lifecycle.may_mark_attended(session, timezone.now()):
                 return Response(
-                    {"error": "This class has not ended yet. It can be marked attended once it ends.",
-                     "code": lifecycle.CLASS_NOT_ENDED, "ends_at": session.end_time.isoformat()},
+                    {"error": "This session can be marked attended once its tutor completes it, or from one hour after its scheduled end.",
+                     "code": lifecycle.CLASS_NOT_ENDED, "ends_at": session.end_time.isoformat(),
+                     "attendance_opens_at": lifecycle.attendance_opens_at(session).isoformat()},
                     status=status.HTTP_409_CONFLICT
                 )
 
@@ -819,16 +839,16 @@ class SessionsView(APIView):
 
     def _tutor_update_notes(self, request, session, data):
         """
-        The tutor's post-session responsibility: the notes link of a session
-        assigned to them, which completes it (sessions.lifecycle). The request
-        may carry nothing but `id` and `notes_link`; never on a cancelled
-        class or one recorded as not conducted. Only once someone has started
-        the class (SESSION_NOT_STARTED) and its scheduled end has passed
-        (CLASS_NOT_ENDED): then the first notes complete it, however long after
-        its end they come in -- status ATTENDED, completed_at and completed_by;
-        once completed, notes are edits that never complete it again. Logged
-        as `session.update_links` (the same entry a mentor's link edit
-        produces) and, for the completion, `session.complete`.
+        The tutor's notes: the notes link of a session assigned to them
+        (sessions.lifecycle.check_tutor_notes). The request may carry nothing
+        but `id` and `notes_link`; never on a cancelled class or one recorded
+        as not conducted, and only once someone has started the class
+        (SESSION_NOT_STARTED) -- then at any time, before or after its
+        completion or its attendance. Notes never complete the class and never
+        change its attendance: Complete Session (SessionCompleteView) does the
+        one, Mark Attended the other. Logged as `session.update_links` (the
+        same entry a mentor's link edit produces). `completed` in the answer is
+        always false, kept for older clients.
         """
         # Whose class it is comes first (checked again under the row's lock below).
         if session.tutor_id is None or session.tutor_id != request.user.id:
@@ -851,17 +871,14 @@ class SessionsView(APIView):
         if not notes_link:
             return Response({"error": "A notes link is required."}, status=status.HTTP_400_BAD_REQUEST)
 
-        now = timezone.now()
         try:
             with transaction.atomic():
-                session, mode = lifecycle.tutor_notes_target(
-                    session, request.user, now, "Notes cannot be added to a cancelled session."
+                session = lifecycle.tutor_notes_target(
+                    session, request.user, "Notes cannot be added to a cancelled session."
                 )
                 before_notes = session.notes_link
-                before_status = session.status
                 session.notes_link = notes_link
-                fields = ['notes_link', 'updated_at'] + lifecycle.apply_notes(session, mode, request.user, now)
-                session.save(update_fields=fields)
+                session.save(update_fields=['notes_link', 'updated_at'])
                 drop_stale_files(session, ['notes_link'])
         except lifecycle.SessionStateError as exc:
             return Response(exc.response_data(), status=exc.status)
@@ -876,14 +893,9 @@ class SessionsView(APIView):
                 changes={"notes_link": {"old": before_notes, "new": notes_link}},
                 request=request,
             )
-        completing = mode == lifecycle.NOTES_COMPLETE
-        if completing:
-            # Attended now: its homework row follows, as for a mentor's Mark Attended.
-            sync_homework_for_session(session, request.user, request, source='tutor_completion')
-            lifecycle.log_completion(session, before_status, request)
 
         return Response(
-            {"success": True, "completed": completing, "session": SessionSerializer(session).data},
+            {"success": True, "completed": False, "session": SessionSerializer(session).data},
             status=status.HTTP_200_OK
         )
 
@@ -897,9 +909,9 @@ class SessionStartView(APIView):
     before its scheduled start until its scheduled end, by the server's clock
     (sessions.lifecycle.start_session). Repeating it, by anyone, changes
     nothing (``changed`` false) and logs nothing more. A start is for meeting
-    access and activity tracking, and it opens the tutor's notes: it never
-    completes the class on its own -- only its tutor's own notes do, and only
-    on a class someone started (sessions.lifecycle). Reached with
+    access and activity tracking, and it opens the tutor's notes and Complete
+    Session: it never completes the class on its own -- only its tutor's
+    Complete Session does (SessionCompleteView). Reached with
     accounts.edit_session_notes (tutors: then only their assigned sessions) or
     accounts.manage_session (administrators and mentors: then only the
     students within their session scope).
@@ -918,6 +930,38 @@ class SessionStartView(APIView):
             lifecycle.log_start(session, request)
         return Response(
             {"success": True, "changed": changed, "session": SessionSerializer(session).data},
+            status=status.HTTP_200_OK
+        )
+
+
+class SessionCompleteView(APIView):
+    """
+    POST /api/sessions/<session_id>/complete/
+
+    Complete Session: the assigned tutor's explicit statement that they have
+    taught the class (sessions.lifecycle.complete_session) -- any time once
+    someone has started it, before or after its scheduled end, with or without
+    notes. Records ``completed_at`` and ``completed_by``; the status is left
+    as it is, so a completed class stays SCHEDULED -- holding its booked time
+    -- until an administrator or the student's mentor marks it attended.
+    Repeating it changes nothing (``completed`` false) and logs nothing more.
+    Reached with accounts.edit_session_notes (tutors), then only for the
+    sessions assigned to the caller.
+    """
+    permission_classes = [IsAuthenticated, HasAppPermission('accounts.edit_session_notes')]
+
+    def post(self, request, session_id, *args, **kwargs):
+        try:
+            with transaction.atomic():
+                session, completed = lifecycle.complete_session(Session(pk=session_id), request.user)
+        except Session.DoesNotExist:
+            return Response({"error": "Session not found"}, status=status.HTTP_404_NOT_FOUND)
+        except lifecycle.SessionStateError as exc:
+            return Response(exc.response_data(), status=exc.status)
+        if completed:
+            lifecycle.log_completion(session, session.status, request)
+        return Response(
+            {"success": True, "completed": completed, "session": SessionSerializer(session).data},
             status=status.HTTP_200_OK
         )
 
@@ -1015,13 +1059,16 @@ class SessionFileUploadView(APIView):
     Attach an uploaded PDF / image / video as the session's notes, recording
     or homework. The bytes go to MEDIA_ROOT and the field's link column is
     set to the download view's URL -- so from then on the row is treated
-    exactly as if that URL had been pasted (completion, filters, "Open").
+    exactly as if that URL had been pasted (content state, filters, "Open").
     Who may upload to a field mirrors who may set its link through PUT:
     manage_session -> any field on sessions within the caller's session scope,
-    edit_session_notes alone -> notes on the sessions assigned to them, which
-    complete the class exactly as notes through PUT do (sessions.lifecycle).
+    once the class is attended (RESOURCES_AFTER_ATTENDANCE);
+    edit_session_notes alone -> notes on the sessions assigned to them, once
+    someone has started the class, under the same rules as notes through PUT
+    (sessions.lifecycle.check_tutor_notes): they never complete the class.
     Never on a cancelled class or one recorded as not conducted. Replaces a
-    previous upload for the same field.
+    previous upload for the same field. `completed` in the answer is always
+    false, kept for older clients.
     """
     permission_classes = [IsAuthenticated, HasAnyAppPermission('accounts.manage_session', 'accounts.edit_session_notes')]
     parser_classes = [MultiPartParser, FormParser]
@@ -1063,16 +1110,23 @@ class SessionFileUploadView(APIView):
                  "code": lifecycle.OUTCOME_RECORDED},
                 status=status.HTTP_409_CONFLICT
             )
+        # Staff resource files wait for the class's attendance, as their links do through PUT.
+        if not tutor_notes and session.status != SessionStatusChoices.ATTENDED:
+            return Response(
+                {"error": "Resource files can be added once the session is marked attended.",
+                 "code": lifecycle.RESOURCES_AFTER_ATTENDANCE},
+                status=status.HTTP_409_CONFLICT
+            )
         if field == SessionContentField.HOMEWORK:
             try:
                 assert_assignment_editable(session)
             except HomeworkStateError as exc:
                 return Response({"error": str(exc)}, status=status.HTTP_409_CONFLICT)
-        # A tutor's notes wait for a start and the scheduled end -- refused
-        # before any byte is stored (and checked again under the row's lock).
+        # A tutor's notes wait for a start -- refused before any byte is
+        # stored (and checked again under the row's lock).
         if tutor_notes:
             try:
-                lifecycle.notes_mode(session, request.user, timezone.now(), "Content cannot be attached to a cancelled session.")
+                lifecycle.check_tutor_notes(session, request.user, "Content cannot be attached to a cancelled session.")
             except lifecycle.SessionStateError as exc:
                 return Response(exc.response_data(), status=exc.status)
 
@@ -1085,33 +1139,28 @@ class SessionFileUploadView(APIView):
             return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         link_field = f"{field}_link"
-        now = timezone.now()
-        mode = None
 
         try:
             with transaction.atomic():
                 # The row again, under its lock: the checks are made once more
                 # against what it is now (sessions.lifecycle).
                 if tutor_notes:
-                    session, mode = lifecycle.tutor_notes_target(
-                        session, request.user, now, "Content cannot be attached to a cancelled session."
+                    session = lifecycle.tutor_notes_target(
+                        session, request.user, "Content cannot be attached to a cancelled session."
                     )
                 else:
                     session = lifecycle.locked(session)
-                    if session.status in (SessionStatusChoices.CANCELLED, SessionStatusChoices.NOT_CONDUCTED):
+                    if session.status != SessionStatusChoices.ATTENDED:
                         raise lifecycle.SessionStateError(
                             lifecycle.SESSION_CHANGED, "This session changed while you were editing it. Reload and try again.",
                         )
                 before_link = getattr(session, link_field)
-                before_status = session.status
                 session_file = self._store(request, session, field, upload, content_type, extension)
                 new_link = request.build_absolute_uri(session_file.link_path())
                 setattr(session, link_field, new_link)
-                fields = [link_field, 'updated_at'] + lifecycle.apply_notes(session, mode, request.user, now)
-                session.save(update_fields=fields)
+                session.save(update_fields=[link_field, 'updated_at'])
         except lifecycle.SessionStateError as exc:
             return Response(exc.response_data(), status=exc.status)
-        completing = mode == lifecycle.NOTES_COMPLETE
 
         if field == SessionContentField.HOMEWORK:
             sync_homework_for_session(session, request.user, request, source='upload')
@@ -1130,14 +1179,11 @@ class SessionFileUploadView(APIView):
             },
             request=request,
         )
-        if completing:
-            sync_homework_for_session(session, request.user, request, source='tutor_completion')
-            lifecycle.log_completion(session, before_status, request)
 
         file_data = SessionFileSerializer(session_file).data
         file_data['url'] = new_link
         return Response(
-            {"success": True, "completed": completing, "session": SessionSerializer(session).data, "file": file_data},
+            {"success": True, "completed": False, "session": SessionSerializer(session).data, "file": file_data},
             status=status.HTTP_200_OK
         )
 
@@ -1257,6 +1303,29 @@ class SessionFileDownloadView(APIView):
         return response
 
 
+def _cancel_scheduled(session, reason):
+    """
+    Cancel ``session`` under its row lock (call inside ``transaction.atomic()``):
+    re-read first, so a class started -- or otherwise changed -- since it was
+    read is refused (SESSION_STARTED, SESSION_CHANGED) rather than cancelled
+    over that change. Writes only the status and the reason.
+    """
+    current = lifecycle.locked(session)
+    if current.started_at is not None:
+        raise lifecycle.SessionStateError(
+            lifecycle.SESSION_STARTED,
+            "This session has started, so it can no longer be cancelled. Once its scheduled time ends, record its outcome instead.",
+        )
+    if current.status != SessionStatusChoices.SCHEDULED:
+        raise lifecycle.SessionStateError(
+            lifecycle.SESSION_CHANGED, "This session changed while you were editing it. Reload and try again.",
+        )
+    current.status = SessionStatusChoices.CANCELLED
+    current.cancellation_reason = reason
+    current.save(update_fields=['status', 'cancellation_reason', 'updated_at'])
+    return current
+
+
 class CancelSeriesView(APIView):
     """
     POST: Cancel a scheduled class within a series, shifting/renumbering subsequent classes,
@@ -1294,6 +1363,13 @@ class CancelSeriesView(APIView):
 
         if target_session.status != SessionStatusChoices.SCHEDULED:
             return Response({"error": "Only scheduled sessions can be cancelled"}, status=status.HTTP_400_BAD_REQUEST)
+        # A class someone has started is no longer cancelled (sessions.lifecycle), in a series as on its own.
+        if target_session.started_at is not None:
+            return Response(
+                {"error": "This session has started, so it can no longer be cancelled. Once its scheduled time ends, record its outcome instead.",
+                 "code": lifecycle.SESSION_STARTED},
+                status=status.HTTP_409_CONFLICT
+            )
         # Cancelled only until its scheduled end; after that its outcome is recorded instead.
         if timezone.now() >= target_session.end_time:
             return Response(
@@ -1326,11 +1402,12 @@ class CancelSeriesView(APIView):
 
         # Scenario A: No series_id or no class number. Fall back to simple cancellation.
         if not target_session.series_id or target_session.class_number is None:
-            with transaction.atomic():
-                target_session.status = SessionStatusChoices.CANCELLED
-                target_session.cancellation_reason = cancellation_reason
-                target_session.save()
-            
+            try:
+                with transaction.atomic():
+                    target_session = _cancel_scheduled(target_session, cancellation_reason)
+            except lifecycle.SessionStateError as exc:
+                return Response(exc.response_data(), status=exc.status)
+
             log_cancel_operation(0, None)
             return Response({"success": True, "renumberedCount": 0, "newSession": None}, status=status.HTTP_200_OK)
 
@@ -1342,10 +1419,11 @@ class CancelSeriesView(APIView):
         ).order_by('class_number')
 
         if not subsequent.exists():
-            with transaction.atomic():
-                target_session.status = SessionStatusChoices.CANCELLED
-                target_session.cancellation_reason = cancellation_reason
-                target_session.save()
+            try:
+                with transaction.atomic():
+                    target_session = _cancel_scheduled(target_session, cancellation_reason)
+            except lifecycle.SessionStateError as exc:
+                return Response(exc.response_data(), status=exc.status)
 
             log_cancel_operation(0, None)
             return Response({"success": True, "renumberedCount": 0, "newSession": None}, status=status.HTTP_200_OK)
@@ -1405,10 +1483,11 @@ class CancelSeriesView(APIView):
                     status=status.HTTP_409_CONFLICT
                 )
 
-            # 1. Cancel target session
-            target_session.status = SessionStatusChoices.CANCELLED
-            target_session.cancellation_reason = cancellation_reason
-            target_session.save()
+            # 1. Cancel target session (refused, before anything else is written, if it was started meanwhile)
+            try:
+                target_session = _cancel_scheduled(target_session, cancellation_reason)
+            except lifecycle.SessionStateError as exc:
+                return Response(exc.response_data(), status=exc.status)
 
             # 2. Shift subsequent classes: class_number - 1, and update titles
             max_original_class_num = subsequent.last().class_number

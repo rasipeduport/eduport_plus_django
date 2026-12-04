@@ -5,16 +5,9 @@ import { MENTOR_TIMEZONE, formatShortDateInZone, formatTimeInZone } from '@/lib/
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { ExamStatusBadge } from '@/components/exams/exam-status-badge';
 import { ResultCell } from '@/components/exams/result-cell';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import {
-  ADDITIONAL_STATUS_VARIANT,
-  EXAM_STATUS_VARIANT,
-  additionalExamStatusLabel,
-  examStatusLabel,
-  formatBytes,
-  isHttpsUrl,
-} from '@/lib/exam-status';
+import { ADDITIONAL_STATUS_VARIANT, additionalExamStatusLabel, formatBytes, isHttpsUrl } from '@/lib/exam-status';
 import { EMPTY, EmptyState, ProfileTable, SectionHeading, Td } from './profile-primitives';
 
 const CHAPTER_COLUMNS = [
@@ -104,11 +97,7 @@ export function ExamsTab({ exams, additionalExams, stats, studentId, onOpenAddit
             keyOf={(exam) => exam.id}
             emptyMessage="No chapter exams yet."
             renderRow={(exam) => {
-              const status = (exam.status || '').toLowerCase();
               const recording = (exam.recording_link || '').trim();
-              const badge = (
-                <Badge variant={EXAM_STATUS_VARIANT[status] || 'secondary'}>{examStatusLabel(exam)}</Badge>
-              );
               return (
                 <>
                   <Td className="whitespace-nowrap">
@@ -123,18 +112,8 @@ export function ExamsTab({ exams, additionalExams, stats, studentId, onOpenAddit
                     </span>
                   </Td>
                   <Td>
-                    {status === 'cancelled' && exam.cancellation_reason ? (
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <span className="cursor-help">{badge}</span>
-                        </TooltipTrigger>
-                        <TooltipContent>
-                          <p className="max-w-xs">{exam.cancellation_reason}</p>
-                        </TooltipContent>
-                      </Tooltip>
-                    ) : (
-                      badge
-                    )}
+                    {/* Scheduled, In Progress, Awaiting Completion, Not Started, Completed + Result Pending, Scored, Cancelled. */}
+                    <ExamStatusBadge exam={exam} />
                   </Td>
                   <Td>
                     <ResultCell score={exam.score} maxScore={exam.max_score} />

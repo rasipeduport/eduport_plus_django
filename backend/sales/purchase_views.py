@@ -16,7 +16,7 @@ from rest_framework.views import APIView
 from core.permissions import HasAppPermission
 from . import additional_purchases, payments, student_finance
 from .models import ChapterClassMode, PlanType
-from .payment_models import PaymentMethod, PaymentStatus
+from .payment_models import COLLECTION_METHOD_CHOICES, PaymentMethod, PaymentStatus
 from .payment_views import ReceiptSerializer
 from .services import SalesError
 from .views import _invalid, _paged, _refused
@@ -137,7 +137,7 @@ class PurchaseAmountView(APIView):
 
 
 class CollectionSerializer(ClassesSerializer, ReceiptSerializer):
-    method = serializers.ChoiceField(choices=PaymentMethod.choices, default=PaymentMethod.STRIPE)
+    method = serializers.ChoiceField(choices=COLLECTION_METHOD_CHOICES, default=PaymentMethod.STRIPE)
 
 
 class PurchasePaymentsView(APIView):

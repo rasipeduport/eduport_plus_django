@@ -27,13 +27,27 @@ const cards = [
   }
 ];
 
+/** Hours as the API sends them: 62 or 61.5. */
+function formatHours(value) {
+  const hours = Number(value);
+  return Number.isInteger(hours) ? String(hours) : hours.toFixed(1);
+}
+
+/**
+ * Purchased is the class quota in hours; Scheduled and Attended count this
+ * student's classes in Eduport Plus. Hours attended before Eduport Plus
+ * (a prefilled student's history) are shown on their own line, never added to
+ * Attended.
+ */
 export function ClassesSection({
   totalClassQuota,
   scheduledCount,
   attendedCount,
+  historicalAttendedHours = null,
   loading
 }) {
   const values = [totalClassQuota, scheduledCount, attendedCount];
+  const historical = Number(historicalAttendedHours) || 0;
 
   return (
     <section>
@@ -72,6 +86,12 @@ export function ClassesSection({
           </div>
         ))}
       </div>
+      {historical > 0 ? (
+        <p className="border-border text-text-secondary mt-3 rounded-2xl border px-4 py-3 text-sm">
+          <span className="text-text-primary font-semibold tabular-nums">{formatHours(historical)} hrs</span> attended
+          before Eduport Plus. They are part of your class credits and are not counted in Attended above.
+        </p>
+      ) : null}
     </section>
   );
 }

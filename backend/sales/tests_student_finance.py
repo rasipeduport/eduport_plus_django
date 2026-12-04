@@ -80,8 +80,8 @@ class StudentFinanceTests(QuoteTestCase, APITestCase):
         data = self.finance().json()
         self.assertEqual(data['summary'], {
             'purchased_classes': '20', 'paid_classes': '14', 'pending_classes': '6', 'total_amount': '1000', 'paid_amount': '700',
-            'pending_amount': '300', 'collectible_amount': '300', 'autopay_amount': '0', 'class_quota': '10',
-            'classes_not_credited': '4', 'refunded_amount': '0'})
+            'pending_amount': '300', 'collectible_amount': '300', 'autopay_amount': '0', 'class_quota': '14',
+            'classes_not_credited': '0', 'refunded_amount': '0'})
         initial, extra = data['purchases']
         self.assertEqual((initial['kind'], initial['payment_status'], initial['outstanding_amount'], initial['can_collect']),
                          ('NEW', 'PAID', '0', False))
@@ -106,7 +106,7 @@ class StudentFinanceTests(QuoteTestCase, APITestCase):
         self.assertEqual((paged['count'], [row['id'] for row in paged['results']]), (2, [oldest['id']]))
         self.assertEqual(self.as_user().get(url, {'status': 'LOST'}).status_code, 400)
 
-    def test_full_and_partial_collection_through_stripe_links_records_money_only(self):
+    def test_full_and_partial_collection_through_stripe_links_credits_each_payment(self):
         self.enrolled(mode='PARTIAL', classes='6')
         sale = self.initial_sale()
         self.assertEqual(self.as_user().get(f'/api/sales/purchases/{sale.pk}/amount/', {'classes': '2'}).json()['amount'], '100')
@@ -122,9 +122,9 @@ class StudentFinanceTests(QuoteTestCase, APITestCase):
         state = self.as_user().get(f'/api/sales/purchases/{sale.pk}/').json()
         self.assertEqual((state['totals']['outstanding_amount'], state['totals']['fully_paid'], state['can_collect']), ('0', True, False))
         self.assertEqual([row['payment_type'] for row in state['payments']], ['INITIAL', 'BALANCE', 'BALANCE'])
-        # Existing class-credit rules: enrollment credited the first 6 classes; balance payments record money only.
+        # Enrollment credited the first 6 classes; each balance payment credits its own 2.
         self.student.refresh_from_db()
-        self.assertEqual((self.student.total_class_quota, state['totals']['classes_not_credited']), (D(6), '4'))
+        self.assertEqual((self.student.total_class_quota, state['totals']['classes_not_credited']), (D(10), '0'))
         self.assertEqual(Payment.objects.filter(status='SUCCEEDED').count(), 3)
         done = self.link(sale.pk, '1')
         self.assertEqual((done.status_code, done.json()['error']), (400, 'INVALID_ALLOCATION'))
@@ -160,7 +160,7 @@ class StudentFinanceTests(QuoteTestCase, APITestCase):
         self.assertEqual(self.receipt(sale.pk, request_id=request_id, amount='199').status_code, 409)
         self.assertEqual(Payment.objects.count(), 2)
         self.student.refresh_from_db()
-        self.assertEqual(self.student.total_class_quota, D(6))  # Money only.
+        self.assertEqual(self.student.total_class_quota, D(10))  # Its 4 classes are credited with it.
 
         proof = f'/api/sales/purchases/{sale.pk}/payments/{payment.pk}/proof/'
         download = self.as_user().get(proof)
@@ -191,7 +191,7 @@ class StudentFinanceTests(QuoteTestCase, APITestCase):
         self.assertEqual((again.status_code, again.json()['error']), (400, 'INVALID_ALLOCATION'))
         self.assertEqual(Payment.objects.filter(status='SUCCEEDED').count(), 2)
         self.student.refresh_from_db()
-        self.assertEqual(self.student.total_class_quota, D(6))
+        self.assertEqual(self.student.total_class_quota, D(10))
 
     def test_a_student_without_an_account_has_no_finance(self):
         self.enrolled()

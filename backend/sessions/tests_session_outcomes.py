@@ -1,12 +1,13 @@
 """
 Where a normal session stands and what is recorded about it once it is over
-(sessions.lifecycle): the derived class state, the tutor's notes completing a
-started class whenever they come in after its end (no deadline, no approval),
-No-show / Not Conducted recorded by an administrator or the student's mentor,
-an administrator's audited correction or revocation of it, the credit each
-outcome leaves used, and the cut-off for cancelling.
+(sessions.lifecycle): the derived class state, the tutor's Complete Session on
+a started class whenever it comes (no deadline, no approval) and notes that
+never complete it, No-show / Not Conducted recorded by an administrator or the
+student's mentor, an administrator's audited correction or revocation of it,
+the credit each outcome leaves used, and the cut-off for cancelling.
 """
 from datetime import timedelta
+from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, connection, transaction
@@ -146,44 +147,51 @@ class ClassStateTests(OutcomeWorld):
 
 
 class NotesWithoutDeadlineTests(OutcomeWorld):
-    def mode_at(self, session, now):
-        with transaction.atomic():
-            return lifecycle.tutor_notes_target(session, self.tutor, now, 'cancelled')[1]
-
-    def test_notes_complete_a_started_class_whenever_they_come_in_after_its_end(self):
-        session = self.make(-timedelta(days=40), started=True)
-        for after in (timedelta(0), timedelta(hours=48), timedelta(hours=48, microseconds=1), timedelta(days=30)):
+    def test_complete_session_completes_a_started_class_whenever_it_comes(self):
+        # Before its scheduled end or long after it: no deadline, nothing to approve, and the status stays SCHEDULED.
+        for after in (-timedelta(minutes=30), timedelta(0), timedelta(hours=48), timedelta(days=30)):
             with self.subTest(after=after):
-                self.assertEqual(self.mode_at(session, session.end_time + after), lifecycle.NOTES_COMPLETE)
+                session = self.make(-timedelta(days=40), started=True)
+                at = session.end_time + after
+                with transaction.atomic():
+                    completed, changed = lifecycle.complete_session(session, self.tutor, now=at)
+                self.assertTrue(changed)
+                self.assertEqual((completed.status, completed.completed_at, completed.completed_by), (SCHEDULED, at, self.tutor))
 
-    def test_notes_weeks_after_the_class_complete_it_with_no_approval(self):
+    def test_complete_session_weeks_after_the_class_needs_no_approval_and_awaits_attendance(self):
         session = self.make(-timedelta(days=21), started=True, homework_link='https://hw.example/1')
-        res = self.notes(self.tutor, session)
+        res = self.complete(self.tutor, session)
         self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
         self.assertTrue(res.data['completed'])
-        self.assertNotIn('late_notes', res.data)
         session.refresh_from_db()
-        self.assertEqual((session.status, session.completed_by), (ATTENDED, self.tutor))
+        self.assertEqual((session.status, session.completed_by), (SCHEDULED, self.tutor))
         self.assertGreater(session.completed_at, session.end_time + timedelta(days=20))
         self.assertEqual(lifecycle.class_state(session, timezone.now()), ClassState.COMPLETED)
         self.assertEqual(self.logs(session, 'session.complete').count(), 1)
-        self.assertFalse(self.logs(session, 'session.submit_late_notes').exists())
+        # Its homework row follows its attendance, as for any class marked attended.
+        self.assertFalse(Homework.objects.filter(session=session).exists())
+        self.assertEqual(self.attend(self.mentor, session).status_code, status.HTTP_200_OK)
         self.assertEqual(Homework.objects.get(session=session).status, 'ASSIGNED')
         self.assertEqual(self.row(self.mentor, session)['class_state'], 'completed')
 
-    def test_uploaded_notes_days_later_complete_it_too(self):
-        session = self.make(-timedelta(days=3), started=True)
-        res = self.upload_notes(self.tutor, session)
-        self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
-        self.assertTrue(res.data['completed'])
-        self.assertNotIn('late_notes', res.data)
-        session.refresh_from_db()
-        self.assertEqual((session.status, session.completed_by), (ATTENDED, self.tutor))
-        self.assertEqual(session.files.count(), 1)
+    def test_notes_and_uploaded_notes_never_complete_a_class(self):
+        for send in (self.notes, self.upload_notes):
+            with self.subTest(send=send.__name__):
+                session = self.make(-timedelta(days=3), started=True)
+                res = send(self.tutor, session)
+                self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
+                self.assertFalse(res.data['completed'])
+                session.refresh_from_db()
+                self.assertEqual((session.status, session.completed_at, session.completed_by), (SCHEDULED, None, None))
+                self.assertTrue(session.notes_link)
+                self.assertFalse(self.logs(session, 'session.complete').exists())
 
-    def test_a_class_staff_marked_attended_is_completed_by_its_tutors_later_notes(self):
+    def test_a_class_staff_marked_attended_is_completed_only_by_its_tutors_complete_session(self):
         session = self.make(-timedelta(days=3), started=True, status_value=ATTENDED)
-        self.assertTrue(self.notes(self.tutor, session).data['completed'])
+        self.assertFalse(self.notes(self.tutor, session).data['completed'])
+        session.refresh_from_db()
+        self.assertIsNone(session.completed_at)
+        self.assertTrue(self.complete(self.tutor, session).data['completed'])
         session.refresh_from_db()
         self.assertEqual((session.status, session.completed_by), (ATTENDED, self.tutor))
 
@@ -192,6 +200,8 @@ class NotesWithoutDeadlineTests(OutcomeWorld):
         res = self.notes(self.tutor, session)
         self.assertEqual(res.status_code, status.HTTP_409_CONFLICT, res.data)
         self.assertEqual(res.data['code'], lifecycle.SESSION_NOT_STARTED)
+        res = self.complete(self.tutor, session)
+        self.assertEqual((res.status_code, res.data['code']), (status.HTTP_409_CONFLICT, lifecycle.SESSION_NOT_STARTED))
         session.refresh_from_db()
         self.assertIsNone(session.completed_at)
 
@@ -258,7 +268,7 @@ class RecordOutcomeTests(OutcomeWorld):
 
     def test_never_on_a_completed_cancelled_or_recorded_class(self):
         completed = self.make(-timedelta(hours=3), started=True)
-        self.notes(self.tutor, completed)
+        self.complete(self.tutor, completed)
         cancelled = self.make(-timedelta(hours=5), status_value=CANCELLED, cancellation_reason='Sick')
         recorded = self.make(-timedelta(hours=7))
         self.record(self.mentor, recorded)
@@ -288,9 +298,9 @@ class RecordOutcomeTests(OutcomeWorld):
                 self.assertEqual(res.data['code'], lifecycle.INVALID_OUTCOME)
         self.assertEqual(self.record(self.mentor, session, OTHER, note='Power cut').status_code, status.HTTP_200_OK)
 
-    def test_a_class_its_tutors_notes_completed_days_later_is_not_recorded(self):
+    def test_a_class_its_tutor_completed_days_later_is_not_recorded(self):
         session = self.make(-timedelta(days=4), started=True)
-        self.assertTrue(self.notes(self.tutor, session).data['completed'])
+        self.assertTrue(self.complete(self.tutor, session).data['completed'])
         res = self.record(self.mentor, session, TUTOR_ABSENT)
         self.assertEqual(res.status_code, status.HTTP_409_CONFLICT, res.data)
         self.assertEqual(res.data['code'], lifecycle.SESSION_COMPLETED)
@@ -370,18 +380,19 @@ class OutcomeCorrectionTests(OutcomeWorld):
                 self.assertEqual(log.changes['status'], {'old': NOT_CONDUCTED, 'new': prior})
                 self.assertEqual(log.context['correction_note'], 'Recorded against the wrong class')
                 self.assertEqual(log.context['recorded_by_id'], str(self.mentor.id))
-        # The started class takes its tutor's notes again, completing it.
-        self.assertTrue(self.notes(self.tutor, cases['scheduled']).data['completed'])
+        # The started class may be completed by its tutor again.
+        self.assertTrue(self.complete(self.tutor, cases['scheduled']).data['completed'])
 
-    def test_after_a_revocation_the_tutors_notes_complete_the_class_however_late(self):
+    def test_after_a_revocation_the_tutor_completes_the_class_however_late(self):
         session = self.make(-timedelta(days=6), started=True)
         self.record(self.mentor, session, TUTOR_ABSENT)
         self.assertEqual(self.notes(self.tutor, session).data['code'], lifecycle.OUTCOME_RECORDED)
+        self.assertEqual(self.complete(self.tutor, session).data['code'], lifecycle.OUTCOME_RECORDED)
         self.assertEqual(self.revoke(self.admin, session).status_code, status.HTTP_200_OK)
         self.assertNotIn('late_notes_status', self.logs(session, 'session.revoke_outcome').get().changes)
-        self.assertTrue(self.notes(self.tutor, session).data['completed'])
+        self.assertTrue(self.complete(self.tutor, session).data['completed'])
         session.refresh_from_db()
-        self.assertEqual((session.status, session.completed_by), (ATTENDED, self.tutor))
+        self.assertEqual((session.status, session.completed_by), (SCHEDULED, self.tutor))
 
     def test_only_an_administrator_corrects_or_revokes(self):
         session = self.recorded()
@@ -449,21 +460,50 @@ class CreditTests(OutcomeWorld):
 
 
 class CancelCutOffTests(OutcomeWorld):
-    def test_a_class_is_cancelled_only_until_its_scheduled_end(self):
-        for session in (self.make(-timedelta(hours=3)), self.make(-timedelta(hours=5), started=True)):
-            res = self.put(self.mentor, {'id': str(session.id), 'status': 'CANCELLED', 'cancellation_reason': 'Sick'})
-            self.assertEqual(res.status_code, status.HTTP_409_CONFLICT, res.data)
-            self.assertEqual(res.data['code'], lifecycle.SESSION_ENDED)
-            self.client.force_authenticate(user=self.mentor)
+    def test_a_class_is_cancelled_only_until_someone_starts_it_or_its_scheduled_end(self):
+        cases = (
+            (self.make(-timedelta(hours=3)), lifecycle.SESSION_ENDED),
+            (self.make(-timedelta(hours=5), started=True), lifecycle.SESSION_STARTED),
+            # In progress: started, its scheduled end still to come -- and completed by its tutor, awaiting attendance.
+            (self.make(-timedelta(minutes=10), started=True), lifecycle.SESSION_STARTED),
+            (self.make(-timedelta(minutes=40), started=True,
+                       completed_at=self.now - timedelta(minutes=5), completed_by=self.tutor), lifecycle.SESSION_STARTED),
+        )
+        for session, code in cases:
+            with self.subTest(code=code, start=session.start_time):
+                res = self.put(self.mentor, {'id': str(session.id), 'status': 'CANCELLED', 'cancellation_reason': 'Sick'})
+                self.assertEqual((res.status_code, res.data['code']), (status.HTTP_409_CONFLICT, code), res.data)
+                self.client.force_authenticate(user=self.mentor)
+                res = self.client.post(reverse('sessions:cancel-series'),
+                                       {'session_id': str(session.id), 'cancellation_reason': 'Sick'}, format='json')
+                self.assertEqual((res.status_code, res.data['code']), (status.HTTP_409_CONFLICT, code), res.data)
+                self.assertEqual(Session.objects.get(pk=session.pk).status, SCHEDULED)
+        # Under way with nobody having started it, and upcoming: still cancelled as before, its credit returned.
+        for session in (self.make(-timedelta(minutes=10)), self.make(timedelta(days=2))):
+            with self.subTest(start=session.start_time):
+                res = self.put(self.mentor, {'id': str(session.id), 'status': 'CANCELLED', 'cancellation_reason': 'Sick'})
+                self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
+                self.assertEqual(Session.objects.get(pk=session.pk).status, CANCELLED)
+
+    def test_a_series_class_started_meanwhile_is_not_cancelled_over_its_start(self):
+        # The cancel-series path re-reads the class under its lock: a start that lands after the request
+        # read it is refused rather than overwritten.
+        session = self.make(timedelta(minutes=2))
+        self.client.force_authenticate(user=self.mentor)
+        real_locked = lifecycle.locked
+
+        def start_first(row):
+            Session.objects.filter(pk=row.pk).update(started_at=self.now, started_by=self.tutor)
+            return real_locked(row)
+
+        with mock.patch.object(lifecycle, 'locked', side_effect=start_first):
             res = self.client.post(reverse('sessions:cancel-series'),
                                    {'session_id': str(session.id), 'cancellation_reason': 'Sick'}, format='json')
-            self.assertEqual(res.status_code, status.HTTP_409_CONFLICT, res.data)
-            self.assertEqual(res.data['code'], lifecycle.SESSION_ENDED)
-            self.assertEqual(Session.objects.get(pk=session.pk).status, SCHEDULED)
-        # Under way, it may still be cancelled.
-        under_way = self.make(-timedelta(minutes=10), started=True)
-        res = self.put(self.mentor, {'id': str(under_way.id), 'status': 'CANCELLED', 'cancellation_reason': 'Sick'})
-        self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
+        self.assertEqual((res.status_code, res.data['code']), (status.HTTP_409_CONFLICT, lifecycle.SESSION_STARTED))
+        # Not cancelled. (The simulated start ran inside the refused request's transaction, so it is rolled back with
+        # it here; a real start commits on its own.)
+        session.refresh_from_db()
+        self.assertEqual((session.status, session.cancellation_reason), (SCHEDULED, None))
 
 
 class StudentViewTests(OutcomeWorld):
