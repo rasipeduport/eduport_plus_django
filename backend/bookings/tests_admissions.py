@@ -12,7 +12,8 @@ from rest_framework.test import APIClient
 from activity.models import ActivityLog
 
 from . import admissions
-from .models import BookingStatus, BookingType, Lead, ParentConfirmation
+from .booking_service import assign_tutor
+from .models import CONDUCTED, BookingStatus, BookingType, Lead, ParentConfirmation
 from .scheduling import BOOKING_TIMEZONE, indian_today
 from .tests_enquiries import account, booking, complete, lead
 
@@ -190,6 +191,64 @@ class AdmissionsBookingTests(AdmissionsTestCase):
             with self.subTest(key=key):
                 self.assertEqual(self.client.get(path, params).json()['count'], pending[key][booking_type])
         self.assertEqual(self.client.get('/api/leads/', {'owner': 'unassigned'}).json()['count'], pending['unassigned_leads'])
+
+    def test_needs_a_tutor_is_a_booked_booking_with_no_tutor_everywhere(self):
+        """
+        Demo Bookings -> Needs a tutor + Upcoming (assigned=false&when=upcoming),
+        the dashboard's classes to come that need a tutor and the sidebar's
+        badge (status=BOOKED&assigned=false&when=upcoming, one row) count the
+        same bookings: booked, no tutor. Cancelled, moved and taught bookings
+        never need one, whether a tutor is on them or not.
+        """
+        def with_tutor(made):
+            type(made).objects.filter(pk=made.pk).update(assigned_tutor=self.tutor, tutor_assigned_at=timezone.now())
+            return made
+
+        demo = booking(self.riya, 1, DEMO)                                        # BOOKED, no tutor: needs one
+        with_tutor(booking(self.riya, 2, DEMO))                                   # BOOKED, a tutor
+        for days, status in enumerate((BookingStatus.CANCELLED, BookingStatus.RESCHEDULED), start=3):
+            booking(self.riya, days, DEMO, status=status)                         # no tutor
+            with_tutor(booking(self.riya, days + 10, DEMO, status=status))        # a tutor
+        # A taught booking always has its tutor (the bookings' state_fields constraint).
+        for days, status in enumerate(CONDUCTED, start=5):
+            taught = booking(self.riya, days, DEMO, started_by=self.tutor)
+            type(taught).objects.filter(pk=taught.pk).update(status=status, completed_at=timezone.now())
+        diagnostic = booking(self.ali, 1, DIAGNOSTIC)                             # BOOKED, no tutor: needs one
+        booking(self.ali, 2, DIAGNOSTIC, status=BookingStatus.CANCELLED)          # no tutor
+        earlier = booking(self.riya, -1, DEMO)                                    # BOOKED, no tutor, slot over
+
+        def listed(path, **params):
+            res = self.client.get(path, params)
+            self.assertEqual(res.status_code, 200, res.content)
+            return res.json()
+
+        page = listed('/api/bookings/demo/', assigned='false', when='upcoming')
+        self.assertEqual([row['id'] for row in page['results']], [str(demo.id)])
+        # Every row is one the Hub shows as Unassigned with an Assign button (TutorName, tutorChangeable).
+        for row in page['results']:
+            self.assertEqual((row['status'], row['tutor'], row['started_at'], row['slot']['ended']),
+                             ('BOOKED', None, None, False))
+        diagnostics = listed('/api/bookings/diagnostic/', assigned='false', when='upcoming')
+        self.assertEqual([row['id'] for row in diagnostics['results']], [str(diagnostic.id)])
+        # Schedule stays its own filter: All dates adds the booked one whose slot is over, nothing cancelled.
+        self.assertEqual(sorted(row['id'] for row in listed('/api/bookings/demo/', assigned='false')['results']),
+                         sorted([str(demo.id), str(earlier.id)]))
+        self.assertEqual(listed('/api/bookings/demo/', status='CANCELLED', assigned='false')['count'], 0)
+
+        sidebar = {'status': 'BOOKED', 'assigned': 'false', 'when': 'upcoming', 'page_size': 1}
+        counts = {
+            'list': page['count'],
+            'dashboard': self.read()['pending']['needs_tutor']['DEMO'],
+            'sidebar': listed('/api/bookings/demo/', **sidebar)['count'],
+        }
+        self.assertEqual(counts, {'list': 1, 'dashboard': 1, 'sidebar': 1})
+        self.assertEqual(self.read()['pending']['needs_tutor'], {'DEMO': 1, 'DIAGNOSTIC': 1})
+
+        # Once its tutor is assigned it needs none: gone from the list and from both counts.
+        assign_tutor(demo, self.tutor, actor=self.admin)
+        self.assertEqual(listed('/api/bookings/demo/', assigned='false', when='upcoming')['count'], 0)
+        self.assertEqual(self.read()['pending']['needs_tutor']['DEMO'], 0)
+        self.assertEqual(listed('/api/bookings/demo/', **sidebar)['count'], 0)
 
     def test_todays_bookings_soonest_first_as_the_lists_show_them(self):
         evening = booking(self.riya, 0, DEMO)

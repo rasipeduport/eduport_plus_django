@@ -74,8 +74,9 @@ def _pending(now, show_bookings, show_confirmation):
     }
     if not show_bookings:
         return pending
+    # The Bookings list's own Needs a tutor + Upcoming (coordination.needs_tutor), nothing restated here.
     pending['needs_tutor'] = _by_type(lambda model: coordination.filtered(
-        model.objects.all(), now, status=BookingStatus.BOOKED, assigned=False, when=coordination.UPCOMING,
+        model.objects.all(), now, assigned=False, when=coordination.UPCOMING,
     ).count())
     pending['report_due'] = _by_type(lambda model: coordination.filtered(model.objects.all(), now, report_due=True).count())
     # Where a request stands is read from its rows, every request at once: Re-Demos are few.
