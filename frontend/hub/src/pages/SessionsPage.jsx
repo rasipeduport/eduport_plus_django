@@ -17,9 +17,9 @@ import { StartSessionButton } from '../components/sessions/start-session-button'
 import { CompleteSessionDialog } from '../components/sessions/complete-session-dialog';
 import { CorrectOutcomeDialog, RecordOutcomeDialog } from '../components/sessions/session-outcome-dialogs';
 import {
-  attendanceOpensAt,
   bookedLength,
   classState,
+  hasEnded,
   isAssignedTutor,
   mayCancel,
   mayComplete,
@@ -187,7 +187,7 @@ function ClassProgress({ session, now }) {
   } else if (state === 'not_started') {
     parts.push('Nobody started this class');
     if (staffAttended) parts.push('Marked attended');
-    hint = 'It cannot be completed by its tutor; its outcome can be recorded.';
+    hint = 'It cannot be completed by its tutor; its outcome can be recorded, or it can be cancelled.';
   } else if (state === 'completed') {
     parts.push(classStateNote(state, session) || `Completed by tutor · ${stamp(session.completed_at)}`);
     hint = [
@@ -653,26 +653,26 @@ export default function SessionsPage({ user }) {
   };
 
   // What an administrator or the student's mentor may do with a row. Mark
-  // Attended once the tutor has completed the class, or -- without that -- from
-  // an hour after its scheduled end; Reschedule while nobody started it; Record
-  // Outcome once it ended without its tutor's completion; Correct Outcome
-  // (administrators) once one is recorded; Edit Resource Links once it is
-  // attended; Cancel until someone starts it. The API checks every one again.
+  // Attended only once the tutor has completed the class -- offered, waiting,
+  // from the moment someone started it, and never on a class nobody started,
+  // which can never be completed (the clock opens nothing); Reschedule while
+  // nobody started it; Record Outcome once it ended without its tutor's
+  // completion; Correct Outcome (administrators) once one is recorded; Edit
+  // Resource Links once it is attended; Cancel while nobody has started it,
+  // before or after its scheduled end (a Not Started class gives the student
+  // its hours back). The API checks every one again.
   const staffItems = (session) => {
     const status = (session.status || '').toLowerCase();
     const state = classState(session, now);
-    const attendable = mayMarkAttended(session, now);
+    const attendable = mayMarkAttended(session);
     return [
       ...(status === 'scheduled' ? [
-        {
+        ...(session.started_at ? [{
           label: 'Mark Attended',
           onClick: () => openModal('attend', session),
           disabled: !attendable,
-          title: attendable
-            ? undefined
-            : `Available once the tutor completes the session, or from ${TIME_FORMAT.format(attendanceOpensAt(session))} (one hour after its scheduled end)`,
-        },
-        ...(session.started_at ? [] : [{ label: 'Reschedule', onClick: () => openModal('reschedule', session) }]),
+          title: attendable ? undefined : 'Available once the tutor completes the session',
+        }] : [{ label: 'Reschedule', onClick: () => openModal('reschedule', session) }]),
       ] : []),
       ...(mayRecordOutcome(session, now)
         ? [{ label: 'Record Outcome', onClick: () => openModal('outcome', session) }]
@@ -681,7 +681,7 @@ export default function SessionsPage({ user }) {
         ? [{ label: 'Correct Outcome', onClick: () => openModal('correct', session) }]
         : []),
       ...(mayEditResources(session) ? [{ label: 'Edit Resource Links', onClick: () => openModal('links', session) }] : []),
-      ...(canCancel && mayCancel(session, now)
+      ...(canCancel && mayCancel(session)
         ? [{ label: 'Cancel Session', onClick: () => openModal('cancel', session), danger: true }]
         : []),
     ];
@@ -1444,6 +1444,16 @@ export default function SessionsPage({ user }) {
 
               <form onSubmit={handleCancelSession} className="space-y-4">
                 <SchedulingError error={modalError} legacy />
+
+                {/* A class that ended with nobody having started it never took place: cancelling it
+                    returns its booked hours to the student's quota (the server derives the quota
+                    from the status, so this happens once, however the cancellation is sent). */}
+                {hasEnded(activeSession, now) && !activeSession.started_at && (
+                  <p className="text-xs text-zinc-300 bg-white/[0.04] border border-white/10 rounded-lg px-3 py-2 m-0">
+                    Nobody started this class and its scheduled time has passed. Cancelling it returns{' '}
+                    {bookedLength(activeSession) || 'its booked time'} to the student&apos;s class quota.
+                  </p>
+                )}
 
                 <div className="space-y-1.5">
                   <label className="block text-xs font-bold text-zinc-400 uppercase tracking-widest">Reason for Cancellation</label>

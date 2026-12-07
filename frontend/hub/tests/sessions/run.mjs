@@ -189,7 +189,7 @@ test("The tutor's notes: none without a Start, then at any time -- they never co
   for (const gone of ['notesDueBy', 'lateNotesPending', 'notesOverdue']) assert.equal(hub[gone], undefined, gone);
 });
 
-test('Complete Session and Mark Attended: completion once started; attendance once completed or an hour after the end', () => {
+test('Complete Session and Mark Attended: completion once started; attendance only once completed, never by the clock', () => {
   const now = new Date();
   assert.ok(!hub.mayComplete(session({ startIn: 24 * HOUR })), 'not before a start');
   assert.ok(!hub.mayComplete(session({ startIn: -10 * 60 * 1000 })), 'under way but nobody started it');
@@ -199,16 +199,16 @@ test('Complete Session and Mark Attended: completion once started; attendance on
   assert.ok(!hub.mayComplete(started(-10 * 60 * 1000, { completed_at: at(-60 * 1000) })), 'once only');
   assert.ok(!hub.mayComplete(started(-3 * HOUR, { status: 'cancelled' })));
   assert.ok(!hub.mayComplete(started(-3 * HOUR, { status: 'not_conducted' })));
-  // Mark Attended: at once after the completion, or -- without it -- from an hour after the scheduled end.
+  // Mark Attended: at once after the completion, and only then -- the clock opens nothing.
   const inProgress = started(-10 * 60 * 1000);
-  assert.ok(!hub.mayMarkAttended(inProgress, now));
-  assert.ok(hub.mayMarkAttended({ ...inProgress, completed_at: at(-60 * 1000) }, now), 'immediately after completion');
-  const ended = started(-2 * HOUR);
-  const end = new Date(ended.end_time).getTime();
-  assert.ok(!hub.mayMarkAttended(ended, new Date(end + HOUR - 1)), 'not a moment before end + 1 hour');
-  assert.ok(hub.mayMarkAttended(ended, new Date(end + HOUR)), 'exactly at end + 1 hour');
-  assert.equal(hub.attendanceOpensAt(ended).getTime(), end + HOUR);
-  assert.ok(!hub.mayMarkAttended(started(-3 * HOUR, { status: 'attended' }), now), 'already attended');
+  assert.ok(!hub.mayMarkAttended(inProgress));
+  assert.ok(hub.mayMarkAttended({ ...inProgress, completed_at: at(-60 * 1000) }), 'immediately after completion');
+  assert.ok(!hub.mayMarkAttended(started(-2 * HOUR)), 'not an hour after the end without the completion');
+  assert.ok(!hub.mayMarkAttended(started(-3 * 24 * HOUR)), 'nor days later');
+  assert.ok(!hub.mayMarkAttended(session({ startIn: -7 * HOUR })), 'never a class nobody started (Not Started)');
+  assert.ok(!hub.mayMarkAttended(session({ startIn: -30 * 24 * HOUR })), 'however long ago it ended');
+  assert.ok(hub.mayMarkAttended(started(-3 * 24 * HOUR, { completed_at: at(-HOUR) })), 'completed days later: at once');
+  assert.ok(!hub.mayMarkAttended(started(-3 * HOUR, { status: 'attended' })), 'already attended');
   // Resource links only once attended; Notes Pending on a completed or attended class still without notes.
   assert.ok(!hub.mayEditResources(started(-10 * 60 * 1000)), 'not once started');
   assert.ok(!hub.mayEditResources(started(-10 * 60 * 1000, { completed_at: at(-60 * 1000) })), 'not once completed');
@@ -220,7 +220,7 @@ test('Complete Session and Mark Attended: completion once started; attendance on
   assert.ok(!hub.notesPending(started(-10 * 60 * 1000)), 'not before completion or attendance');
 });
 
-test('Outcomes and cancelling: recorded once ended without a completion; cancelled only until a start or the end', () => {
+test('Outcomes and cancelling: recorded once ended without a completion; cancelled until a start, before or after the end', () => {
   const now = new Date();
   assert.ok(hub.mayRecordOutcome(session({ startIn: -7 * HOUR }), now));
   assert.ok(hub.mayRecordOutcome(started(-3 * HOUR), now));
@@ -231,7 +231,9 @@ test('Outcomes and cancelling: recorded once ended without a completion; cancell
   assert.ok(hub.mayCancel(session({ startIn: 24 * HOUR }), now), 'upcoming as before');
   assert.ok(!hub.mayCancel(started(-10 * 60 * 1000), now), 'never once someone started it');
   assert.ok(!hub.mayCancel(started(-10 * 60 * 1000, { completed_at: at(-60 * 1000) }), now), 'nor once completed');
-  assert.ok(!hub.mayCancel(session({ startIn: -2 * HOUR }), now), 'never once it has ended');
+  assert.ok(hub.mayCancel(session({ startIn: -2 * HOUR }), now), 'and once it has ended with nobody having started it (Not Started)');
+  assert.ok(!hub.mayCancel(session({ startIn: -2 * HOUR, status: 'attended' }), now), 'never an attended class, started or not');
+  assert.ok(!hub.mayCancel(session({ startIn: -2 * HOUR, status: 'cancelled' }), now), 'nor one already cancelled');
 });
 
 test('Learn tells the student what happened, never the staff reason', () => {
@@ -402,12 +404,32 @@ test('Tutor: Submit Notes, once completed, saves the notes alone -- never anothe
   assert.equal(globalThis.__sessionsApi.calls.filter((call) => call.url.endsWith('/complete/')).length, 0);
 });
 
-test('Staff: an ended class nobody started offers Record Outcome, never Cancel; one still to come the reverse', async () => {
+test('Staff: an ended class nobody started offers Reschedule, Record Outcome and Cancel Session -- never Mark Attended; one still to come only Cancel', async () => {
   sessionsApi([session({ startIn: -7 * HOUR })]);
   await open('sessions', { user: MENTOR, path: '/sessions?tab=needs_action' });
   let labels = (await rowActions()).map((item) => item.label);
-  // Resource links wait for the attendance.
-  assert.deepEqual(labels, ['Mark Attended', 'Reschedule', 'Record Outcome']);
+  // No Mark Attended: nobody started it, so its tutor can never complete it. Resource links wait for the attendance.
+  assert.deepEqual(labels, ['Reschedule', 'Record Outcome', 'Cancel Session']);
+  // The hint under its badge says so (a tooltip).
+  assert.ok(document.querySelector('[title="It cannot be completed by its tutor; its outcome can be recorded, or it can be cancelled."]'), 'the Not Started hint names both');
+  await cleanup(); cleanup = null;
+
+  // The same class as an administrator, and one a mentor marked attended through the fallback: attended, so no Cancel.
+  sessionsApi([session({ startIn: -7 * HOUR })]);
+  await open('sessions', { user: ADMIN, path: '/sessions?tab=needs_action' });
+  assert.ok((await rowActions()).map((item) => item.label).includes('Cancel Session'));
+  await cleanup(); cleanup = null;
+  sessionsApi([session({ startIn: -9 * HOUR, status: 'attended' })]);
+  await open('sessions', { user: MENTOR, path: '/sessions?tab=needs_action' });
+  labels = (await rowActions()).map((item) => item.label);
+  assert.ok(!labels.includes('Cancel Session') && !labels.includes('Mark Attended'), labels.join(', '));
+  await cleanup(); cleanup = null;
+
+  // Without cancel_session: no Cancel Session, whatever the class.
+  sessionsApi([session({ startIn: -7 * HOUR })]);
+  await open('sessions', { user: { ...MENTOR, permissions: MENTOR.permissions.filter((p) => p !== 'accounts.cancel_session') }, path: '/sessions?tab=needs_action' });
+  labels = (await rowActions()).map((item) => item.label);
+  assert.deepEqual(labels, ['Reschedule', 'Record Outcome']);
   await cleanup(); cleanup = null;
 
   sessionsApi([session({ startIn: 24 * HOUR })]);
@@ -417,7 +439,39 @@ test('Staff: an ended class nobody started offers Record Outcome, never Cancel; 
   assert.ok(!labels.includes('Edit Resource Links'), labels.join(', '));
 });
 
-test('Staff: Mark Attended at once after the tutor completes, else an hour after the end; no Cancel once started; links once attended', async () => {
+test('Staff: Cancel Session on a Not Started class asks why, says the hours come back, and sends the cancellation once', async () => {
+  const row = session({ id: 's-ns', startIn: -7 * HOUR, duration_hours: 1.5, end_time: at(-7 * HOUR + 1.5 * HOUR) });
+  const put = [];
+  sessionsApi([row], {
+    'PUT /api/sessions/': (entry) => { put.push(entry.data); return { success: true, session: { ...row, status: 'cancelled', cancellation_reason: entry.data.cancellation_reason } }; },
+  });
+  await open('sessions', { user: MENTOR, path: '/sessions?tab=needs_action' });
+  await click((await rowActions()).find((item) => item.label === 'Cancel Session').el);
+  const heading = [...document.querySelectorAll('h3')].find((el) => el.textContent.trim() === 'Cancel Session');
+  assert.ok(heading, 'the Cancel Session dialog opens');
+  const dialog = heading.closest('form')?.parentElement || heading.parentElement;
+  assert.match(dialog.textContent, /Reason for Cancellation/);
+  assert.match(dialog.textContent, /Nobody started this class and its scheduled time has passed\. Cancelling it returns 1\.5 hours to the student's class quota\./);
+  const reason = dialog.querySelector('textarea');
+  assert.ok(reason.required, 'the reason is mandatory');
+  // Confirming with no reason sends nothing.
+  await click(buttons('Confirm Cancel')[0]);
+  assert.deepEqual(put, []);
+  await type(reason, 'Tutor unavailable');
+  await click(buttons('Confirm Cancel')[0]);
+  assert.deepEqual(put, [{ id: 's-ns', status: 'CANCELLED', cancellation_reason: 'Tutor unavailable' }]);
+  assert.equal(globalThis.__sessionsApi.calls.filter((call) => call.url.endsWith('/cancel/')).length, 0, 'a class on its own never goes through the series path');
+  assert.equal([...document.querySelectorAll('h3')].find((el) => el.textContent.trim() === 'Cancel Session'), undefined, 'the dialog closes');
+  await cleanup(); cleanup = null;
+
+  // An upcoming class: the dialog, with no such note.
+  sessionsApi([session({ startIn: 24 * HOUR })]);
+  await open('sessions', { user: MENTOR });
+  await click((await rowActions()).find((item) => item.label === 'Cancel Session').el);
+  assert.ok(!text().includes('Nobody started this class'));
+});
+
+test('Staff: Mark Attended only once the tutor completes -- waiting from a start, never for a class nobody started; no Cancel once started; links once attended', async () => {
   const menu = async (row, path = '/sessions') => {
     sessionsApi([row]);
     await open('sessions', { user: MENTOR, path });
@@ -429,17 +483,23 @@ test('Staff: Mark Attended at once after the tutor completes, else an hour after
   let items = await menu(started(-10 * 60 * 1000));
   assert.ok(!('Cancel Session' in items) && !('Edit Resource Links' in items), Object.keys(items).join(', '));
   assert.ok(items['Mark Attended'].disabled);
-  assert.ok(items['Mark Attended'].title.startsWith('Available once the tutor completes the session, or from'), items['Mark Attended'].title);
-  assert.ok(items['Mark Attended'].title.endsWith('(one hour after its scheduled end)'), items['Mark Attended'].title);
+  assert.equal(items['Mark Attended'].title, 'Available once the tutor completes the session');
   // Completed by its tutor, notes still pending: Mark Attended at once.
   items = await menu(started(-10 * 60 * 1000, { completed_at: at(-60 * 1000), completed_by_profile: TUTOR_PROFILE }), '/sessions?tab=needs_action');
   assert.equal(items['Mark Attended'].disabled, false);
   assert.ok(!('Cancel Session' in items) && !('Edit Resource Links' in items), Object.keys(items).join(', '));
-  // Ended 59 minutes ago without the completion: still waiting; 61 minutes ago: open.
-  items = await menu(started(-(HOUR + 59 * 60 * 1000)), '/sessions?tab=needs_action');
-  assert.ok(items['Mark Attended'].disabled);
-  items = await menu(started(-(HOUR + 61 * 60 * 1000)), '/sessions?tab=needs_action');
-  assert.equal(items['Mark Attended'].disabled, false);
+  // Ended without the completion -- 59 minutes, 61 minutes or three days ago: still waiting. The clock opens nothing.
+  for (const ago of [HOUR + 59 * 60 * 1000, HOUR + 61 * 60 * 1000, 3 * 24 * HOUR]) {
+    items = await menu(started(-ago), '/sessions?tab=needs_action');
+    assert.ok(items['Mark Attended'].disabled, `${ago / 60000} minutes ago`);
+    assert.equal(items['Mark Attended'].title, 'Available once the tutor completes the session');
+  }
+  // Nobody started it and it ended three days ago (Not Started): no Mark Attended at all -- it can never be completed.
+  items = await menu(session({ startIn: -3 * 24 * HOUR }), '/sessions?tab=needs_action');
+  assert.deepEqual(Object.keys(items), ['Reschedule', 'Record Outcome', 'Cancel Session']);
+  // Upcoming with nobody having started it: no Mark Attended either.
+  items = await menu(session({ startIn: 24 * HOUR }));
+  assert.ok(!('Mark Attended' in items), Object.keys(items).join(', '));
   // Attended: Edit Resource Links, and no more Mark Attended.
   items = await menu(started(-11 * HOUR, { status: 'attended', completed_at: at(-9 * HOUR) }), '/sessions?tab=completed');
   assert.ok('Edit Resource Links' in items && !('Mark Attended' in items), Object.keys(items).join(', '));
