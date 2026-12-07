@@ -90,6 +90,14 @@ const TABS = [
 const TAB_IDS = TABS.map((tab) => tab.id);
 const inTab = (tabId, state) => (TABS.find((tab) => tab.id === tabId)?.states || []).includes(state);
 
+// The Upcoming tab's order: the nearest class first and the furthest last -- by start, then end, then id, so classes
+// that share a start always come in the same order. A class under way started before any class still to come, so it
+// leads. Every other tab keeps the API's order (newest first).
+const upcomingOrder = (a, b) =>
+  new Date(a.start_time) - new Date(b.start_time) ||
+  new Date(a.end_time) - new Date(b.end_time) ||
+  String(a.id).localeCompare(String(b.id));
+
 // The state a row is filed under: its class state, except that for staff -- who mark attendance -- a class its
 // tutor completed that is not attended yet waits in Needs Action ('awaiting_attendance').
 const rowState = (session, now, staff) => {
@@ -697,7 +705,7 @@ export default function SessionsPage({ user }) {
   const tableSource = contentFilter !== 'all' && contentSessions ? contentSessions : sessions;
   const studentRow = (session) =>
     selectedStudentId ? (session.student_id === selectedStudentId || session.student?.id === selectedStudentId) : true;
-  const filteredSessions = tableSource.filter(session => {
+  const matchingSessions = tableSource.filter(session => {
     const studentMatch = studentRow(session);
     const tabMatch = inTab(activeTab, rowState(session, now, canManage));
     // The search box matches the session title or the student's name.
@@ -715,6 +723,8 @@ export default function SessionsPage({ user }) {
     const tutorMatch = tutorFilter.length === 0 || (tutorId != null && tutorFilter.includes(tutorId));
     return studentMatch && tabMatch && titleMatch && dateMatch && tutorMatch;
   });
+  // Upcoming reads nearest first (upcomingOrder); the other tabs as the API sends them, newest first.
+  const filteredSessions = activeTab === 'upcoming' ? [...matchingSessions].sort(upcomingOrder) : matchingSessions;
 
   // Tutor filter choices come from the rows on screen, like the Hub. A tutor
   // only ever sees their own students' sessions, so the control is hidden

@@ -274,6 +274,60 @@ test('Sessions page: the tabs follow where each class stands, Needs Action count
   assert.deepEqual(titles(), ['Class 9']);
 });
 
+test('Sessions page: Upcoming lists the nearest class first and the furthest last, for every role and student filter; the other tabs keep the API order', async () => {
+  const DAY = 24 * HOUR;
+  // Three classes share a start: the one that ends first leads, then by id -- whatever order the API sends them in.
+  const tieStart = at(3 * HOUR);
+  const tieEnd = at(4 * HOUR);
+  const other = { student_id: 'stu-2', students: { student_code: 'EDP2', full_name: 'Kiran', mentor_profile: null, avatar_url: null } };
+  // As the API sends them: newest first, two students mixed.
+  const rows = [
+    session({ id: 'u-far', title: 'Far', startIn: 6 * DAY, ...other }),
+    session({ id: 'c-later', title: 'Cancel later', startIn: 2 * DAY, status: 'cancelled', cancellation_reason: 'Moved' }),
+    session({ id: 'u-tomorrow', title: 'Tomorrow', startIn: DAY }),
+    session({ id: 'u-tie-b', title: 'Tie B', startIn: 3 * HOUR, start_time: tieStart, end_time: tieEnd }),
+    session({ id: 'u-tie-a', title: 'Tie A', startIn: 3 * HOUR, start_time: tieStart, end_time: tieEnd, ...other }),
+    session({ id: 'u-tie-z', title: 'Tie short', startIn: 3 * HOUR, start_time: tieStart, end_time: at(3.5 * HOUR) }),
+    session({ id: 'u-soon', title: 'Soon', startIn: HOUR, ...other }),
+    session({ id: 'u-due', title: 'Under way', startIn: -5 * 60 * 1000 }),  // under way, nobody started it yet
+    started(-20 * 60 * 1000, { id: 'u-live', title: 'In progress' }),
+    started(-3 * HOUR, { id: 'n-recent', title: 'Due recent' }),
+    started(-5 * HOUR, { id: 'd-recent', title: 'Done recent', status: 'attended', completed_at: at(-4 * HOUR) }),
+    session({ id: 'x-recent', title: 'No-show recent', startIn: -6 * HOUR, status: 'not_conducted', outcome_kind: 'no_show', outcome_reason: 'STUDENT_NO_SHOW' }),
+    session({ id: 'n-old', title: 'Not started old', startIn: -30 * HOUR, ...other }),
+    started(-2 * DAY, { id: 'd-old', title: 'Done old', status: 'attended', completed_at: at(-2 * DAY + HOUR) }),
+    session({ id: 'x-old', title: 'Not held old', startIn: -3 * DAY, status: 'not_conducted', outcome_kind: 'not_conducted', outcome_reason: 'TUTOR_ABSENT' }),
+    session({ id: 'c-old', title: 'Cancel old', startIn: -4 * DAY, status: 'cancelled', cancellation_reason: 'Ill' }),
+  ];
+  const titles = () => [...document.querySelectorAll('tbody tr')].map((tr) => tr.querySelector('td').textContent.trim());
+  const UPCOMING = ['In progress', 'Under way', 'Soon', 'Tie short', 'Tie A', 'Tie B', 'Tomorrow', 'Far'];
+  const OTHER_TABS = [
+    ['Needs Action', ['Due recent', 'Not started old']],
+    ['Completed', ['Done recent', 'Done old']],
+    ['No-show / Not Conducted', ['No-show recent', 'Not held old']],
+    ['Cancelled', ['Cancel later', 'Cancel old']],
+  ];
+  const kiran = new Set(rows.filter((row) => row.student_id === 'stu-2').map((row) => row.title));
+  for (const user of [ADMIN, MENTOR, TUTOR]) {
+    for (const path of ['/sessions', '/sessions?student_id=stu-1']) {
+      const shown = path.includes('student_id') ? (list) => list.filter((title) => !kiran.has(title)) : (list) => list;
+      sessionsApi(rows);
+      await open('sessions', { user, path });
+      assert.deepEqual(titles(), shown(UPCOMING), `${user.role} ${path}: Upcoming nearest first`);
+      for (const [label, expected] of OTHER_TABS) {
+        await tab(label);
+        assert.deepEqual(titles(), shown(expected), `${user.role} ${path}: ${label} as the API sends it`);
+      }
+      // Back on Upcoming the order holds, also under the search box.
+      await tab('Upcoming');
+      assert.deepEqual(titles(), shown(UPCOMING), `${user.role} ${path}: Upcoming again`);
+      await type(document.querySelector('input[placeholder="Filter by session title or student..."]'), 'Tie');
+      assert.deepEqual(titles(), shown(['Tie short', 'Tie A', 'Tie B']), `${user.role} ${path}: searched`);
+      await cleanup(); cleanup = null;
+    }
+  }
+});
+
 test('Tutor: only Complete Session until they complete the class; then Submit Notes, or Update Notes once notes are in', async () => {
   const rowMenu = () => document.querySelector('button[aria-label="Row actions"]');
   // Before anyone started it (to come, or over): nothing to do yet.
