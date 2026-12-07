@@ -338,10 +338,17 @@ test('Tutor: only Complete Session until they complete the class; then Submit No
     assert.equal(buttons('Complete Session').length, 0);
     await cleanup(); cleanup = null;
   }
-  // In progress: Complete Session only -- in the menu and beside the room; no notes yet.
+  // In progress: Complete Session beside the room, and no row menu repeating it; no notes yet.
   sessionsApi([started(-10 * 60 * 1000)]);
   await open('sessions', { user: TUTOR });
-  assert.ok(document.querySelector('button[aria-label^="Complete Session:"]'), 'Complete Session beside the room');
+  assert.equal(document.querySelectorAll('button[aria-label^="Complete Session:"]').length, 1, 'Complete Session beside the room');
+  assert.equal(rowMenu() === null, true, 'no row menu repeating it');
+  // With the Meeting column hidden there is no button beside a room, so the row menu offers it instead.
+  const columnsButton = buttons('Columns')[0];
+  await act(async () => columnsButton.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  await settle();
+  await click([...document.querySelectorAll('[role="menuitemcheckbox"]')].find((el) => el.textContent.trim() === 'meeting'));
+  assert.equal(document.querySelectorAll('button[aria-label^="Complete Session:"]').length, 0, 'the Meeting column is hidden');
   assert.deepEqual((await rowActions()).map((item) => [item.label, item.disabled]), [['Complete Session', false]]);
   await cleanup(); cleanup = null;
   // Over and not completed yet, or attended without its completion: still Complete Session only.
@@ -385,7 +392,8 @@ test('Tutor: Complete Session asks first; notes are optional, sent only after th
       return answer === undefined ? fallback(entry) : answer;
     };
     await open('sessions', { user: TUTOR });
-    await click((await rowActions()).find((item) => item.label === 'Complete Session').el);
+    // An in-progress class: Complete Session is the button beside its room (the row has no menu then).
+    await click(document.querySelector('button[aria-label^="Complete Session:"]'));
     return order;
   };
   const dialogTitled = (title) => [...document.querySelectorAll('[role="dialog"]')].find((el) => el.querySelector('h2')?.textContent.trim() === title);

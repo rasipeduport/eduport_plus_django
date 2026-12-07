@@ -648,12 +648,17 @@ export default function SessionsPage({ user }) {
 
   // The assigned tutor's row actions, one step at a time: Complete Session once
   // someone started the class and until the tutor completes it (its notes are
-  // optional in that dialog); then their notes -- Submit Notes while none are in,
-  // Update Notes once they are -- also after attendance. Nothing before a start,
-  // nor on a class cancelled or recorded as not conducted. This is what the menu
-  // offers only: the notes API stays open from the start and never completes a class.
+  // optional in that dialog) -- left out while the class is under way and the
+  // button already sits under its room (completeBesideRoom), so the row has no
+  // menu then; then their notes -- Submit Notes while none are in, Update Notes
+  // once they are -- also after attendance. Nothing before a start, nor on a
+  // class cancelled or recorded as not conducted. This is what the menu offers
+  // only: the notes API stays open from the start and never completes a class.
   const tutorItems = (session) => {
-    if (mayComplete(session)) return [{ label: 'Complete Session', onClick: () => setCompletingSession(session) }];
+    if (mayComplete(session)) {
+      if (completeBesideRoom(session)) return [];
+      return [{ label: 'Complete Session', onClick: () => setCompletingSession(session) }];
+    }
     if (session.completed_at && notesMode(session) === 'save') {
       return [{ label: (session.notes_link || '').trim() ? 'Update Notes' : 'Submit Notes', onClick: () => openModal('notes', session) }];
     }
@@ -972,6 +977,11 @@ export default function SessionsPage({ user }) {
   ];
   const tabColumns = columns.filter((c) => !c.tabs || c.tabs.includes(activeTab));
   const visibleColumns = tabColumns.filter((c) => columnVisibility[c.id] !== false);
+  // Whether the row already shows Complete Session under the class's room: its assigned tutor teaching it
+  // (sessionRoleAction 'continue', not completed yet) with the Meeting column on screen. With that column hidden,
+  // or once the class has ended, the row menu is the way to it.
+  const completeBesideRoom = (session) =>
+    visibleColumns.some((c) => c.id === 'meeting') && mayComplete(session) && sessionRoleAction(session, user, now) === 'continue';
 
   const getStudentName = (id) => {
     const s = students.find(x => x.id === id);
