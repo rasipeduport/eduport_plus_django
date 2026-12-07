@@ -26,15 +26,21 @@ Three things follow a start, each its own step and none implying another:
   before or after it is attended. Notes never complete a class and never
   change its attendance.
 - Mark Attended (an administrator or the student's mentor, PUT
-  /api/sessions/): the class's attendance, once its tutor has completed it,
-  or -- without that completion -- from ATTENDANCE_FALLBACK after its
-  scheduled end (may_mark_attended). Attendance never completes a class:
-  a class attended without its tutor's completion stays uncompleted, and its
-  tutor may still complete it afterwards. Resource links (recording, notes,
-  homework) from staff wait for the attendance (RESOURCES_AFTER_ATTENDANCE).
+  /api/sessions/): the class's attendance, only once its tutor has completed
+  it (may_mark_attended, else SESSION_NOT_COMPLETED). The clock never opens
+  it: a class nobody started, or started and never completed, is cancelled,
+  rescheduled or recorded as its outcome instead. Attendance never completes
+  a class. Rows attended without a completion from before attendance
+  required one stay as they are; their tutor may still complete them.
+  Resource links (recording, notes, homework) from staff wait for the
+  attendance (RESOURCES_AFTER_ATTENDANCE).
 
 A class someone has started is no longer cancelled: what happened to it is
-completed, attended, or recorded as its outcome once it ends.
+completed, attended, or recorded as its outcome once it ends. One nobody
+started may be cancelled by an administrator or the student's mentor at any
+time, before or after its scheduled end -- a Not Started class included -- with
+a reason, once (sessions.views): it never took place, so its hours go back to
+the student (sessions.services.CREDIT_RETURNED derives that from the status).
 
 What actually happened to a class that was not conducted is recorded by hand,
 never by the clock: No-show / Not Conducted (record_outcome), by an
@@ -80,8 +86,6 @@ from .models import Session, SessionOutcomeReason, SessionStatusChoices
 
 # Start opens this long before the scheduled start and stays open until the scheduled end.
 START_EARLY = timedelta(minutes=5)
-# Without its tutor's completion, a class may be marked attended this long after its scheduled end.
-ATTENDANCE_FALLBACK = timedelta(hours=1)
 
 # Who may correct or revoke a recorded outcome: administrators only.
 CORRECT_OUTCOME = 'accounts.correct_session_outcome'
@@ -96,6 +100,8 @@ START_TOO_EARLY = 'START_TOO_EARLY'
 START_WINDOW_CLOSED = 'START_WINDOW_CLOSED'
 CLASS_NOT_ENDED = 'CLASS_NOT_ENDED'
 SESSION_NOT_STARTED = 'SESSION_NOT_STARTED'
+# Mark Attended before the tutor's Complete Session (sessions.views).
+SESSION_NOT_COMPLETED = 'SESSION_NOT_COMPLETED'
 SESSION_COMPLETED = 'SESSION_COMPLETED'
 OUTCOME_RECORDED = 'OUTCOME_RECORDED'
 NO_OUTCOME = 'NO_OUTCOME'
@@ -245,9 +251,10 @@ def complete_session(session, tutor, now=None):
     time, before or after its scheduled end, notes or no notes. Records
     ``completed_at`` (the server's clock read under the lock; ``now`` pins it)
     and ``completed_by``; the status is left as it is: SCHEDULED until the
-    class is marked attended, or ATTENDED for a class attended without its
-    tutor's completion. A class already completed is left as it is
-    (changed false), however often Complete is sent again.
+    class is marked attended, or ATTENDED for a row attended without its
+    tutor's completion from before attendance required one. A class already
+    completed is left as it is (changed false), however often Complete is
+    sent again.
     """
     session = locked(session)
     at = now or timezone.now()
@@ -271,18 +278,14 @@ def complete_session(session, tutor, now=None):
     return session, True
 
 
-def may_mark_attended(session, now):
+def may_mark_attended(session):
     """
-    Whether ``session`` may be marked attended at ``now``: once its tutor has
-    completed it, whenever that was, or -- without that completion -- from
-    ATTENDANCE_FALLBACK after its scheduled end (attendance_opens_at).
+    Whether ``session`` may be marked attended: only once its tutor has
+    completed it (Complete Session), whenever that was. Never by the clock --
+    a class nobody started, or started and never completed, does not become
+    attended by its scheduled end passing, however long ago.
     """
-    return session.completed_at is not None or now >= attendance_opens_at(session)
-
-
-def attendance_opens_at(session):
-    """When ``session`` may be marked attended without its tutor's completion."""
-    return session.end_time + ATTENDANCE_FALLBACK
+    return session.completed_at is not None
 
 
 # ------------------------------------------------------------- tutor's notes

@@ -485,6 +485,16 @@ class SessionsView(APIView):
                     {"error": "Forbidden", "message": "You do not have permission to cancel sessions."},
                     status=status.HTTP_403_FORBIDDEN
                 )
+            # A class is cancelled once: a repeat keeps the first cancellation
+            # and its reason. Its hours went back to the student with that
+            # first cancellation -- the quota is derived from the status
+            # (sessions.services.CREDIT_RETURNED), never from a count that a
+            # second write could move again.
+            if new_status == 'CANCELLED' and session.status == SessionStatusChoices.CANCELLED:
+                return Response(
+                    {"error": "This session is already cancelled.", "code": lifecycle.SESSION_CANCELLED},
+                    status=status.HTTP_409_CONFLICT
+                )
             # Attendance is a record (sessions.lifecycle): an attended class
             # stays attended, a cancelled one is never marked attended, and a
             # cancelled class its tutor had started is not put back on the
@@ -509,19 +519,15 @@ class SessionsView(APIView):
                         status=status.HTTP_409_CONFLICT
                     )
                 # A class someone has started is no longer cancelled: it is
-                # completed, attended, or -- once it ends -- recorded as its outcome.
+                # completed, attended, or -- once it ends -- recorded as its
+                # outcome. One nobody started is cancelled before or after its
+                # scheduled end alike (a Not Started class included): it never
+                # took place, so its hours go back to the student
+                # (sessions.services.CREDIT_RETURNED).
                 if new_status == 'CANCELLED' and session.started_at is not None:
                     return Response(
                         {"error": "This session has started, so it can no longer be cancelled. Once its scheduled time ends, record its outcome instead.",
                          "code": lifecycle.SESSION_STARTED},
-                        status=status.HTTP_409_CONFLICT
-                    )
-                # A class is cancelled only until its scheduled end; after
-                # that, what happened to it is recorded as its outcome.
-                if new_status == 'CANCELLED' and timezone.now() >= session.end_time:
-                    return Response(
-                        {"error": "This class's scheduled time has ended, so it can no longer be cancelled. Record its outcome instead.",
-                         "code": lifecycle.SESSION_ENDED, "ends_at": session.end_time.isoformat()},
                         status=status.HTTP_409_CONFLICT
                     )
 
@@ -612,21 +618,21 @@ class SessionsView(APIView):
                     status=status.HTTP_409_CONFLICT
                 )
 
-        # Attended means the class took place: once its tutor has completed it,
-        # or -- without that completion -- an hour after its scheduled end
-        # (sessions.lifecycle.may_mark_attended); never together with a move
-        # of that end. Attendance never completes the class.
+        # Attended means the class took place: only once its tutor has
+        # completed it (sessions.lifecycle.may_mark_attended) -- never by the
+        # clock, so a class nobody started or completed is cancelled,
+        # rescheduled or recorded as its outcome instead; never together with
+        # a move of its time. Attendance never completes the class.
         if new_status == 'ATTENDED' and session.status != SessionStatusChoices.ATTENDED:
             if new_start_time:
                 return Response(
                     {"error": "Reschedule a session and mark it attended separately."},
                     status=status.HTTP_400_BAD_REQUEST
                 )
-            if not lifecycle.may_mark_attended(session, timezone.now()):
+            if not lifecycle.may_mark_attended(session):
                 return Response(
-                    {"error": "This session can be marked attended once its tutor completes it, or from one hour after its scheduled end.",
-                     "code": lifecycle.CLASS_NOT_ENDED, "ends_at": session.end_time.isoformat(),
-                     "attendance_opens_at": lifecycle.attendance_opens_at(session).isoformat()},
+                    {"error": "This session can be marked attended once its tutor completes it.",
+                     "code": lifecycle.SESSION_NOT_COMPLETED},
                     status=status.HTTP_409_CONFLICT
                 )
 
@@ -1330,6 +1336,9 @@ class CancelSeriesView(APIView):
     """
     POST: Cancel a scheduled class within a series, shifting/renumbering subsequent classes,
     and appending a make-up class to the end of the series (accounts.cancel_session).
+    A class nobody started is cancelled before or after its scheduled end alike; one
+    someone started is not (sessions.lifecycle). Without a series, or with no later
+    class in it, the class is simply cancelled.
     """
     permission_classes = [IsAuthenticated, HasAnyAppPermission(*SESSION_PERMISSIONS)]
 
@@ -1363,18 +1372,12 @@ class CancelSeriesView(APIView):
 
         if target_session.status != SessionStatusChoices.SCHEDULED:
             return Response({"error": "Only scheduled sessions can be cancelled"}, status=status.HTTP_400_BAD_REQUEST)
-        # A class someone has started is no longer cancelled (sessions.lifecycle), in a series as on its own.
+        # A class someone has started is no longer cancelled (sessions.lifecycle), in a series as on its own;
+        # one nobody started is cancelled before or after its scheduled end alike.
         if target_session.started_at is not None:
             return Response(
                 {"error": "This session has started, so it can no longer be cancelled. Once its scheduled time ends, record its outcome instead.",
                  "code": lifecycle.SESSION_STARTED},
-                status=status.HTTP_409_CONFLICT
-            )
-        # Cancelled only until its scheduled end; after that its outcome is recorded instead.
-        if timezone.now() >= target_session.end_time:
-            return Response(
-                {"error": "This class's scheduled time has ended, so it can no longer be cancelled. Record its outcome instead.",
-                 "code": lifecycle.SESSION_ENDED, "ends_at": target_session.end_time.isoformat()},
                 status=status.HTTP_409_CONFLICT
             )
 
