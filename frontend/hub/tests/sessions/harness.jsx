@@ -3,6 +3,8 @@
 // lifecycle helpers the Hub and Learn derive a class's state with.
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import * as slots from '@/lib/future-slots';
+import { SlotEditorHost } from './slot-editor-host';
 import { RouterProvider, createMemoryRouter } from 'react-router-dom';
 import SessionsPage from '@/pages/SessionsPage';
 import ExamsPage from '@/pages/ExamsPage';
@@ -49,12 +51,14 @@ export async function mount(kind, props = {}) {
         <SessionsList sessions={props.sessions} />
       </StudentContext.Provider>
     );
+  } else if (kind === 'slot-editor') {
+    tree = <SlotEditorHost initial={props.slot} />;
   } else {
     throw new Error(`unknown kind ${kind}`);
   }
   await act(async () => root.render(tree));
   return async () => { await act(async () => root.unmount()); container.remove(); };
 }
-export { act };
+export { act, slots };
 export * as hub from '@/lib/session-lifecycle';
 export * as learn from '../../../learn/src/lib/session-state';

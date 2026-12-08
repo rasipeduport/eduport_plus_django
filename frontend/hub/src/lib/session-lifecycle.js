@@ -15,8 +15,6 @@ const statusOf = (session) => (session?.status || '').toLowerCase();
 
 // The backend's START_EARLY, read only when an answer lacks `start_opens_at`.
 const START_EARLY_MS = 5 * 60 * 1000;
-// The backend's ATTENDANCE_FALLBACK: without its tutor's completion, a class may be marked attended this long after its end.
-const ATTENDANCE_FALLBACK_MS = 60 * 60 * 1000;
 
 /** The first moment its tutor may start the session, as a Date: the API's `start_opens_at`. */
 export function startOpensAt(session) {
@@ -64,11 +62,12 @@ export function mayRecordOutcome(session, now) {
 }
 
 /**
- * Whether it may still be cancelled: a scheduled class nobody has started, until its scheduled end. A started
- * class is completed, attended, or -- once it ends -- recorded as its outcome instead.
+ * Whether it may still be cancelled: a scheduled class nobody has started, before or after its scheduled end
+ * alike (a Not Started class included) -- it never took place, so cancelling it gives the student its hours back.
+ * A started class is completed, attended, or -- once it ends -- recorded as its outcome instead.
  */
-export function mayCancel(session, now) {
-  return statusOf(session) === 'scheduled' && !session?.started_at && !hasEnded(session, now);
+export function mayCancel(session) {
+  return statusOf(session) === 'scheduled' && !session?.started_at;
 }
 
 /**
@@ -81,18 +80,13 @@ export function mayComplete(session) {
   return (status === 'scheduled' || status === 'attended') && Boolean(session?.started_at) && !session?.completed_at;
 }
 
-/** When it may be marked attended without its tutor's completion: an hour after its scheduled end. */
-export function attendanceOpensAt(session) {
-  return new Date(instant(session?.end_time) + ATTENDANCE_FALLBACK_MS);
-}
-
 /**
- * Whether an administrator or the student's mentor may mark it attended now: a scheduled class its tutor has
- * completed, whenever that was, or -- without that completion -- from an hour after its scheduled end.
+ * Whether an administrator or the student's mentor may mark it attended: a scheduled class its tutor has completed
+ * (Complete Session), whenever that was -- and only then. The clock never opens it: a class nobody started, or started
+ * and never completed, is cancelled, rescheduled or recorded as its outcome instead.
  */
-export function mayMarkAttended(session, now) {
-  if (statusOf(session) !== 'scheduled') return false;
-  return Boolean(session?.completed_at) || ms(now) >= attendanceOpensAt(session).getTime();
+export function mayMarkAttended(session) {
+  return statusOf(session) === 'scheduled' && Boolean(session?.completed_at);
 }
 
 /** Whether staff may edit its resource links (recording, notes, homework): only once it is attended. */
@@ -219,12 +213,12 @@ const REFUSALS = {
   SESSION_CANCELLED: 'This session was cancelled.',
   SESSION_ATTENDED: 'This session is already attended.',
   SESSION_STARTED: 'This session has started, so it can no longer be cancelled. Once its scheduled time ends, record its outcome instead.',
+  SESSION_NOT_COMPLETED: 'This session can be marked attended once its tutor completes it.',
   RESOURCES_AFTER_ATTENDANCE: 'Resource links can be added once the session is marked attended.',
   OUTCOME_RECORDED: "This class's outcome is already recorded.",
   SESSION_COMPLETED: 'This class was completed by its tutor.',
   HOMEWORK_EXISTS: 'This class has homework set through it, so it cannot be recorded as not conducted.',
   NO_OUTCOME: 'This class has no recorded outcome to correct.',
-  SESSION_ENDED: "This class's scheduled time has ended, so it can no longer be cancelled. Record its outcome instead.",
 };
 
 /** `{ status, code, message }` from a failed Start, notes or outcome request, with the wording for each refusal. */

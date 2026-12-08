@@ -203,8 +203,8 @@ class SyncTests(LedgerWorld):
     def test_only_classes_that_count_are_earned(self):
         self.price()
         counted = self.completed(timedelta(days=1))
-        staff_attended = self.make(-timedelta(days=2), started=True)
-        self.attend(self.mentor, staff_attended)
+        # Attended without the tutor's completion: a row from before attendance required it.
+        staff_attended = self.make(-timedelta(days=2), started=True, status_value=SessionStatusChoices.ATTENDED)
         notes_due = self.make(-timedelta(days=3), started=True)
         not_started = self.make(-timedelta(days=4))
         # The tutor's notes alone never complete a class, so they never earn it.

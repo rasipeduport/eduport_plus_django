@@ -9,9 +9,10 @@ end, by the server's clock; a start never completes it on its own. It is
 completed only by its assigned tutor's Complete Session, any time once it has
 been started -- before or after its scheduled end; the tutor's notes, staff
 attendance, notes and recordings never complete it. It is marked attended
-once its tutor completed it, or an hour after its scheduled end without that;
-staff resource links wait for that attendance; and it always counts as the
-class that was booked. A tutor whose student moved on keeps their own classes
+only once its tutor completed it -- never by the clock, so a class nobody
+started or completed is cancelled, rescheduled or recorded as its outcome
+instead; staff resource links wait for that attendance; and it always counts
+as the class that was booked. A tutor whose student moved on keeps their own classes
 to complete.
 """
 import shutil
@@ -29,6 +30,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from activity.models import ActivityLog
+from activity.utils import log_activity
 from homework.models import Homework
 from students.models import StatusChoices, Student
 
@@ -371,10 +373,9 @@ class CompleteSessionTests(SessionLifecycleWorld):
         self.assertEqual(self.complete(self.tutor, Session(pk=uuid.uuid4())).status_code, status.HTTP_404_NOT_FOUND)
 
     def test_a_class_attended_without_its_tutors_completion_is_completed_later(self):
-        # The one-hour fallback records attendance only; the tutor may still complete the class they started.
-        session = self.make(-timedelta(hours=3), started=True)
-        self.assertEqual(self.attend(self.mentor, session).status_code, status.HTTP_200_OK)
-        session.refresh_from_db()
+        # A row attended without its tutor's completion, from before attendance required one (Mark Attended no
+        # longer writes such a row): the tutor may still complete the class they started.
+        session = self.make(-timedelta(hours=3), started=True, status_value=ATTENDED)
         self.assertEqual((session.status, session.completed_at, session.completed_by), (ATTENDED, None, None))
         self.assertFalse(self.logs(session, 'session.complete').exists())
         res = self.complete(self.tutor, session)
@@ -513,11 +514,14 @@ class TutorNotesTests(SessionLifecycleWorld):
                 res = self.notes(user, session)
                 self.assertEqual((res.status_code, res.data['code']),
                                  (status.HTTP_409_CONFLICT, lifecycle.RESOURCES_AFTER_ATTENDANCE))
+                self.assertTrue(self.complete(self.tutor, session).data['completed'])
+                completed_at = Session.objects.get(pk=session.pk).completed_at
                 res = self.attend(user, session, notes_link='https://example.com/staff-notes')
                 self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
                 session.refresh_from_db()
                 self.assertEqual(session.notes_link, 'https://example.com/staff-notes')
-                self.assertEqual((session.status, session.completed_at, session.completed_by), (ATTENDED, None, None))
+                # The completion stays the tutor's: staff notes and attendance never touch it.
+                self.assertEqual((session.status, session.completed_at, session.completed_by), (ATTENDED, completed_at, self.tutor))
                 # Staff edits never touch the tutor's start either.
                 self.assertEqual(session.started_by, self.tutor)
 
@@ -557,27 +561,55 @@ class TutorNotesTests(SessionLifecycleWorld):
 
 
 class SessionIntegrityTests(SessionLifecycleWorld):
-    def test_without_its_tutors_completion_a_class_is_marked_attended_only_an_hour_after_its_end(self):
+    def test_without_its_tutors_completion_a_class_is_never_marked_attended(self):
+        # Neither the scheduled end nor any time after it opens Mark Attended: only the tutor's completion does.
         cases = {
             'tomorrow': self.make(timedelta(days=1)),
             'under way': self.make(-timedelta(minutes=30), started=True),
             'ended 59 minutes ago': self.make(-timedelta(minutes=119), started=True),
+            'ended 61 minutes ago': self.make(-timedelta(minutes=121), started=True),
+            'ended three days ago, started, never completed': self.make(-timedelta(days=3), started=True),
+            'ended three days ago, nobody started it': self.make(-timedelta(days=3)),
+            'ended a month ago, nobody started it': self.make(-timedelta(days=30)),
         }
         for label, session in cases.items():
             with self.subTest(label):
-                res = self.attend(self.mentor, session)
-                self.assertEqual((res.status_code, res.data['code']), (status.HTTP_409_CONFLICT, lifecycle.CLASS_NOT_ENDED))
-                self.assertEqual(res.data['error'], 'This session can be marked attended once its tutor completes it, '
-                                                    'or from one hour after its scheduled end.')
-                self.assertEqual(res.data['attendance_opens_at'], (session.end_time + timedelta(hours=1)).isoformat())
+                for user in (self.mentor, self.admin):
+                    res = self.attend(user, session)
+                    self.assertEqual((res.status_code, res.data['code']),
+                                     (status.HTTP_409_CONFLICT, lifecycle.SESSION_NOT_COMPLETED), res.data)
+                    self.assertEqual(res.data['error'], 'This session can be marked attended once its tutor completes it.')
+                self.assertFalse(lifecycle.may_mark_attended(session))
                 session.refresh_from_db()
-                self.assertEqual(session.status, SCHEDULED)
-        # Exactly one hour after the scheduled end, and not a moment before.
-        session = cases['ended 59 minutes ago']
-        self.assertFalse(lifecycle.may_mark_attended(session, session.end_time + timedelta(hours=1, microseconds=-1)))
-        self.assertTrue(lifecycle.may_mark_attended(session, session.end_time + timedelta(hours=1)))
-        ended_an_hour_ago = self.make(-timedelta(minutes=121), started=True)
-        self.assertEqual(self.attend(self.mentor, ended_an_hour_ago).status_code, status.HTTP_200_OK)
+                self.assertEqual((session.status, session.completed_at), (SCHEDULED, None))
+                self.assertFalse(self.logs(session, 'session.mark_attended').exists())
+        # Completed by its tutor, however long after the class: marked attended at once.
+        late = cases['ended three days ago, started, never completed']
+        self.assertTrue(self.complete(self.tutor, late).data['completed'])
+        late.refresh_from_db()
+        self.assertTrue(lifecycle.may_mark_attended(late))
+        self.assertEqual(self.attend(self.mentor, late).status_code, status.HTTP_200_OK)
+        # A class nobody started can never be completed, so it can never be attended -- it is cancelled,
+        # rescheduled or recorded as its outcome instead (CancelNotStartedTests, record_outcome).
+        never = cases['ended a month ago, nobody started it']
+        self.assertEqual(self.complete(self.tutor, never).data['code'], lifecycle.SESSION_NOT_STARTED)
+        self.assertEqual(self.attend(self.admin, never).data['code'], lifecycle.SESSION_NOT_COMPLETED)
+        self.assertEqual(lifecycle.class_state(never, self.now), lifecycle.ClassState.NOT_STARTED)
+
+    def test_a_class_nobody_started_keeps_its_other_actions_but_never_attendance(self):
+        # Not Started: Record Outcome, Cancel and Reschedule stay available; Mark Attended never is.
+        recorded, cancelled, moved = (self.make(-timedelta(hours=3)) for _ in range(3))
+        self.client.force_authenticate(user=self.mentor)
+        res = self.client.post(reverse('sessions:session-outcome', args=[recorded.id]), {'reason': 'TUTOR_ABSENT'}, format='json')
+        self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
+        res = self.put(self.mentor, {'id': str(cancelled.id), 'status': 'CANCELLED', 'cancellation_reason': 'Tutor unavailable'})
+        self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
+        res = self.put(self.mentor, {'id': str(moved.id), 'start_time': (self.now + timedelta(days=2)).isoformat(), 'duration_hours': 1})
+        self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
+        for session in (recorded, cancelled, moved):
+            res = self.attend(self.mentor, session)
+            self.assertEqual(res.status_code, status.HTTP_409_CONFLICT, res.data)
+            self.assertNotEqual(Session.objects.get(pk=session.pk).status, ATTENDED)
 
     def test_a_class_its_tutor_completed_is_marked_attended_at_once_keeping_the_completion(self):
         session = self.make(-timedelta(minutes=20), started=True)
@@ -585,7 +617,7 @@ class SessionIntegrityTests(SessionLifecycleWorld):
         self.complete(self.tutor, session)
         session.refresh_from_db()
         completed = (session.completed_at, session.completed_by)
-        self.assertTrue(lifecycle.may_mark_attended(session, timezone.now()))
+        self.assertTrue(lifecycle.may_mark_attended(session))
         res = self.attend(self.mentor, session)
         self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
         session.refresh_from_db()
@@ -600,14 +632,18 @@ class SessionIntegrityTests(SessionLifecycleWorld):
                 self.assertEqual(self.attend(user, other).status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(Session.objects.get(pk=other.pk).status, SCHEDULED)
 
-    def test_staff_marking_attended_after_the_end_records_attendance_only(self):
-        session = self.make(-timedelta(hours=2))
-        res = self.put(self.mentor, {'id': str(session.id), 'status': 'ATTENDED'})
-        self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
+    def test_staff_marking_attended_records_attendance_only(self):
+        session = self.make(-timedelta(hours=2), started=True)
+        self.assertTrue(self.complete(self.tutor, session).data['completed'])
+        session.refresh_from_db()
+        before = (session.started_at, session.started_by, session.completed_at, session.completed_by)
+        self.assertEqual(self.attend(self.mentor, session).status_code, status.HTTP_200_OK)
         session.refresh_from_db()
         self.assertEqual(session.status, ATTENDED)
-        self.assertIsNone(session.completed_at)
-        self.assertIsNone(session.started_at)
+        # The attendance is the mentor's record alone: the start and the completion stay the tutor's, untouched.
+        self.assertEqual((session.started_at, session.started_by, session.completed_at, session.completed_by), before)
+        self.assertEqual(self.logs(session, 'session.mark_attended').get().actor, self.mentor)
+        self.assertEqual(self.logs(session, 'session.complete').count(), 1)
 
     def test_reschedule_and_attendance_go_separately(self):
         session = self.make(-timedelta(hours=2))
@@ -837,8 +873,16 @@ class FormerTutorTests(SessionLifecycleWorld):
         return {r['id'] for r in self.client.get(self.sessions_url).data['sessions']}
 
     def mark_attended(self, session):
-        res = self.put(self.mentor, {'id': str(session.id), 'status': 'ATTENDED'})
-        self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
+        """
+        ``session`` as a row the mentor marked attended without its tutor's completion -- from before
+        attendance required one, since Mark Attended no longer writes such a row: the status and the
+        mentor's attendance entry, written as they stand in the data.
+        """
+        Session.objects.filter(pk=session.pk).update(status=ATTENDED)
+        log_activity(action='session.mark_attended', entity_type='session', entity_id=str(session.id),
+                     entity_label=session.title, student=session.student,
+                     changes={'status': {'old': SCHEDULED, 'new': ATTENDED}}, actor=self.mentor)
+        session.refresh_from_db()
 
     def test_a_class_staff_marked_attended_stays_the_former_tutors_to_complete(self):
         before = self.make(-timedelta(hours=36), started=True)

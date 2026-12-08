@@ -658,10 +658,14 @@ class SessionWritePermissionAndValidationTests(APITestCase):
         self.assertEqual(self.session.rating, 4)
 
     def test_mentor_mark_attended_flow_unchanged(self):
-        """The hub SPA marks attended via PUT with status + all three links (once the class has ended)."""
+        """The hub SPA marks attended via PUT with status + all three links (once its tutor completed the class)."""
         self.session.start_time = timezone.now() - timedelta(hours=2)
         self.session.end_time = self.session.start_time + timedelta(hours=1)
-        self.session.save(update_fields=['start_time', 'end_time'])
+        self.session.started_at = self.session.start_time
+        self.session.started_by = self.tutor
+        self.session.completed_at = self.session.end_time
+        self.session.completed_by = self.tutor
+        self.session.save(update_fields=['start_time', 'end_time', 'started_at', 'started_by', 'completed_at', 'completed_by'])
         self.client.force_authenticate(user=self.mentor)
         res = self.client.put(
             self.sessions_url,
@@ -771,7 +775,15 @@ class SessionLocalTimeSchedulingTests(APITestCase):
     earlier instant). The legacy UTC ``start_time`` shape still works.
     """
 
+    # The conversions below are pinned to real 2026 dates (DST changes in New
+    # York and London); a class is only booked for a time still to come
+    # (START_IN_PAST), so the clock is held before all of them.
+    NOW = datetime(2026, 3, 1, tzinfo=dt_timezone.utc)
+
     def setUp(self):
+        clock = mock.patch('django.utils.timezone.now', return_value=self.NOW)
+        clock.start()
+        self.addCleanup(clock.stop)
         self.mentor = User.objects.create_user(email='tz_mentor@eduport.com', password='x', full_name='Tz Mentor', role='MENTOR', is_staff=True)
         self.tutor = User.objects.create_user(email='tz_tutor@eduport.com', password='x', full_name='Tz Tutor', role='TUTOR', is_staff=True)
         self.student = Student.objects.create(
@@ -1040,10 +1052,12 @@ class PostSessionWorkflowTests(APITestCase):
     # -- helpers ---------------------------------------------------------
 
     def make_session(self, status_value=SessionStatusChoices.SCHEDULED, student=None, title='Demo2', ended=False,
-                     started=False, **fields):
+                     started=False, completed=False, **fields):
         """
         One session per two-hour slot so nothing in a test overlaps by accident;
-        ``ended`` = one already over, ``started`` = one its tutor started on time.
+        ``ended`` = one already over, ``started`` = one its tutor started on time,
+        ``completed`` = one its tutor started and completed at its end (the only
+        kind that is marked attended).
         """
         student = student or self.student
         if ended:
@@ -1052,8 +1066,10 @@ class PostSessionWorkflowTests(APITestCase):
         else:
             start = self.next_slot
             self.next_slot = start + timedelta(hours=2)
-        if started:
+        if started or completed:
             fields.update(started_at=start, started_by=student.tutor)
+        if completed:
+            fields.update(completed_at=start + timedelta(hours=1), completed_by=student.tutor)
         return Session.objects.create(
             student=student, tutor=student.tutor, title=title,
             start_time=start, end_time=start + timedelta(hours=1), status=status_value, **fields,
@@ -1211,7 +1227,7 @@ class PostSessionWorkflowTests(APITestCase):
         self.assertEqual(session.homework_link, 'https://example.com/hw')
 
     def test_mentor_can_mark_attended_with_all_content_present(self):
-        session = self.make_session(ended=True, **self.LINKS)
+        session = self.make_session(ended=True, completed=True, **self.LINKS)
         res = self.put(self.mentor, {"id": str(session.id), "status": "ATTENDED"})
         self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
         session.refresh_from_db()
@@ -1224,7 +1240,7 @@ class PostSessionWorkflowTests(APITestCase):
 
     def _mark_attended_missing(self, missing_key):
         links = {k: v for k, v in self.LINKS.items() if k != f"{missing_key}_link"}
-        session = self.make_session(ended=True, **links)
+        session = self.make_session(ended=True, completed=True, **links)
         res = self.put(self.mentor, {"id": str(session.id), "status": "ATTENDED"})
         self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
         session.refresh_from_db()
@@ -1246,7 +1262,7 @@ class PostSessionWorkflowTests(APITestCase):
         self._mark_attended_missing('homework')
 
     def test_mentor_can_mark_attended_with_nothing_present(self):
-        session = self.make_session(ended=True)
+        session = self.make_session(ended=True, completed=True)
         res = self.put(self.mentor, {"id": str(session.id), "status": "ATTENDED"})
         self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
         self.assertEqual(res.data['session']['display_status'], 'pending')
@@ -1254,7 +1270,7 @@ class PostSessionWorkflowTests(APITestCase):
 
     def test_mark_attended_can_carry_recording_and_homework(self):
         """The SPA's Mark Attended sends the mentor's two links in the same call."""
-        session = self.make_session(ended=True)
+        session = self.make_session(ended=True, completed=True)
         res = self.put(self.mentor, {
             "id": str(session.id), "status": "ATTENDED",
             "recording_link": self.LINKS['recording_link'], "homework_link": self.LINKS['homework_link'],
@@ -1915,19 +1931,22 @@ class TutorAvailabilityTests(APITestCase):
         # Ended an hour ago, never marked attended: still SCHEDULED in the DB.
         now = timezone.now().replace(second=0, microsecond=0)
         self.existing(self.student1, now - timedelta(hours=2), now - timedelta(hours=1))
-        res = self.book(self.student2, now - timedelta(hours=1))   # starts exactly at its end
-        self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
-        res = self.book(self.student2, now)                        # any time after
+        # A class is only booked for a time still to come (START_IN_PAST), so the slot at its
+        # end has gone -- refused for being past, never for the ended class...
+        res = self.book(self.student2, now - timedelta(hours=1))
+        self.assertEqual((res.status_code, res.data['code']), (status.HTTP_400_BAD_REQUEST, 'START_IN_PAST'))
+        # ...which blocks nothing still to come.
+        res = self.book(self.student2, now + timedelta(minutes=1))
         self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
 
-    def test_marking_attended_before_the_end_is_refused_and_the_class_keeps_blocking(self):
-        # A class is marked attended only once its scheduled end has passed
-        # (sessions.lifecycle), so it cannot be marked early to free its slot.
+    def test_marking_attended_without_a_completion_is_refused_and_the_class_keeps_blocking(self):
+        # A class is marked attended only once its tutor has completed it
+        # (sessions.lifecycle), so it cannot be marked attended to free its slot.
         first = self.existing(self.student1, self.two, self.three)
         self.assertEqual(self.book(self.student2, self.two + timedelta(minutes=45)).status_code, status.HTTP_409_CONFLICT)
         res = self.put({"id": str(first.id), "status": "attended"})
         self.assertEqual(res.status_code, status.HTTP_409_CONFLICT, res.data)
-        self.assertEqual(res.data['code'], 'CLASS_NOT_ENDED')
+        self.assertEqual(res.data['code'], 'SESSION_NOT_COMPLETED')
         self.assertEqual(self.book(self.student2, self.two + timedelta(minutes=45)).status_code, status.HTTP_409_CONFLICT)
 
     # ------------------------------------------------------- tutor reassignment

@@ -4,7 +4,8 @@ Where a normal session stands and what is recorded about it once it is over
 a started class whenever it comes (no deadline, no approval) and notes that
 never complete it, No-show / Not Conducted recorded by an administrator or the
 student's mentor, an administrator's audited correction or revocation of it,
-the credit each outcome leaves used, and the cut-off for cancelling.
+the credit each outcome leaves used, and the cut-off for cancelling: a
+start, never the clock (sessions.tests_session_cancellation has the rest).
 """
 from datetime import timedelta
 from unittest import mock
@@ -460,9 +461,8 @@ class CreditTests(OutcomeWorld):
 
 
 class CancelCutOffTests(OutcomeWorld):
-    def test_a_class_is_cancelled_only_until_someone_starts_it_or_its_scheduled_end(self):
+    def test_a_class_is_cancelled_only_until_someone_starts_it(self):
         cases = (
-            (self.make(-timedelta(hours=3)), lifecycle.SESSION_ENDED),
             (self.make(-timedelta(hours=5), started=True), lifecycle.SESSION_STARTED),
             # In progress: started, its scheduled end still to come -- and completed by its tutor, awaiting attendance.
             (self.make(-timedelta(minutes=10), started=True), lifecycle.SESSION_STARTED),
@@ -478,8 +478,9 @@ class CancelCutOffTests(OutcomeWorld):
                                        {'session_id': str(session.id), 'cancellation_reason': 'Sick'}, format='json')
                 self.assertEqual((res.status_code, res.data['code']), (status.HTTP_409_CONFLICT, code), res.data)
                 self.assertEqual(Session.objects.get(pk=session.pk).status, SCHEDULED)
-        # Under way with nobody having started it, and upcoming: still cancelled as before, its credit returned.
-        for session in (self.make(-timedelta(minutes=10)), self.make(timedelta(days=2))):
+        # Under way with nobody having started it, and upcoming: still cancelled as before, its credit
+        # returned -- and ended with nobody having started it (Not Started) now too.
+        for session in (self.make(-timedelta(minutes=10)), self.make(timedelta(days=2)), self.make(-timedelta(hours=3))):
             with self.subTest(start=session.start_time):
                 res = self.put(self.mentor, {'id': str(session.id), 'status': 'CANCELLED', 'cancellation_reason': 'Sick'})
                 self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
