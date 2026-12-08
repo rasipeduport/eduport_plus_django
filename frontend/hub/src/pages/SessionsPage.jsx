@@ -8,7 +8,11 @@ import api from '../lib/api';
 import { useLiveRefresh } from '../hooks/use-live-refresh';
 import { EXAM_VIEW, PERMISSIONS, STUDENT_VIEW, can, canAny } from '../lib/access';
 import { describeApiError } from '../lib/api-errors';
-import { mentorZoneFormatter } from '../lib/timezone';
+import { DEFAULT_TIMEZONE, mentorZoneFormatter, timezoneShortLabel, zonedWallTimeToUtc } from '../lib/timezone';
+import { startInPastMessage } from '../lib/future-slots';
+import { isTimeRefusal, revealError } from '../lib/scheduling-errors';
+import { emptySlot, wallTimeFor } from '../components/exams/slot-editor';
+import { FutureSlotEditor } from '../components/sessions/future-slot-editor';
 import StaffActionsDropdown from '../components/StaffActionsDropdown';
 import { RefreshButton } from '../components/page/refresh-button';
 import { NewSessionSheet } from '../components/sessions/new-session-sheet';
@@ -17,9 +21,9 @@ import { StartSessionButton } from '../components/sessions/start-session-button'
 import { CompleteSessionDialog } from '../components/sessions/complete-session-dialog';
 import { CorrectOutcomeDialog, RecordOutcomeDialog } from '../components/sessions/session-outcome-dialogs';
 import {
-  attendanceOpensAt,
   bookedLength,
   classState,
+  hasEnded,
   isAssignedTutor,
   mayCancel,
   mayComplete,
@@ -58,13 +62,6 @@ import {
   DropdownMenuTrigger,
 } from '../components/ui/dropdown-menu';
 
-const ALLOWED_DURATIONS = [
-  { label: '30 mins', value: 0.5 },
-  { label: '1 hour', value: 1.0 },
-  { label: '1.5 hours', value: 1.5 },
-  { label: '2 hours', value: 2.0 }
-];
-
 const MEET_PREFIX = 'https://meet.google.com/';
 
 // Hub-style table formats. Times stay browser-local, as this table always was.
@@ -89,6 +86,14 @@ const TABS = [
 ];
 const TAB_IDS = TABS.map((tab) => tab.id);
 const inTab = (tabId, state) => (TABS.find((tab) => tab.id === tabId)?.states || []).includes(state);
+
+// The Upcoming tab's order: the nearest class first and the furthest last -- by start, then end, then id, so classes
+// that share a start always come in the same order. A class under way started before any class still to come, so it
+// leads. Every other tab keeps the API's order (newest first).
+const upcomingOrder = (a, b) =>
+  new Date(a.start_time) - new Date(b.start_time) ||
+  new Date(a.end_time) - new Date(b.end_time) ||
+  String(a.id).localeCompare(String(b.id));
 
 // The state a row is filed under: its class state, except that for staff -- who mark attendance -- a class its
 // tutor completed that is not attended yet waits in Needs Action ('awaiting_attendance').
@@ -187,7 +192,7 @@ function ClassProgress({ session, now }) {
   } else if (state === 'not_started') {
     parts.push('Nobody started this class');
     if (staffAttended) parts.push('Marked attended');
-    hint = 'It cannot be completed by its tutor; its outcome can be recorded.';
+    hint = 'It cannot be completed by its tutor; its outcome can be recorded, or it can be cancelled.';
   } else if (state === 'completed') {
     parts.push(classStateNote(state, session) || `Completed by tutor · ${stamp(session.completed_at)}`);
     hint = [
@@ -334,8 +339,15 @@ export default function SessionsPage({ user }) {
   // Form states for cancelling
   const [cancelReason, setCancelReason] = useState('');
   const [needMakeup, setNeedMakeup] = useState(false);
-  const [makeupTime, setMakeupTime] = useState('');
-  const [makeupDuration, setMakeupDuration] = useState(1.0);
+  // The make-up class's day, time and length, as the student's wall clock reads them (FutureSlotEditor), and an error
+  // about them -- shown above its picker, which it marks; anything else the dialog shows by its buttons (modalError).
+  const [makeupSlot, setMakeupSlot] = useState(emptySlot);
+  const [makeupError, setMakeupError] = useState(null);
+  const cancelFormRef = useRef(null);
+  // Brought into view as it appears, with the focus on the make-up field it is about.
+  useEffect(() => {
+    if (modalType === 'cancel' && (makeupError || modalError)) revealError(cancelFormRef.current);
+  }, [makeupError, modalError, modalType]);
 
   // The clock the tutor's actions follow, so they open on their own: Start
   // Session 5 minutes before a class, completing notes once it ends. The
@@ -458,8 +470,8 @@ export default function SessionsPage({ user }) {
     } else if (type === 'cancel' && session) {
       setCancelReason('');
       setNeedMakeup(false);
-      setMakeupTime('');
-      setMakeupDuration(1.0);
+      setMakeupSlot(emptySlot());
+      setMakeupError(null);
     }
   };
 
@@ -520,17 +532,38 @@ export default function SessionsPage({ user }) {
     }
   };
 
+  // The zone a class's times are entered in: its student's (IST when unset), never the device's.
+  const studentZoneOf = (session) => students.find((s) => s.id === session?.student_id)?.timezone || DEFAULT_TIMEZONE;
+
   const handleCancelSession = async (e) => {
     e.preventDefault();
     setSaving(true);
     setModalError('');
+    setMakeupError(null);
 
     const isPartOfSeries = activeSession.series_id && activeSession.class_number !== null;
-    
+
     // Scenario A: Series cancellation (has Shift/makeup)
     if (isPartOfSeries && needMakeup) {
-      if (!makeupTime) {
-        setModalError('Please select a make-up class start time.');
+      const wall = wallTimeFor(makeupSlot);
+      if (!wall) {
+        setMakeupError('Please complete the make-up class date, hour, minute and AM/PM.');
+        setSaving(false);
+        return;
+      }
+      // The make-up time is the student's wall clock: converted in their zone, and only a time still to come
+      // (the API's START_IN_PAST) -- the picker offers nothing else; checked again before anything is cancelled.
+      const zone = studentZoneOf(activeSession);
+      let makeupStart;
+      try {
+        makeupStart = zonedWallTimeToUtc(wall, zone);
+      } catch (err) {
+        setMakeupError(err instanceof Error ? err.message : 'Invalid make-up class start time.');
+        setSaving(false);
+        return;
+      }
+      if (makeupStart.getTime() <= Date.now()) {
+        setMakeupError(startInPastMessage('The make-up class', makeupStart, zone));
         setSaving(false);
         return;
       }
@@ -538,13 +571,16 @@ export default function SessionsPage({ user }) {
         await api.post('/api/sessions/cancel/', {
           session_id: activeSession.id,
           cancellation_reason: cancelReason.trim(),
-          new_last_start_time: new Date(makeupTime).toISOString(),
-          new_last_duration_hours: Number(makeupDuration)
+          new_last_start_time: makeupStart.toISOString(),
+          new_last_duration_hours: makeupSlot.duration
         });
         fetchSessions();
         closeModal();
       } catch (err) {
-        setModalError(describeApiError(err, 'Failed to cancel and shift series.'));
+        // About the make-up class's time (passed, or a clash): above its picker; anything else by the buttons.
+        const refused = describeApiError(err, 'Failed to cancel and shift series.');
+        if (err.response && isTimeRefusal(refused)) setMakeupError(refused);
+        else setModalError(refused);
       } finally {
         setSaving(false);
       }
@@ -640,12 +676,17 @@ export default function SessionsPage({ user }) {
 
   // The assigned tutor's row actions, one step at a time: Complete Session once
   // someone started the class and until the tutor completes it (its notes are
-  // optional in that dialog); then their notes -- Submit Notes while none are in,
-  // Update Notes once they are -- also after attendance. Nothing before a start,
-  // nor on a class cancelled or recorded as not conducted. This is what the menu
-  // offers only: the notes API stays open from the start and never completes a class.
+  // optional in that dialog) -- left out while the class is under way and the
+  // button already sits under its room (completeBesideRoom), so the row has no
+  // menu then; then their notes -- Submit Notes while none are in, Update Notes
+  // once they are -- also after attendance. Nothing before a start, nor on a
+  // class cancelled or recorded as not conducted. This is what the menu offers
+  // only: the notes API stays open from the start and never completes a class.
   const tutorItems = (session) => {
-    if (mayComplete(session)) return [{ label: 'Complete Session', onClick: () => setCompletingSession(session) }];
+    if (mayComplete(session)) {
+      if (completeBesideRoom(session)) return [];
+      return [{ label: 'Complete Session', onClick: () => setCompletingSession(session) }];
+    }
     if (session.completed_at && notesMode(session) === 'save') {
       return [{ label: (session.notes_link || '').trim() ? 'Update Notes' : 'Submit Notes', onClick: () => openModal('notes', session) }];
     }
@@ -653,26 +694,26 @@ export default function SessionsPage({ user }) {
   };
 
   // What an administrator or the student's mentor may do with a row. Mark
-  // Attended once the tutor has completed the class, or -- without that -- from
-  // an hour after its scheduled end; Reschedule while nobody started it; Record
-  // Outcome once it ended without its tutor's completion; Correct Outcome
-  // (administrators) once one is recorded; Edit Resource Links once it is
-  // attended; Cancel until someone starts it. The API checks every one again.
+  // Attended only once the tutor has completed the class -- offered, waiting,
+  // from the moment someone started it, and never on a class nobody started,
+  // which can never be completed (the clock opens nothing); Reschedule while
+  // nobody started it; Record Outcome once it ended without its tutor's
+  // completion; Correct Outcome (administrators) once one is recorded; Edit
+  // Resource Links once it is attended; Cancel while nobody has started it,
+  // before or after its scheduled end (a Not Started class gives the student
+  // its hours back). The API checks every one again.
   const staffItems = (session) => {
     const status = (session.status || '').toLowerCase();
     const state = classState(session, now);
-    const attendable = mayMarkAttended(session, now);
+    const attendable = mayMarkAttended(session);
     return [
       ...(status === 'scheduled' ? [
-        {
+        ...(session.started_at ? [{
           label: 'Mark Attended',
           onClick: () => openModal('attend', session),
           disabled: !attendable,
-          title: attendable
-            ? undefined
-            : `Available once the tutor completes the session, or from ${TIME_FORMAT.format(attendanceOpensAt(session))} (one hour after its scheduled end)`,
-        },
-        ...(session.started_at ? [] : [{ label: 'Reschedule', onClick: () => openModal('reschedule', session) }]),
+          title: attendable ? undefined : 'Available once the tutor completes the session',
+        }] : [{ label: 'Reschedule', onClick: () => openModal('reschedule', session) }]),
       ] : []),
       ...(mayRecordOutcome(session, now)
         ? [{ label: 'Record Outcome', onClick: () => openModal('outcome', session) }]
@@ -681,7 +722,7 @@ export default function SessionsPage({ user }) {
         ? [{ label: 'Correct Outcome', onClick: () => openModal('correct', session) }]
         : []),
       ...(mayEditResources(session) ? [{ label: 'Edit Resource Links', onClick: () => openModal('links', session) }] : []),
-      ...(canCancel && mayCancel(session, now)
+      ...(canCancel && mayCancel(session)
         ? [{ label: 'Cancel Session', onClick: () => openModal('cancel', session), danger: true }]
         : []),
     ];
@@ -697,7 +738,7 @@ export default function SessionsPage({ user }) {
   const tableSource = contentFilter !== 'all' && contentSessions ? contentSessions : sessions;
   const studentRow = (session) =>
     selectedStudentId ? (session.student_id === selectedStudentId || session.student?.id === selectedStudentId) : true;
-  const filteredSessions = tableSource.filter(session => {
+  const matchingSessions = tableSource.filter(session => {
     const studentMatch = studentRow(session);
     const tabMatch = inTab(activeTab, rowState(session, now, canManage));
     // The search box matches the session title or the student's name.
@@ -715,6 +756,8 @@ export default function SessionsPage({ user }) {
     const tutorMatch = tutorFilter.length === 0 || (tutorId != null && tutorFilter.includes(tutorId));
     return studentMatch && tabMatch && titleMatch && dateMatch && tutorMatch;
   });
+  // Upcoming reads nearest first (upcomingOrder); the other tabs as the API sends them, newest first.
+  const filteredSessions = activeTab === 'upcoming' ? [...matchingSessions].sort(upcomingOrder) : matchingSessions;
 
   // Tutor filter choices come from the rows on screen, like the Hub. A tutor
   // only ever sees their own students' sessions, so the control is hidden
@@ -962,6 +1005,11 @@ export default function SessionsPage({ user }) {
   ];
   const tabColumns = columns.filter((c) => !c.tabs || c.tabs.includes(activeTab));
   const visibleColumns = tabColumns.filter((c) => columnVisibility[c.id] !== false);
+  // Whether the row already shows Complete Session under the class's room: its assigned tutor teaching it
+  // (sessionRoleAction 'continue', not completed yet) with the Meeting column on screen. With that column hidden,
+  // or once the class has ended, the row menu is the way to it.
+  const completeBesideRoom = (session) =>
+    visibleColumns.some((c) => c.id === 'meeting') && mayComplete(session) && sessionRoleAction(session, user, now) === 'continue';
 
   const getStudentName = (id) => {
     const s = students.find(x => x.id === id);
@@ -1442,8 +1490,16 @@ export default function SessionsPage({ user }) {
               <h3 className="text-base font-semibold text-white m-0">Cancel Session</h3>
               <p className="text-xs text-zinc-400 mt-1 mb-6">{activeSession?.title}</p>
 
-              <form onSubmit={handleCancelSession} className="space-y-4">
-                <SchedulingError error={modalError} legacy />
+              <form ref={cancelFormRef} onSubmit={handleCancelSession} className="space-y-4">
+                {/* A class that ended with nobody having started it never took place: cancelling it
+                    returns its booked hours to the student's quota (the server derives the quota
+                    from the status, so this happens once, however the cancellation is sent). */}
+                {hasEnded(activeSession, now) && !activeSession.started_at && (
+                  <p className="text-xs text-zinc-300 bg-white/[0.04] border border-white/10 rounded-lg px-3 py-2 m-0">
+                    Nobody started this class and its scheduled time has passed. Cancelling it returns{' '}
+                    {bookedLength(activeSession) || 'its booked time'} to the student&apos;s class quota.
+                  </p>
+                )}
 
                 <div className="space-y-1.5">
                   <label className="block text-xs font-bold text-zinc-400 uppercase tracking-widest">Reason for Cancellation</label>
@@ -1465,7 +1521,10 @@ export default function SessionsPage({ user }) {
                         id="need-makeup"
                         type="checkbox"
                         checked={needMakeup}
-                        onChange={(e) => setNeedMakeup(e.target.checked)}
+                        onChange={(e) => {
+                          setNeedMakeup(e.target.checked);
+                          setMakeupError(null);
+                        }}
                         className="rounded border-zinc-700 bg-zinc-950 text-white focus:ring-white/20"
                       />
                       <label htmlFor="need-makeup" className="text-xs font-semibold text-zinc-300 cursor-pointer flex items-center gap-1.5 select-none">
@@ -1480,33 +1539,33 @@ export default function SessionsPage({ user }) {
                           This class is part of a series. Activating this option will cancel this class, automatically shift subsequent classes back by one index (renumbering their titles), and add a make-up class to the end of the series.
                         </p>
                         
-                        <div className="space-y-1.5">
-                          <label className="block text-[10px] font-bold text-zinc-400 uppercase tracking-widest">Make-up Class Start Time</label>
-                          <input
-                            type="datetime-local"
-                            value={makeupTime}
-                            onChange={(e) => setMakeupTime(e.target.value)}
-                            className="w-full px-3 py-2 bg-white/[0.04] border border-white/10 rounded-lg text-sm text-white focus:outline-none focus:ring-2 focus:ring-white/20"
-                            required={needMakeup}
+                        {/* The same date / time / duration picker as New Session and Reschedule, in the student's zone:
+                            past days disabled, and on today every hour and minute already gone. */}
+                        <div className="space-y-1.5" data-testid="makeup-slot" data-error-scope={makeupError ? '' : undefined}>
+                          <p className="block text-[10px] font-bold text-zinc-400 uppercase tracking-widest m-0">Make-up Class</p>
+                          <p className="text-[10px] text-zinc-400 m-0">
+                            In the student&apos;s time zone ({timezoneShortLabel(studentZoneOf(activeSession))}).
+                          </p>
+                          <SchedulingError id="makeup-error" error={makeupError} legacy />
+                          <FutureSlotEditor
+                            slot={makeupSlot}
+                            onChange={(next) => {
+                              setMakeupSlot(next);
+                              setMakeupError(null);
+                            }}
+                            zone={studentZoneOf(activeSession)}
+                            disabled={saving}
+                            invalid={Boolean(makeupError)}
+                            describedBy="makeup-error"
                           />
-                        </div>
-
-                        <div className="space-y-1.5">
-                          <label className="block text-[10px] font-bold text-zinc-400 uppercase tracking-widest">Make-up Class Duration</label>
-                          <select
-                            value={makeupDuration}
-                            onChange={(e) => setMakeupDuration(Number(e.target.value))}
-                            className="w-full px-3 py-2 bg-white/[0.04] border border-white/10 rounded-lg text-sm text-white focus:outline-none focus:ring-2 focus:ring-white/20"
-                          >
-                            {ALLOWED_DURATIONS.map(d => (
-                              <option key={d.value} value={d.value}>{d.label}</option>
-                            ))}
-                          </select>
                         </div>
                       </div>
                     )}
                   </div>
                 )}
+
+                {/* About no one field: right above the buttons, where it is seen as Confirm Cancel is pressed. */}
+                <SchedulingError error={modalError} legacy />
 
                 <div className="flex justify-end gap-3 pt-2">
                   <button

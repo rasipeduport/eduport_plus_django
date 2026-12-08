@@ -469,6 +469,47 @@ def handover_conflict_response_data(moving, conflict, tutor):
     }
 
 
+# A class is only ever booked for a time still to come: its start strictly
+# later than now. Compared as instants (both timezone-aware), so the zone a
+# wall time was entered in only decides which instant it names -- a 6 PM New
+# York class is still to come while it is already past 6 PM in India. No
+# lead time beyond that, and nobody is exempt: a class whose start has passed
+# can never be started (sessions.lifecycle.start_session), so it could never
+# be completed or earn.
+START_IN_PAST = 'START_IN_PAST'
+
+
+def starts_in_future(start_time, now):
+    """Whether a class starting at ``start_time`` may still be scheduled at ``now``: strictly later."""
+    return start_time > now
+
+
+def _format_start(start_time, zone_name):
+    """"4:09 AM IST on Tue 8 Dec 2026" in ``zone_name``."""
+    start = start_time.astimezone(ZoneInfo(zone_name))
+    clock = f"{(start.hour % 12) or 12}:{start.minute:02d} {'AM' if start.hour < 12 else 'PM'}"
+    return f"{clock} {start.strftime('%Z') or zone_name} on {start:%a} {start.day} {start:%b} {start.year}"
+
+
+def start_in_past_response_data(start_time, student, zone_name=None, label=None):
+    """
+    Body of the 400 answered when a class would start at or before now
+    (START_IN_PAST). The start is shown in ``zone_name`` (the zone the mentor
+    scheduled in), falling back to the student's zone, then IST.
+    """
+    if not zone_name or not is_valid_timezone(zone_name):
+        zone_name = student.timezone if is_valid_timezone(getattr(student, 'timezone', None)) else DEFAULT_TIMEZONE
+    prefix = label or "This session"
+    return {
+        "error": (
+            f"{prefix} cannot start in the past: {_format_start(start_time, zone_name)} has already passed. "
+            f"Choose a date and time later than now."
+        ),
+        "code": START_IN_PAST,
+        "start_time": start_time.isoformat(),
+    }
+
+
 def inactive_tutor_response_data(label=None):
     """Body of the 400 answered when the tutor a class would be taught by is not an active tutor (decision D5)."""
     prefix = label or "This session"

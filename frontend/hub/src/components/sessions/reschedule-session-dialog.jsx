@@ -1,10 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { FormDialog } from '@/components/form-dialog';
 import { Label } from '@/components/ui/label';
-import { DURATIONS, MINUTE_OPTIONS, SlotEditor, emptySlot, wallTimeFor } from '@/components/exams/slot-editor';
+import { DURATIONS, MINUTE_OPTIONS, emptySlot, wallTimeFor } from '@/components/exams/slot-editor';
 import api from '@/lib/api';
 import { describeApiError } from '@/lib/api-errors';
+import { keepFuture, startInPastMessage } from '@/lib/future-slots';
+import { isTimeRefusal, revealError } from '@/lib/scheduling-errors';
 import {
   DEFAULT_TIMEZONE,
   MENTOR_TIMEZONE,
@@ -16,6 +18,7 @@ import {
   zonedWallTimeToUtc,
 } from '@/lib/timezone';
 
+import { FutureSlotEditor } from './future-slot-editor';
 import { SchedulingError } from './scheduling-error';
 
 const HOUR_IN_MS = 60 * 60 * 1000;
@@ -73,19 +76,31 @@ export function RescheduleSessionDialog({ session, studentTimezone, open, onOpen
   const zone = studentTimezone || DEFAULT_TIMEZONE;
   const [slot, setSlot] = useState(emptySlot());
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState('');
+  // What was refused and where it is shown (lib/scheduling-errors) -- one place only: above the new date and time
+  // when it is about them ({ at: 'slot' }), else by Reschedule ({ at: 'form' }); brought into view as it appears.
+  const [problem, setProblem] = useState(null);
+  const fail = (at, error) => setProblem({ at, error });
+  const bodyRef = useRef(null);
+  useEffect(() => {
+    if (problem) revealError(bodyRef.current);
+  }, [problem]);
 
   // Re-sync from the session each time the dialog opens (see NewSessionSheet
-  // for why this is done during render rather than in an effect).
+  // for why this is done during render rather than in an effect). A class
+  // whose time has passed (an ended class nobody started) opens without its
+  // past day -- or, on today, without the hour or minute that has gone --
+  // so only a time still to come is ever selected; its old time stays
+  // under Current schedule.
   const [prevOpen, setPrevOpen] = useState(open);
   const [minuteOptions, setMinuteOptions] = useState(MINUTE_OPTIONS);
   if (open !== prevOpen) {
     setPrevOpen(open);
     if (open && session) {
       const initial = slotFromSession(session, zone);
-      setSlot(initial);
-      setMinuteOptions(minuteOptionsFor(initial.minute));
-      setError('');
+      const minutes = minuteOptionsFor(initial.minute);
+      setSlot(keepFuture(initial, zone, Date.now(), minutes));
+      setMinuteOptions(minutes);
+      setProblem(null);
     }
   }
 
@@ -106,9 +121,10 @@ export function RescheduleSessionDialog({ session, studentTimezone, open, onOpen
   const previewEnd = previewStart ? new Date(previewStart.getTime() + slot.duration * HOUR_IN_MS) : null;
 
   const handleConfirm = async () => {
+    setProblem(null);
     const wall = wallTimeFor(slot);
     if (!wall) {
-      setError('Please complete date, hour, minute, and AM/PM.');
+      fail('slot', 'Please complete date, hour, minute, and AM/PM.');
       return;
     }
     // Surfaces a DST gap with the reason before a round trip.
@@ -116,11 +132,15 @@ export function RescheduleSessionDialog({ session, studentTimezone, open, onOpen
     try {
       instant = zonedWallTimeToUtc(wall, zone);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Invalid date and time.');
+      fail('slot', err instanceof Error ? err.message : 'Invalid date and time.');
+      return;
+    }
+    // Only a time still to come (the API's START_IN_PAST): an ended class nobody started is moved forward.
+    if (instant.getTime() <= Date.now()) {
+      fail('slot', startInPastMessage('This session', instant, zone));
       return;
     }
     setPending(true);
-    setError('');
     try {
       await api.put('/api/sessions/', {
         id: session.id,
@@ -130,8 +150,14 @@ export function RescheduleSessionDialog({ session, studentTimezone, open, onOpen
       onSaved?.();
       onOpenChange(false);
     } catch (err) {
-      // A 409 names the session or exam that blocks the slot; shown as it came.
-      setError(err.response ? describeApiError(err, 'Failed to reschedule session.') : 'Network error. Please try again.');
+      // A 409 names the session or exam that blocks the slot; shown as it came -- above the new date and time when
+      // it is about them (passed, or a clash), else by Reschedule.
+      if (!err.response) {
+        fail('form', 'Network error. Please try again.');
+      } else {
+        const refused = describeApiError(err, 'Failed to reschedule session.');
+        fail(isTimeRefusal(refused) ? 'slot' : 'form', refused);
+      }
     } finally {
       setPending(false);
     }
@@ -149,7 +175,7 @@ export function RescheduleSessionDialog({ session, studentTimezone, open, onOpen
       pending={pending}
       size="md"
     >
-      <div className="flex flex-col gap-4">
+      <div ref={bodyRef} className="flex flex-col gap-4">
         {currentStart && currentEnd && (
           <div className="bg-muted/40 text-muted-foreground rounded-md border px-3 py-2 text-xs">
             <p className="font-medium">Current schedule</p>
@@ -162,7 +188,7 @@ export function RescheduleSessionDialog({ session, studentTimezone, open, onOpen
           </div>
         )}
 
-        <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-3" data-error-scope={problem?.at === 'slot' ? '' : undefined}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Label>Date &amp; Time</Label>
             {/* Read-only on purpose: the zone belongs to the student and is
@@ -176,7 +202,19 @@ export function RescheduleSessionDialog({ session, studentTimezone, open, onOpen
               ? "Enter the student's local time."
               : 'This student has no timezone set. Times are entered in IST, the default.'}
           </p>
-          <SlotEditor slot={slot} onChange={setSlot} disabled={pending} minuteOptions={minuteOptions} />
+          {problem?.at === 'slot' && <SchedulingError id="reschedule-slot-error" error={problem.error} />}
+          <FutureSlotEditor
+            slot={slot}
+            onChange={(next) => {
+              setSlot(next);
+              setProblem((prev) => (prev?.at === 'slot' ? null : prev));
+            }}
+            disabled={pending}
+            minuteOptions={minuteOptions}
+            zone={zone}
+            invalid={problem?.at === 'slot'}
+            describedBy="reschedule-slot-error"
+          />
         </div>
 
         {previewStart && previewEnd && (
@@ -192,7 +230,8 @@ export function RescheduleSessionDialog({ session, studentTimezone, open, onOpen
           </div>
         )}
 
-        <SchedulingError error={error} />
+        {/* About no one field: last, right above Reschedule. */}
+        {problem?.at === 'form' && <SchedulingError error={problem.error} />}
       </div>
     </FormDialog>
   );

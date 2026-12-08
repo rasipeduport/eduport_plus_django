@@ -121,13 +121,21 @@ class RowCreationTests(HomeworkTestBase):
         self.assertEqual(Homework.objects.get(session=self.session).status, 'ASSIGNED')
         self.assertEqual(ActivityLog.objects.get(action='homework.assign').context['source'], 'upload')
 
-    def test_scheduled_session_waits_for_mark_attended(self):
-        # A class already over: one is marked attended only after its scheduled end.
-        scheduled = Session.objects.create(
+    def completed_class(self, **fields):
+        """A class its tutor started and completed (Complete Session): the only kind that is marked attended."""
+        start = timezone.now() - timedelta(days=2)
+        return Session.objects.create(
             student=self.student, title='Algebra', tutor=self.tutor,
-            start_time=timezone.now() - timedelta(days=2), end_time=timezone.now() - timedelta(days=2, hours=-1),
+            start_time=start, end_time=start + timedelta(hours=1),
+            started_at=start, started_by=self.tutor, completed_at=start + timedelta(hours=1), completed_by=self.tutor,
+            **fields,
         )
-        self.assertEqual(self.assign_via_put(session=scheduled).status_code, 200)
+
+    def test_scheduled_session_waits_for_mark_attended(self):
+        # Staff links wait for the attendance (RESOURCES_AFTER_ATTENDANCE), so a scheduled class gets no row
+        # from a link; the link it already carries gets its row when the class is marked attended.
+        scheduled = self.completed_class(homework_link='https://hw.example/1')
+        self.assertEqual(self.assign_via_put(session=scheduled, link='https://hw.example/2').status_code, 409)
         self.assertFalse(Homework.objects.filter(session=scheduled).exists())
         self.client.force_authenticate(user=self.mentor)
         res = self.client.put(self.sessions_url, {'id': str(scheduled.id), 'status': 'attended'}, format='json')
@@ -136,11 +144,7 @@ class RowCreationTests(HomeworkTestBase):
         self.assertEqual(ActivityLog.objects.get(action='homework.assign').context['source'], 'mark_attended')
 
     def test_mark_attended_with_link_in_same_request(self):
-        # A class already over: one is marked attended only after its scheduled end.
-        scheduled = Session.objects.create(
-            student=self.student, title='Algebra', tutor=self.tutor,
-            start_time=timezone.now() - timedelta(days=2), end_time=timezone.now() - timedelta(days=2, hours=-1),
-        )
+        scheduled = self.completed_class()
         self.client.force_authenticate(user=self.admin)
         res = self.client.put(self.sessions_url, {'id': str(scheduled.id), 'status': 'attended', 'homework_link': 'https://hw.example/x'}, format='json')
         self.assertEqual(res.status_code, 200, res.data)

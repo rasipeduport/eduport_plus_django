@@ -73,7 +73,7 @@ const quiet = console.error;
 console.error = () => {};
 process.on('unhandledRejection', () => {});
 
-const { mount, act, hub, learn } = await import(pathToFileURL(bundle).href);
+const { mount, act, hub, learn, slots } = await import(pathToFileURL(bundle).href);
 
 // ------------------------------------------------------------------ helpers
 const tests = [];
@@ -189,7 +189,7 @@ test("The tutor's notes: none without a Start, then at any time -- they never co
   for (const gone of ['notesDueBy', 'lateNotesPending', 'notesOverdue']) assert.equal(hub[gone], undefined, gone);
 });
 
-test('Complete Session and Mark Attended: completion once started; attendance once completed or an hour after the end', () => {
+test('Complete Session and Mark Attended: completion once started; attendance only once completed, never by the clock', () => {
   const now = new Date();
   assert.ok(!hub.mayComplete(session({ startIn: 24 * HOUR })), 'not before a start');
   assert.ok(!hub.mayComplete(session({ startIn: -10 * 60 * 1000 })), 'under way but nobody started it');
@@ -199,16 +199,16 @@ test('Complete Session and Mark Attended: completion once started; attendance on
   assert.ok(!hub.mayComplete(started(-10 * 60 * 1000, { completed_at: at(-60 * 1000) })), 'once only');
   assert.ok(!hub.mayComplete(started(-3 * HOUR, { status: 'cancelled' })));
   assert.ok(!hub.mayComplete(started(-3 * HOUR, { status: 'not_conducted' })));
-  // Mark Attended: at once after the completion, or -- without it -- from an hour after the scheduled end.
+  // Mark Attended: at once after the completion, and only then -- the clock opens nothing.
   const inProgress = started(-10 * 60 * 1000);
-  assert.ok(!hub.mayMarkAttended(inProgress, now));
-  assert.ok(hub.mayMarkAttended({ ...inProgress, completed_at: at(-60 * 1000) }, now), 'immediately after completion');
-  const ended = started(-2 * HOUR);
-  const end = new Date(ended.end_time).getTime();
-  assert.ok(!hub.mayMarkAttended(ended, new Date(end + HOUR - 1)), 'not a moment before end + 1 hour');
-  assert.ok(hub.mayMarkAttended(ended, new Date(end + HOUR)), 'exactly at end + 1 hour');
-  assert.equal(hub.attendanceOpensAt(ended).getTime(), end + HOUR);
-  assert.ok(!hub.mayMarkAttended(started(-3 * HOUR, { status: 'attended' }), now), 'already attended');
+  assert.ok(!hub.mayMarkAttended(inProgress));
+  assert.ok(hub.mayMarkAttended({ ...inProgress, completed_at: at(-60 * 1000) }), 'immediately after completion');
+  assert.ok(!hub.mayMarkAttended(started(-2 * HOUR)), 'not an hour after the end without the completion');
+  assert.ok(!hub.mayMarkAttended(started(-3 * 24 * HOUR)), 'nor days later');
+  assert.ok(!hub.mayMarkAttended(session({ startIn: -7 * HOUR })), 'never a class nobody started (Not Started)');
+  assert.ok(!hub.mayMarkAttended(session({ startIn: -30 * 24 * HOUR })), 'however long ago it ended');
+  assert.ok(hub.mayMarkAttended(started(-3 * 24 * HOUR, { completed_at: at(-HOUR) })), 'completed days later: at once');
+  assert.ok(!hub.mayMarkAttended(started(-3 * HOUR, { status: 'attended' })), 'already attended');
   // Resource links only once attended; Notes Pending on a completed or attended class still without notes.
   assert.ok(!hub.mayEditResources(started(-10 * 60 * 1000)), 'not once started');
   assert.ok(!hub.mayEditResources(started(-10 * 60 * 1000, { completed_at: at(-60 * 1000) })), 'not once completed');
@@ -220,7 +220,7 @@ test('Complete Session and Mark Attended: completion once started; attendance on
   assert.ok(!hub.notesPending(started(-10 * 60 * 1000)), 'not before completion or attendance');
 });
 
-test('Outcomes and cancelling: recorded once ended without a completion; cancelled only until a start or the end', () => {
+test('Outcomes and cancelling: recorded once ended without a completion; cancelled until a start, before or after the end', () => {
   const now = new Date();
   assert.ok(hub.mayRecordOutcome(session({ startIn: -7 * HOUR }), now));
   assert.ok(hub.mayRecordOutcome(started(-3 * HOUR), now));
@@ -231,7 +231,9 @@ test('Outcomes and cancelling: recorded once ended without a completion; cancell
   assert.ok(hub.mayCancel(session({ startIn: 24 * HOUR }), now), 'upcoming as before');
   assert.ok(!hub.mayCancel(started(-10 * 60 * 1000), now), 'never once someone started it');
   assert.ok(!hub.mayCancel(started(-10 * 60 * 1000, { completed_at: at(-60 * 1000) }), now), 'nor once completed');
-  assert.ok(!hub.mayCancel(session({ startIn: -2 * HOUR }), now), 'never once it has ended');
+  assert.ok(hub.mayCancel(session({ startIn: -2 * HOUR }), now), 'and once it has ended with nobody having started it (Not Started)');
+  assert.ok(!hub.mayCancel(session({ startIn: -2 * HOUR, status: 'attended' }), now), 'never an attended class, started or not');
+  assert.ok(!hub.mayCancel(session({ startIn: -2 * HOUR, status: 'cancelled' }), now), 'nor one already cancelled');
 });
 
 test('Learn tells the student what happened, never the staff reason', () => {
@@ -272,6 +274,60 @@ test('Sessions page: the tabs follow where each class stands, Needs Action count
   assert.deepEqual(titles(), ['Class 9']);
 });
 
+test('Sessions page: Upcoming lists the nearest class first and the furthest last, for every role and student filter; the other tabs keep the API order', async () => {
+  const DAY = 24 * HOUR;
+  // Three classes share a start: the one that ends first leads, then by id -- whatever order the API sends them in.
+  const tieStart = at(3 * HOUR);
+  const tieEnd = at(4 * HOUR);
+  const other = { student_id: 'stu-2', students: { student_code: 'EDP2', full_name: 'Kiran', mentor_profile: null, avatar_url: null } };
+  // As the API sends them: newest first, two students mixed.
+  const rows = [
+    session({ id: 'u-far', title: 'Far', startIn: 6 * DAY, ...other }),
+    session({ id: 'c-later', title: 'Cancel later', startIn: 2 * DAY, status: 'cancelled', cancellation_reason: 'Moved' }),
+    session({ id: 'u-tomorrow', title: 'Tomorrow', startIn: DAY }),
+    session({ id: 'u-tie-b', title: 'Tie B', startIn: 3 * HOUR, start_time: tieStart, end_time: tieEnd }),
+    session({ id: 'u-tie-a', title: 'Tie A', startIn: 3 * HOUR, start_time: tieStart, end_time: tieEnd, ...other }),
+    session({ id: 'u-tie-z', title: 'Tie short', startIn: 3 * HOUR, start_time: tieStart, end_time: at(3.5 * HOUR) }),
+    session({ id: 'u-soon', title: 'Soon', startIn: HOUR, ...other }),
+    session({ id: 'u-due', title: 'Under way', startIn: -5 * 60 * 1000 }),  // under way, nobody started it yet
+    started(-20 * 60 * 1000, { id: 'u-live', title: 'In progress' }),
+    started(-3 * HOUR, { id: 'n-recent', title: 'Due recent' }),
+    started(-5 * HOUR, { id: 'd-recent', title: 'Done recent', status: 'attended', completed_at: at(-4 * HOUR) }),
+    session({ id: 'x-recent', title: 'No-show recent', startIn: -6 * HOUR, status: 'not_conducted', outcome_kind: 'no_show', outcome_reason: 'STUDENT_NO_SHOW' }),
+    session({ id: 'n-old', title: 'Not started old', startIn: -30 * HOUR, ...other }),
+    started(-2 * DAY, { id: 'd-old', title: 'Done old', status: 'attended', completed_at: at(-2 * DAY + HOUR) }),
+    session({ id: 'x-old', title: 'Not held old', startIn: -3 * DAY, status: 'not_conducted', outcome_kind: 'not_conducted', outcome_reason: 'TUTOR_ABSENT' }),
+    session({ id: 'c-old', title: 'Cancel old', startIn: -4 * DAY, status: 'cancelled', cancellation_reason: 'Ill' }),
+  ];
+  const titles = () => [...document.querySelectorAll('tbody tr')].map((tr) => tr.querySelector('td').textContent.trim());
+  const UPCOMING = ['In progress', 'Under way', 'Soon', 'Tie short', 'Tie A', 'Tie B', 'Tomorrow', 'Far'];
+  const OTHER_TABS = [
+    ['Needs Action', ['Due recent', 'Not started old']],
+    ['Completed', ['Done recent', 'Done old']],
+    ['No-show / Not Conducted', ['No-show recent', 'Not held old']],
+    ['Cancelled', ['Cancel later', 'Cancel old']],
+  ];
+  const kiran = new Set(rows.filter((row) => row.student_id === 'stu-2').map((row) => row.title));
+  for (const user of [ADMIN, MENTOR, TUTOR]) {
+    for (const path of ['/sessions', '/sessions?student_id=stu-1']) {
+      const shown = path.includes('student_id') ? (list) => list.filter((title) => !kiran.has(title)) : (list) => list;
+      sessionsApi(rows);
+      await open('sessions', { user, path });
+      assert.deepEqual(titles(), shown(UPCOMING), `${user.role} ${path}: Upcoming nearest first`);
+      for (const [label, expected] of OTHER_TABS) {
+        await tab(label);
+        assert.deepEqual(titles(), shown(expected), `${user.role} ${path}: ${label} as the API sends it`);
+      }
+      // Back on Upcoming the order holds, also under the search box.
+      await tab('Upcoming');
+      assert.deepEqual(titles(), shown(UPCOMING), `${user.role} ${path}: Upcoming again`);
+      await type(document.querySelector('input[placeholder="Filter by session title or student..."]'), 'Tie');
+      assert.deepEqual(titles(), shown(['Tie short', 'Tie A', 'Tie B']), `${user.role} ${path}: searched`);
+      await cleanup(); cleanup = null;
+    }
+  }
+});
+
 test('Tutor: only Complete Session until they complete the class; then Submit Notes, or Update Notes once notes are in', async () => {
   const rowMenu = () => document.querySelector('button[aria-label="Row actions"]');
   // Before anyone started it (to come, or over): nothing to do yet.
@@ -282,10 +338,17 @@ test('Tutor: only Complete Session until they complete the class; then Submit No
     assert.equal(buttons('Complete Session').length, 0);
     await cleanup(); cleanup = null;
   }
-  // In progress: Complete Session only -- in the menu and beside the room; no notes yet.
+  // In progress: Complete Session beside the room, and no row menu repeating it; no notes yet.
   sessionsApi([started(-10 * 60 * 1000)]);
   await open('sessions', { user: TUTOR });
-  assert.ok(document.querySelector('button[aria-label^="Complete Session:"]'), 'Complete Session beside the room');
+  assert.equal(document.querySelectorAll('button[aria-label^="Complete Session:"]').length, 1, 'Complete Session beside the room');
+  assert.equal(rowMenu() === null, true, 'no row menu repeating it');
+  // With the Meeting column hidden there is no button beside a room, so the row menu offers it instead.
+  const columnsButton = buttons('Columns')[0];
+  await act(async () => columnsButton.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  await settle();
+  await click([...document.querySelectorAll('[role="menuitemcheckbox"]')].find((el) => el.textContent.trim() === 'meeting'));
+  assert.equal(document.querySelectorAll('button[aria-label^="Complete Session:"]').length, 0, 'the Meeting column is hidden');
   assert.deepEqual((await rowActions()).map((item) => [item.label, item.disabled]), [['Complete Session', false]]);
   await cleanup(); cleanup = null;
   // Over and not completed yet, or attended without its completion: still Complete Session only.
@@ -329,7 +392,8 @@ test('Tutor: Complete Session asks first; notes are optional, sent only after th
       return answer === undefined ? fallback(entry) : answer;
     };
     await open('sessions', { user: TUTOR });
-    await click((await rowActions()).find((item) => item.label === 'Complete Session').el);
+    // An in-progress class: Complete Session is the button beside its room (the row has no menu then).
+    await click(document.querySelector('button[aria-label^="Complete Session:"]'));
     return order;
   };
   const dialogTitled = (title) => [...document.querySelectorAll('[role="dialog"]')].find((el) => el.querySelector('h2')?.textContent.trim() === title);
@@ -402,12 +466,32 @@ test('Tutor: Submit Notes, once completed, saves the notes alone -- never anothe
   assert.equal(globalThis.__sessionsApi.calls.filter((call) => call.url.endsWith('/complete/')).length, 0);
 });
 
-test('Staff: an ended class nobody started offers Record Outcome, never Cancel; one still to come the reverse', async () => {
+test('Staff: an ended class nobody started offers Reschedule, Record Outcome and Cancel Session -- never Mark Attended; one still to come only Cancel', async () => {
   sessionsApi([session({ startIn: -7 * HOUR })]);
   await open('sessions', { user: MENTOR, path: '/sessions?tab=needs_action' });
   let labels = (await rowActions()).map((item) => item.label);
-  // Resource links wait for the attendance.
-  assert.deepEqual(labels, ['Mark Attended', 'Reschedule', 'Record Outcome']);
+  // No Mark Attended: nobody started it, so its tutor can never complete it. Resource links wait for the attendance.
+  assert.deepEqual(labels, ['Reschedule', 'Record Outcome', 'Cancel Session']);
+  // The hint under its badge says so (a tooltip).
+  assert.ok(document.querySelector('[title="It cannot be completed by its tutor; its outcome can be recorded, or it can be cancelled."]'), 'the Not Started hint names both');
+  await cleanup(); cleanup = null;
+
+  // The same class as an administrator, and one a mentor marked attended through the fallback: attended, so no Cancel.
+  sessionsApi([session({ startIn: -7 * HOUR })]);
+  await open('sessions', { user: ADMIN, path: '/sessions?tab=needs_action' });
+  assert.ok((await rowActions()).map((item) => item.label).includes('Cancel Session'));
+  await cleanup(); cleanup = null;
+  sessionsApi([session({ startIn: -9 * HOUR, status: 'attended' })]);
+  await open('sessions', { user: MENTOR, path: '/sessions?tab=needs_action' });
+  labels = (await rowActions()).map((item) => item.label);
+  assert.ok(!labels.includes('Cancel Session') && !labels.includes('Mark Attended'), labels.join(', '));
+  await cleanup(); cleanup = null;
+
+  // Without cancel_session: no Cancel Session, whatever the class.
+  sessionsApi([session({ startIn: -7 * HOUR })]);
+  await open('sessions', { user: { ...MENTOR, permissions: MENTOR.permissions.filter((p) => p !== 'accounts.cancel_session') }, path: '/sessions?tab=needs_action' });
+  labels = (await rowActions()).map((item) => item.label);
+  assert.deepEqual(labels, ['Reschedule', 'Record Outcome']);
   await cleanup(); cleanup = null;
 
   sessionsApi([session({ startIn: 24 * HOUR })]);
@@ -417,7 +501,39 @@ test('Staff: an ended class nobody started offers Record Outcome, never Cancel; 
   assert.ok(!labels.includes('Edit Resource Links'), labels.join(', '));
 });
 
-test('Staff: Mark Attended at once after the tutor completes, else an hour after the end; no Cancel once started; links once attended', async () => {
+test('Staff: Cancel Session on a Not Started class asks why, says the hours come back, and sends the cancellation once', async () => {
+  const row = session({ id: 's-ns', startIn: -7 * HOUR, duration_hours: 1.5, end_time: at(-7 * HOUR + 1.5 * HOUR) });
+  const put = [];
+  sessionsApi([row], {
+    'PUT /api/sessions/': (entry) => { put.push(entry.data); return { success: true, session: { ...row, status: 'cancelled', cancellation_reason: entry.data.cancellation_reason } }; },
+  });
+  await open('sessions', { user: MENTOR, path: '/sessions?tab=needs_action' });
+  await click((await rowActions()).find((item) => item.label === 'Cancel Session').el);
+  const heading = [...document.querySelectorAll('h3')].find((el) => el.textContent.trim() === 'Cancel Session');
+  assert.ok(heading, 'the Cancel Session dialog opens');
+  const dialog = heading.closest('form')?.parentElement || heading.parentElement;
+  assert.match(dialog.textContent, /Reason for Cancellation/);
+  assert.match(dialog.textContent, /Nobody started this class and its scheduled time has passed\. Cancelling it returns 1\.5 hours to the student's class quota\./);
+  const reason = dialog.querySelector('textarea');
+  assert.ok(reason.required, 'the reason is mandatory');
+  // Confirming with no reason sends nothing.
+  await click(buttons('Confirm Cancel')[0]);
+  assert.deepEqual(put, []);
+  await type(reason, 'Tutor unavailable');
+  await click(buttons('Confirm Cancel')[0]);
+  assert.deepEqual(put, [{ id: 's-ns', status: 'CANCELLED', cancellation_reason: 'Tutor unavailable' }]);
+  assert.equal(globalThis.__sessionsApi.calls.filter((call) => call.url.endsWith('/cancel/')).length, 0, 'a class on its own never goes through the series path');
+  assert.equal([...document.querySelectorAll('h3')].find((el) => el.textContent.trim() === 'Cancel Session'), undefined, 'the dialog closes');
+  await cleanup(); cleanup = null;
+
+  // An upcoming class: the dialog, with no such note.
+  sessionsApi([session({ startIn: 24 * HOUR })]);
+  await open('sessions', { user: MENTOR });
+  await click((await rowActions()).find((item) => item.label === 'Cancel Session').el);
+  assert.ok(!text().includes('Nobody started this class'));
+});
+
+test('Staff: Mark Attended only once the tutor completes -- waiting from a start, never for a class nobody started; no Cancel once started; links once attended', async () => {
   const menu = async (row, path = '/sessions') => {
     sessionsApi([row]);
     await open('sessions', { user: MENTOR, path });
@@ -429,17 +545,23 @@ test('Staff: Mark Attended at once after the tutor completes, else an hour after
   let items = await menu(started(-10 * 60 * 1000));
   assert.ok(!('Cancel Session' in items) && !('Edit Resource Links' in items), Object.keys(items).join(', '));
   assert.ok(items['Mark Attended'].disabled);
-  assert.ok(items['Mark Attended'].title.startsWith('Available once the tutor completes the session, or from'), items['Mark Attended'].title);
-  assert.ok(items['Mark Attended'].title.endsWith('(one hour after its scheduled end)'), items['Mark Attended'].title);
+  assert.equal(items['Mark Attended'].title, 'Available once the tutor completes the session');
   // Completed by its tutor, notes still pending: Mark Attended at once.
   items = await menu(started(-10 * 60 * 1000, { completed_at: at(-60 * 1000), completed_by_profile: TUTOR_PROFILE }), '/sessions?tab=needs_action');
   assert.equal(items['Mark Attended'].disabled, false);
   assert.ok(!('Cancel Session' in items) && !('Edit Resource Links' in items), Object.keys(items).join(', '));
-  // Ended 59 minutes ago without the completion: still waiting; 61 minutes ago: open.
-  items = await menu(started(-(HOUR + 59 * 60 * 1000)), '/sessions?tab=needs_action');
-  assert.ok(items['Mark Attended'].disabled);
-  items = await menu(started(-(HOUR + 61 * 60 * 1000)), '/sessions?tab=needs_action');
-  assert.equal(items['Mark Attended'].disabled, false);
+  // Ended without the completion -- 59 minutes, 61 minutes or three days ago: still waiting. The clock opens nothing.
+  for (const ago of [HOUR + 59 * 60 * 1000, HOUR + 61 * 60 * 1000, 3 * 24 * HOUR]) {
+    items = await menu(started(-ago), '/sessions?tab=needs_action');
+    assert.ok(items['Mark Attended'].disabled, `${ago / 60000} minutes ago`);
+    assert.equal(items['Mark Attended'].title, 'Available once the tutor completes the session');
+  }
+  // Nobody started it and it ended three days ago (Not Started): no Mark Attended at all -- it can never be completed.
+  items = await menu(session({ startIn: -3 * 24 * HOUR }), '/sessions?tab=needs_action');
+  assert.deepEqual(Object.keys(items), ['Reschedule', 'Record Outcome', 'Cancel Session']);
+  // Upcoming with nobody having started it: no Mark Attended either.
+  items = await menu(session({ startIn: 24 * HOUR }));
+  assert.ok(!('Mark Attended' in items), Object.keys(items).join(', '));
   // Attended: Edit Resource Links, and no more Mark Attended.
   items = await menu(started(-11 * HOUR, { status: 'attended', completed_at: at(-9 * HOUR) }), '/sessions?tab=completed');
   assert.ok('Edit Resource Links' in items && !('Mark Attended' in items), Object.keys(items).join(', '));
@@ -1103,6 +1225,617 @@ test('New Session: a plan PDF that cannot be fetched says why, and offers Try ag
     problem = dialogTitled('Plan details');
     assert.match(problem.textContent, /Could not reach the server/);
     assert.equal(buttons('Try again').length, 1);
+  });
+});
+
+// ------------------------------------------- Only a time still to come (START_IN_PAST)
+// New Session, Reschedule and the make-up class offer only a start strictly later than now, judged in the student's
+// zone -- never the device's (lib/future-slots). The clock is held at Tue 8 Dec 2026, 4:09 AM IST (10:39 PM UTC on
+// 7 Dec; 2:39 AM in Dubai; 5:39 PM on 7 Dec in New York).
+const FIXED_NOW = Date.parse('2026-12-07T22:39:00Z');
+let fixedNow = FIXED_NOW;  // moved on by a test to let a picked time pass
+async function atFixedClock(run, deviceZone) {
+  const RealDate = globalThis.Date;
+  class FixedDate extends RealDate {
+    constructor(...args) { super(...(args.length ? args : [fixedNow])); }
+    static now() { return fixedNow; }
+  }
+  const zoneBefore = process.env.TZ;
+  fixedNow = FIXED_NOW;
+  globalThis.Date = FixedDate;
+  if (deviceZone) process.env.TZ = deviceZone;
+  try { await run(); } finally {
+    globalThis.Date = RealDate;
+    if (deviceZone) { if (zoneBefore === undefined) delete process.env.TZ; else process.env.TZ = zoneBefore; }
+  }
+}
+const SCHEDULING_STUDENTS = [
+  ...STUDENTS,
+  { id: 'stu-ny', full_name: 'Maya', student_code: 'EDP3', total_class_quota: 10, tutor_profile: TUTOR_PROFILE, timezone: 'America/New_York' },
+];
+const dayButton = (day) => document.querySelector(`[data-day="${day}"]`);
+const dayIsOff = (day) => { const el = dayButton(day); assert.ok(el, `day ${day} is shown`); return el.disabled || el.getAttribute('aria-disabled') === 'true'; };
+const openCalendar = async (scope = document) => click(scope.querySelector('button[aria-haspopup="dialog"]'));
+// A Radix select's options as offered: [{ value, disabled }]. Opens it, reads them, and leaves it open.
+const selectOptions = async (label) => {
+  await click(document.querySelector(`[role="combobox"][aria-label="${label}"]`));
+  return [...document.querySelectorAll('[role="option"]')].map((el) => ({ value: el.textContent.trim(), disabled: el.getAttribute('aria-disabled') === 'true' || el.hasAttribute('data-disabled'), el }));
+};
+const closeSelect = async () => {
+  const content = document.querySelector('[role="listbox"]');
+  if (content) await act(async () => content.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  await settle();
+};
+const pick = async (label, value) => {
+  const option = (await selectOptions(label)).find((o) => o.value === value);
+  assert.ok(option && !option.disabled, `${label} ${value} can be picked`);
+  await click(option.el);
+};
+const offDays = (days) => days.filter(dayIsOff);
+// The day the open calendar marks as today (react-day-picker's data-today).
+const markedToday = () => document.querySelector('[data-today] button[data-day]')?.dataset.day ?? null;
+const atSlot = (date, hour, minute, meridiem) => ({ date, hour, minute, meridiem });
+
+test('Future-only slots: a start strictly later than now, in the student\'s zone (the backend\'s table)', () => {
+  const now = FIXED_NOW;
+  const IST = 'Asia/Kolkata';
+  const cases = [
+    [atSlot(new Date(2026, 11, 7), '5', '00', 'PM'), true],
+    [atSlot(new Date(2026, 11, 8), '3', '00', 'AM'), true],
+    [atSlot(new Date(2026, 11, 8), '4', '00', 'AM'), true],
+    [atSlot(new Date(2026, 11, 8), '4', '09', 'AM'), true],  // exactly now
+    [atSlot(new Date(2026, 11, 8), '4', '10', 'AM'), false],
+    [atSlot(new Date(2026, 11, 8), '5', '00', 'AM'), false],
+    [atSlot(new Date(2026, 11, 9), '10', '00', 'AM'), false],
+  ];
+  for (const [slot, passed] of cases) assert.equal(slots.slotHasPassed(slot, IST, now), passed, JSON.stringify(slot));
+  assert.equal(slots.slotHasPassed(atSlot(new Date(2026, 11, 8), '4', '', 'AM'), IST, now), false, 'an incomplete slot is not judged');
+
+  // Today in each student's zone, never the device's.
+  assert.equal(slots.todayIn(IST, now), '2026-12-08');
+  assert.equal(slots.todayIn('America/New_York', now), '2026-12-07');
+  assert.equal(slots.calendarDayOf(slots.futureCalendarRange(IST, now).first), '2026-12-08');
+  assert.equal(slots.calendarDayOf(slots.futureCalendarRange('America/New_York', now).first), '2026-12-07');
+  assert.equal(slots.calendarDayOf(slots.futureCalendarRange(IST, now).last), '2028-12-31', 'later years stay reachable');
+
+  const HOURS = Array.from({ length: 12 }, (_, i) => ({ value: String(i + 1), label: String(i + 1) }));
+  const MINUTES = Array.from({ length: 12 }, (_, i) => ({ value: String(i * 5).padStart(2, '0') }));
+  const off = (list) => list.filter((o) => o.disabled).map((o) => o.value);
+  // Today in India, morning: 12-3 AM gone; at 4 AM only :10 on.
+  let offer = slots.futureSlotOptions(atSlot(new Date(2026, 11, 8), '4', '', 'AM'), IST, now, { hours: HOURS, minutes: MINUTES });
+  assert.deepEqual(off(offer.hours), ['1', '2', '3', '12']);
+  assert.deepEqual(off(offer.minutes), ['00', '05']);
+  assert.equal(offer.amDisabled, false);
+  assert.equal(offer.pmDisabled, false);
+  // Tomorrow: nothing gone. Yesterday: everything.
+  offer = slots.futureSlotOptions(atSlot(new Date(2026, 11, 9), '4', '', 'AM'), IST, now, { hours: HOURS, minutes: MINUTES });
+  assert.deepEqual([off(offer.hours), off(offer.minutes), offer.amDisabled, offer.pmDisabled], [[], [], false, false]);
+  offer = slots.futureSlotOptions(atSlot(new Date(2026, 11, 7), '', '', ''), IST, now, { hours: HOURS, minutes: MINUTES });
+  assert.equal(off(offer.hours).length, 12);
+  assert.deepEqual([offer.amDisabled, offer.pmDisabled], [true, true]);
+  // New York, 5:39 PM on 7 Dec: the morning and 12-4 PM are gone; at 5 PM only :40 on.
+  offer = slots.futureSlotOptions(atSlot(new Date(2026, 11, 7), '5', '', 'PM'), 'America/New_York', now, { hours: HOURS, minutes: MINUTES });
+  assert.deepEqual(off(offer.hours), ['1', '2', '3', '4', '12']);
+  assert.deepEqual(off(offer.minutes), ['00', '05', '10', '15', '20', '25', '30', '35']);
+  assert.deepEqual([offer.amDisabled, offer.pmDisabled], [true, false]);
+
+  // keepFuture: whatever order the parts were picked in, the part that would leave a past time selected is cleared.
+  const keep = (slot, zone = IST, minutes) => slots.keepFuture(slot, zone, now, minutes);
+  const parts = (slot) => [slot.date ? slots.calendarDayOf(slot.date) : '', slot.hour, slot.minute, slot.meridiem];
+  const today = new Date(2026, 11, 8);
+  assert.deepEqual(parts(keep(atSlot(today, '3', '00', 'AM'))), ['2026-12-08', '', '', 'AM'], '3 AM today: the hour and minute go');
+  assert.deepEqual(parts(keep(atSlot(today, '4', '05', 'AM'))), ['2026-12-08', '4', '', 'AM'], '4:05 AM: the minute goes, 4 AM keeps :10 on');
+  assert.deepEqual(parts(keep(atSlot(today, '4', '10', 'AM'))), ['2026-12-08', '4', '10', 'AM'], '4:10 AM is still to come');
+  assert.deepEqual(parts(keep(atSlot(today, '4', '05', ''))), ['2026-12-08', '4', '05', ''], 'no half yet: 4:05 PM is still to come');
+  const minutesWithNine = [...MINUTES, { value: '09' }].sort((a, b) => a.value.localeCompare(b.value));
+  assert.deepEqual(parts(keep(atSlot(today, '4', '09', 'AM'), IST, minutesWithNine)), ['2026-12-08', '4', '', 'AM'], 'the exact current minute goes');
+  assert.deepEqual(parts(keep(atSlot(new Date(2026, 11, 7), '3', '00', 'AM'))), ['', '3', '00', 'AM'], 'a day before today goes, the time stays');
+  assert.deepEqual(parts(keep(atSlot(new Date(2026, 11, 9), '3', '00', 'AM'))), ['2026-12-09', '3', '00', 'AM'], 'tomorrow is kept as it is');
+  // New York, 5:39 PM on 7 Dec: AM has gone altogether there; 5:30 PM loses its minute.
+  assert.deepEqual(parts(keep(atSlot(new Date(2026, 11, 7), '9', '00', 'AM'), 'America/New_York')), ['2026-12-07', '9', '00', ''], 'AM goes; 9 PM is still to come');
+  assert.deepEqual(parts(keep(atSlot(new Date(2026, 11, 7), '5', '30', 'PM'), 'America/New_York')), ['2026-12-07', '5', '', 'PM']);
+  assert.match(slots.startInPastMessage('Class 2', new Date('2026-12-07T21:30:00Z'), IST),
+    /^Class 2 cannot start in the past: 3:00 AM IST on Tue, 8 Dec 2026 has already passed\. Choose a date and time later than now\.$/);
+});
+
+test('New Session: days before today in the student\'s zone are disabled, later months stay reachable, and today\'s past times cannot be picked', async () => {
+  await atFixedClock(async () => {
+    serve({ 'GET /api/students/': SCHEDULING_STUDENTS, 'GET /api/sessions/': { sessions: [] } });
+    await openDrawer(MENTOR, 'stu-1');
+    await openCalendar(dialogTitled('New Session'));
+    assert.deepEqual(offDays(['12/1/2026', '12/7/2026', '12/8/2026', '12/9/2026', '12/31/2026']), ['12/1/2026', '12/7/2026']);
+    const next = document.querySelector('button[aria-label="Go to the Next Month"]');
+    assert.ok(next && !next.disabled && next.getAttribute('aria-disabled') !== 'true', 'January is reachable from December');
+    await click(dayButton('12/8/2026'));
+    // Today, before a half of the day is chosen: every hour still has a PM time to come.
+    assert.deepEqual((await selectOptions('Hour')).filter((o) => o.disabled).map((o) => o.value), []);
+    await closeSelect();
+    // AM: 12-3 AM have gone.
+    await click(buttons('AM')[0]);
+    const hours = await selectOptions('Hour');
+    assert.deepEqual(hours.filter((o) => o.disabled).map((o) => o.value), ['1', '2', '3', '12']);
+    await click(hours.find((o) => o.value === '3').el);
+    await closeSelect();
+    assert.notEqual(document.querySelector('[role="combobox"][aria-label="Hour"]').textContent.trim(), '3', 'a gone hour is not taken');
+    await pick('Hour', '4');
+    // 4 AM: :00 and :05 have gone, :10 on is still to come.
+    assert.deepEqual((await selectOptions('Minute')).filter((o) => o.disabled).map((o) => o.value), ['00', '05']);
+    await closeSelect();
+    await pick('Minute', '10');
+    assert.equal(document.querySelector('[data-testid="slot-passed"]'), null, '4:10 AM is still to come');
+    await type(document.getElementById('session-title'), 'Fractions');
+    await click(buttons('Create Session')[0]);
+    assert.deepEqual(calls('POST', '/api/sessions/').map((c) => c.data.items), [[{ local_date: '2026-12-08', local_time: '04:10', duration_hours: 1 }]]);
+  });
+});
+
+test('New Session: whatever order the day, hour, minute and AM/PM are picked in, a past time is never left selected', async () => {
+  await atFixedClock(async () => {
+    serve({ 'GET /api/students/': SCHEDULING_STUDENTS, 'GET /api/sessions/': { sessions: [] } });
+    await openDrawer(MENTOR, 'stu-1');
+    await type(document.getElementById('session-title'), 'Fractions');
+    const shown = (label) => document.querySelector(`[role="combobox"][aria-label="${label}"]`).textContent.trim();
+    // The time first (nothing is gone without a day), then today: 3:00 AM has passed, so its hour and minute go.
+    await pick('Hour', '3');
+    await pick('Minute', '00');
+    await click(buttons('AM')[0]);
+    await openCalendar(dialogTitled('New Session'));
+    await click(dayButton('12/8/2026'));
+    assert.deepEqual([shown('Hour'), shown('Minute')], ['HH', 'MM'], '3:00 AM is not kept once today is picked');
+    assert.equal(document.querySelector('[data-testid="slot-passed"]'), null);
+    // The minute before the hour: :05, then 4 (AM) -- 4:05 has gone, so the minute goes and 4 stays.
+    await pick('Minute', '05');
+    await pick('Hour', '4');
+    assert.deepEqual([shown('Hour'), shown('Minute')], ['4', 'MM']);
+    // PM first, then AM: 3:00 PM is still to come, 3:00 AM is not -- switching to AM clears it.
+    await click(buttons('PM')[0]);
+    await pick('Hour', '3');
+    await pick('Minute', '00');
+    assert.deepEqual([shown('Hour'), shown('Minute')], ['3', '00']);
+    await click(buttons('AM')[0]);
+    assert.deepEqual([shown('Hour'), shown('Minute')], ['HH', 'MM']);
+    await click(buttons('Create Session')[0]);
+    assert.match(text(), /Please complete date, hour, minute, and AM\/PM for this session\./);
+    assert.equal(calls('POST', '/api/sessions/').length, 0, 'nothing is sent');
+    // A time still to come, then the clock passes it while the sheet is open: Create refuses it.
+    await pick('Hour', '4');
+    await pick('Minute', '10');
+    fixedNow = Date.parse('2026-12-07T22:45:00Z');  // 4:15 AM IST
+    await click(buttons('Create Session')[0]);
+    assert.match(text(), /This session cannot start in the past: 4:10 AM IST on Tue, 8 Dec 2026 has already passed\. Choose a date and time later than now\./);
+    assert.equal(calls('POST', '/api/sessions/').length, 0, 'nothing is sent');
+    await cleanup(); cleanup = null;
+    fixedNow = FIXED_NOW;
+
+    // A series: Class 2 (the day before) has passed -- nothing is sent for any class.
+    serve({ 'GET /api/students/': SCHEDULING_STUDENTS, 'GET /api/sessions/': { sessions: [] } });
+    await openDrawer(MENTOR, 'stu-1');
+    await type(document.getElementById('session-title'), 'Fractions');
+    await click(document.getElementById('series-toggle'));
+    await openCalendar(dialogTitled('New Session'));
+    await click(dayButton('12/9/2026'));
+    await pick('Hour', '10');
+    await pick('Minute', '00');
+    await click(buttons('AM')[0]);
+    await click(buttons('Add Class 2')[0]);  // prefilled the day after, 10 Dec
+    const dateButtons = () => [...dialogTitled('New Session').querySelectorAll('button[aria-haspopup="dialog"]')];
+    await click(dateButtons()[1]);
+    assert.ok(dayIsOff('12/7/2026'), 'the day before cannot be picked in a series either');
+    await click(dayButton('12/8/2026'));
+    // 10 AM on 8 Dec is still to come; make Class 2 3 AM, which has passed.
+    const hours = () => [...document.querySelectorAll('[role="combobox"][aria-label="Hour"]')];
+    await click(hours()[1]);
+    const gone = [...document.querySelectorAll('[role="option"]')].find((el) => el.textContent.trim() === '3');
+    assert.ok(gone.getAttribute('aria-disabled') === 'true' || gone.hasAttribute('data-disabled'), 'Class 2 cannot take 3 AM today');
+    await click([...document.querySelectorAll('[role="option"]')].find((el) => el.textContent.trim() === '5'));
+    assert.equal(document.querySelector('[data-testid="slot-passed"]'), null);
+    await click(buttons('Create 2 Classes')[0]);
+    assert.deepEqual(calls('POST', '/api/sessions/').map((c) => c.data.items.map((i) => `${i.local_date} ${i.local_time}`)), [['2026-12-09 10:00', '2026-12-08 05:00']]);
+  });
+});
+
+test('New Session: "today" is the student\'s, whatever zone the device is in', async () => {
+  // A device in Los Angeles (2:39 PM on 7 Dec): an Indian student's today is still 8 Dec.
+  await atFixedClock(async () => {
+    serve({ 'GET /api/students/': SCHEDULING_STUDENTS, 'GET /api/sessions/': { sessions: [] } });
+    await openDrawer(MENTOR, 'stu-1');
+    await openCalendar(dialogTitled('New Session'));
+    assert.deepEqual(offDays(['12/7/2026', '12/8/2026']), ['12/7/2026']);
+    assert.equal(markedToday(), '12/8/2026', "the calendar marks the student's today, not the device's");
+  }, 'America/Los_Angeles');
+  await cleanup(); cleanup = null;
+  // A New York student (5:39 PM on 7 Dec there): 7 Dec is still open -- in its evening only.
+  await atFixedClock(async () => {
+    serve({ 'GET /api/students/': SCHEDULING_STUDENTS, 'GET /api/sessions/': { sessions: [] } });
+    await openDrawer(MENTOR, 'stu-ny');
+    await openCalendar(dialogTitled('New Session'));
+    assert.deepEqual(offDays(['12/6/2026', '12/7/2026', '12/8/2026']), ['12/6/2026']);
+    await click(dayButton('12/7/2026'));
+    assert.equal(buttons('AM')[0].disabled, true, 'the New York morning has gone');
+    assert.equal(buttons('PM')[0].disabled, false);
+    await pick('Hour', '6');
+    await pick('Minute', '00');
+    await click(buttons('PM')[0]);
+    await type(document.getElementById('session-title'), 'Fractions');
+    await click(buttons('Create Session')[0]);
+    assert.deepEqual(calls('POST', '/api/sessions/').map((c) => [c.data.timezone, c.data.items[0].local_date, c.data.items[0].local_time]),
+      [['America/New_York', '2026-12-07', '18:00']]);
+  });
+  await cleanup(); cleanup = null;
+  // Switching the zone to India after picking 6 PM on 7 Dec in New York: 7 Dec has gone there, so the day goes.
+  await atFixedClock(async () => {
+    serve({ 'GET /api/students/': SCHEDULING_STUDENTS, 'GET /api/sessions/': { sessions: [] } });
+    await openDrawer(MENTOR, 'stu-ny');
+    await openCalendar(dialogTitled('New Session'));
+    await click(dayButton('12/7/2026'));
+    await click(buttons('PM')[0]);
+    await pick('Hour', '6');
+    await pick('Minute', '00');
+    await click(document.querySelector('[role="combobox"][aria-label="Student timezone"]'));
+    await click([...document.querySelectorAll('[role="option"]')].find((el) => el.textContent.trim() === 'India'));
+    const drawer = dialogTitled('New Session');
+    assert.match(drawer.querySelector('button[aria-haspopup="dialog"]').textContent, /Select date/, 'the day is cleared');
+    assert.equal(document.querySelector('[role="combobox"][aria-label="Hour"]').textContent.trim(), '6', 'the time is kept for another day');
+  });
+});
+
+test('Reschedule: an ended class opens without its past day (its time kept), past days and today\'s gone times cannot be picked, and it moves to a time still to come', async () => {
+  await atFixedClock(async () => {
+    const ended = session({ id: 's-ended', startIn: -24 * HOUR });  // 4:09 AM IST on 7 Dec
+    const put = [];
+    serve({
+      'GET /api/students/': SCHEDULING_STUDENTS, 'GET /api/sessions/': { sessions: [ended] },
+      'PUT /api/sessions/': (entry) => { put.push(entry.data); return { success: true, session: ended }; },
+    });
+    await open('sessions', { user: MENTOR, path: '/sessions?tab=needs_action' });
+    await click((await rowActions()).find((item) => item.label === 'Reschedule').el);
+    const dialog = dialogTitled('Reschedule Session');
+    assert.ok(dialog, 'the Reschedule dialog opens');
+    assert.match(dialog.querySelector('button[aria-haspopup="dialog"]').textContent, /Select date/, 'its past day is not selected');
+    assert.equal(dialog.querySelector('[role="combobox"][aria-label="Hour"]').textContent.trim(), '4', 'its time is kept');
+    assert.match(dialog.textContent, /Current schedule.*Mon, 7 Dec 2026/, 'the old time stays under Current schedule');
+    assert.equal(dialog.querySelector('[data-testid="slot-passed"]'), null);
+    await click(buttons('Reschedule').find((el) => dialog.contains(el)));
+    assert.match(dialog.textContent, /Please complete date, hour, minute, and AM\/PM\./);
+    assert.deepEqual(put, [], 'nothing is sent');
+    await openCalendar(dialog);
+    assert.deepEqual(offDays(['12/7/2026', '12/8/2026', '12/9/2026']), ['12/7/2026']);
+    // Today: 4:09 AM -- its own (off-grid) minute -- is exactly now, so picking today clears the minute.
+    await click(dayButton('12/8/2026'));
+    assert.equal(dialog.querySelector('[role="combobox"][aria-label="Minute"]').textContent.trim(), 'MM', 'the exact current minute is not kept');
+    const minutes = await selectOptions('Minute');
+    assert.deepEqual(minutes.filter((o) => o.disabled).map((o) => o.value), ['00', '05', '09'], 'gone minutes, the current one included');
+    await closeSelect();
+    await openCalendar(dialog);
+    await click(dayButton('12/9/2026'));
+    await pick('Minute', '09');
+    await click(buttons('Reschedule').find((el) => dialog.contains(el)));
+    assert.deepEqual(put, [{ id: 's-ended', start_time: '2026-12-08T22:39:00.000Z', duration_hours: 1 }]);
+  });
+});
+
+test('Make-up class: the same picker in the student\'s zone -- past days and today\'s gone times cannot be picked, whatever zone the device is in', async () => {
+  // The device in Los Angeles (2:39 PM on 7 Dec); the student in Dubai (2:39 AM on 8 Dec).
+  await atFixedClock(async () => {
+    const first = session({ id: 's-ser1', student_id: 'stu-2', series_id: 'ser-1', class_number: 1, title: 'Algebra - Class 1', startIn: 24 * HOUR });
+    const posted = [];
+    serve({
+      'GET /api/students/': SCHEDULING_STUDENTS, 'GET /api/sessions/': { sessions: [first] },
+      'POST /api/sessions/cancel/': (entry) => { posted.push(entry.data); return { success: true }; },
+    });
+    await open('sessions', { user: MENTOR });
+    await click((await rowActions()).find((item) => item.label === 'Cancel Session').el);
+    await type(document.querySelector('form textarea'), 'Tutor unavailable');
+    await click(document.getElementById('need-makeup'));
+    const field = document.querySelector('[data-testid="makeup-slot"]');
+    assert.match(field.textContent, /In the student's time zone \(UAE\)\./);
+    assert.equal(field.querySelector('input[type="datetime-local"]'), null, 'no free-typed date and time any more');
+    // Nothing picked: nothing is sent.
+    await click(buttons('Confirm Cancel')[0]);
+    assert.match(text(), /Please complete the make-up class date, hour, minute and AM\/PM\./);
+    assert.deepEqual(posted, []);
+    await openCalendar(field);
+    assert.deepEqual(offDays(['12/6/2026', '12/7/2026', '12/8/2026']), ['12/6/2026', '12/7/2026'], "Dubai's today is 8 Dec, though it is still 7 Dec on the device");
+    assert.equal(markedToday(), '12/8/2026', "the calendar marks the student's today, not the device's");
+    await click(dayButton('12/8/2026'));
+    await click(buttons('AM').find((el) => field.contains(el)));
+    assert.deepEqual((await selectOptions('Hour')).filter((o) => o.disabled).map((o) => o.value), ['1', '12'], '12 and 1 AM have gone in Dubai');
+    await closeSelect();
+    await pick('Hour', '2');
+    assert.deepEqual((await selectOptions('Minute')).filter((o) => o.disabled).map((o) => o.value), ['00', '05', '10', '15', '20', '25', '30', '35']);
+    await closeSelect();
+    await pick('Minute', '40');
+    await click(buttons('Confirm Cancel')[0]);
+    assert.deepEqual(posted.map((p) => [p.new_last_start_time, p.new_last_duration_hours]), [['2026-12-07T22:40:00.000Z', 1]],
+      '2:40 AM in Dubai, whatever the device zone');
+  }, 'America/Los_Angeles');
+});
+
+test('Chapter exams: the shared slot editor without futureOnly offers every day and time as before', async () => {
+  await atFixedClock(async () => {
+    // A complete slot already gone (3 AM yesterday): an exam form neither flags nor restricts it.
+    await open('slot-editor', { slot: { date: new Date(2026, 11, 7), hour: '3', minute: '00', meridiem: 'AM', duration: 1 } });
+    assert.equal(document.querySelector('[data-testid="slot-passed"]'), null);
+    await openCalendar();
+    assert.deepEqual(offDays(['12/1/2026', '12/7/2026', '12/8/2026']), []);
+    await click(dayButton('12/8/2026'));
+    assert.deepEqual(['Hour', 'Minute'].map((l) => document.querySelector(`[role="combobox"][aria-label="${l}"]`).textContent.trim()), ['3', '00'],
+      'its 3:00 AM is kept on today -- nothing is cleared');
+    assert.deepEqual((await selectOptions('Hour')).filter((o) => o.disabled).map((o) => o.value), []);
+    await closeSelect();
+    assert.deepEqual((await selectOptions('Minute')).filter((o) => o.disabled).map((o) => o.value), []);
+    await closeSelect();
+    assert.equal(buttons('AM')[0].disabled || buttons('PM')[0].disabled, false);
+    assert.equal(document.querySelector('[data-testid="slot-passed"]'), null);
+    assert.equal(document.querySelectorAll('[aria-invalid], [aria-describedby]').length, 0, 'nothing marked or described');
+  });
+});
+
+// ----------------------------------------- Scheduling errors where they are caused (Bug 2)
+// New Session, Reschedule and the make-up class show each error once, where it is caused (lib/scheduling-errors):
+// above the field it is about -- marked aria-invalid, focused and brought into view -- or, about no one field, right
+// above the form's primary action. Refusals from the API about a class's time (it has passed, or clashes) go above
+// that class; anything else by the action.
+const errorBoxes = () => [...document.querySelectorAll('[data-scheduling-error]')];
+const invalids = (scope = document) => [...scope.querySelectorAll('[aria-invalid="true"]')];
+async function watchingScroll(run) {
+  const seen = [];
+  const proto = window.HTMLElement.prototype;
+  const before = proto.scrollIntoView;
+  proto.scrollIntoView = function scrollIntoView() { seen.push(this); };
+  try { await run(seen); } finally { proto.scrollIntoView = before; }
+}
+const conflictBody = (label) => ({
+  error: `${label} conflicts with "Algebra": this student already has a session scheduled from 10:00 AM to 11:00 AM IST on Wed 9 Dec 2026. Choose a different time.`,
+  code: 'STUDENT_SESSION_CONFLICT',
+  conflict: { type: 'student', title: 'Algebra', start_time: '2026-12-09T04:30:00Z', end_time: '2026-12-09T05:30:00Z', student_name: 'Riya', timezone: 'Asia/Kolkata' },
+});
+// A single class on 9 Dec, 10:00 AM in the New Session drawer.
+async function fillSingleClass() {
+  await type(document.getElementById('session-title'), 'Fractions');
+  await openCalendar(dialogTitled('New Session'));
+  await click(dayButton('12/9/2026'));
+  await pick('Hour', '10');
+  await pick('Minute', '00');
+  await click(buttons('AM')[0]);
+}
+
+test('Scheduling errors, New Session: a missing title shows right above the title, marked invalid, focused and brought into view -- once', async () => {
+  await atFixedClock(async () => {
+    serve({ 'GET /api/students/': SCHEDULING_STUDENTS, 'GET /api/sessions/': { sessions: [] } });
+    await openDrawer(MENTOR, 'stu-1');
+    await watchingScroll(async (scrolled) => {
+      await click(buttons('Create Session')[0]);
+      const [box, ...more] = errorBoxes();
+      assert.equal(more.length, 0, 'one error, shown once');
+      assert.equal(box.textContent.trim(), 'Please enter a session title.');
+      const input = document.getElementById('session-title');
+      assert.equal(box.nextElementSibling, input, 'right above the title field');
+      assert.equal(input.getAttribute('aria-invalid'), 'true');
+      assert.equal(input.getAttribute('aria-describedby'), box.id);
+      assert.equal(document.activeElement, input, 'the title field takes the focus');
+      assert.ok(scrolled.includes(box.closest('[data-error-scope]')), 'the title and its error are brought into view');
+      assert.ok(!document.getElementById('new-session-form').lastElementChild.matches('[data-scheduling-error]'), 'nothing at the bottom of the form');
+    });
+    await type(document.getElementById('session-title'), 'Fractions');
+    assert.deepEqual([errorBoxes().length, invalids().length], [0, 0], 'typing a title clears it');
+  });
+});
+
+test('Scheduling errors, New Session: an incomplete class in a series shows above that class, its missing parts marked; editing it clears it', async () => {
+  await atFixedClock(async () => {
+    serve({ 'GET /api/students/': SCHEDULING_STUDENTS, 'GET /api/sessions/': { sessions: [] } });
+    await openDrawer(MENTOR, 'stu-1');
+    await type(document.getElementById('session-title'), 'Fractions');
+    await click(document.getElementById('series-toggle'));
+    await openCalendar(dialogTitled('New Session'));
+    await click(dayButton('12/9/2026'));
+    await click(buttons('Add Class 2')[0]);  // a day later, its time still to pick
+    await pick('Hour', '10');  // Class 1's
+    await pick('Minute', '00');
+    await click(buttons('AM')[0]);
+    await watchingScroll(async (scrolled) => {
+      await click(buttons('Create 2 Classes')[0]);
+      const [box, ...more] = errorBoxes();
+      assert.equal(more.length, 0);
+      assert.equal(box.textContent.trim(), 'Please complete date, hour, minute, and AM/PM for Class 2.');
+      const row = box.closest('[data-error-scope]');
+      assert.match(row.textContent, /^Class 2/, 'above Class 2, under its name');
+      const parts = (el) => [el.getAttribute('aria-label') || el.textContent.trim()];
+      assert.deepEqual(invalids().flatMap(parts), ['Hour', 'Minute', 'AM', 'PM'], "only Class 2's missing time is marked");
+      assert.ok(invalids().every((el) => row.contains(el) && el.getAttribute('aria-describedby') === box.id));
+      assert.equal(document.activeElement, row.querySelector('[aria-label="Hour"]'), 'its first missing part takes the focus');
+      assert.ok(scrolled.includes(row), 'Class 2 and its error are brought into view');
+    });
+    const hours = [...document.querySelectorAll('[role="combobox"][aria-label="Hour"]')];
+    await click(hours[1]);
+    await click([...document.querySelectorAll('[role="option"]')].find((el) => el.textContent.trim() === '11'));
+    assert.deepEqual([errorBoxes().length, invalids().length], [0, 0], 'editing Class 2 clears it');
+  });
+});
+
+test('Scheduling errors, New Session: API refusals -- a clash or a past time above the class it names, anything else right above Create', async () => {
+  await atFixedClock(async () => {
+    const answers = [
+      refused(409, conflictBody('This session')),
+      refused(400, { error: 'This session cannot start in the past: 10:00 AM IST on Wed 9 Dec 2026 has already passed. Choose a date and time later than now.', code: 'START_IN_PAST' }),
+      refused(400, { error: 'This session needs 1.0 credits but only 0.00 remain.' }),
+      Object.assign(new Error('socket hang up'), { request: {} }),
+    ];
+    serve({ 'GET /api/students/': SCHEDULING_STUDENTS, 'GET /api/sessions/': { sessions: [] }, 'POST /api/sessions/': () => { throw answers.shift(); } });
+    await openDrawer(MENTOR, 'stu-1');
+    await fillSingleClass();
+    const form = document.getElementById('new-session-form');
+    // A clash: above the class, with what it clashes with; its date and time marked.
+    await click(buttons('Create Session')[0]);
+    let [box, ...more] = errorBoxes();
+    assert.equal(more.length, 0);
+    assert.equal(box.id, 'class-1-error');
+    assert.match(box.textContent, /^Session conflict.*This session conflicts with "Algebra".*“Algebra” · Riya/);
+    assert.ok(form.contains(box) && box.nextElementSibling.textContent.includes('Date'), 'above the date and time');
+    assert.deepEqual(invalids().map((el) => el.getAttribute('aria-label') || el.textContent.trim()), ['December 9th, 2026', 'Hour', 'Minute', 'AM', 'PM']);
+    // A time the server finds has passed: the same place.
+    await click(buttons('Create Session')[0]);
+    [box, ...more] = errorBoxes();
+    assert.deepEqual([box.id, more.length, box.textContent.includes('cannot start in the past')], ['class-1-error', 0, true]);
+    // About no one field (the quota), and a lost connection: right above Create, outside the scrolling form.
+    for (const expected of [/needs 1\.0 credits but only 0\.00 remain/, /Network error\. Please try again\./]) {
+      await watchingScroll(async (scrolled) => {
+        await click(buttons('Create Session')[0]);
+        [box, ...more] = errorBoxes();
+        assert.equal(more.length, 0);
+        assert.match(box.textContent, expected);
+        assert.ok(!form.contains(box), 'not in the scrolling form');
+        const create = buttons('Create Session')[0];
+        assert.ok(box.compareDocumentPosition(create) & window.Node.DOCUMENT_POSITION_FOLLOWING, 'right above Create');
+        assert.equal(invalids().length, 0, 'no field marked');
+        assert.ok(scrolled.includes(box));
+      });
+    }
+  });
+});
+
+test('Scheduling errors, New Session: the tutor unavailable -- their other class or a Demo booking above the class, headed, naming what blocks it; a tutor no longer active by Create', async () => {
+  await atFixedClock(async () => {
+    const window = { start_time: '2026-12-09T04:30:00Z', end_time: '2026-12-09T05:30:00Z', timezone: 'Asia/Kolkata' };
+    const tutorClass = (label) => refused(409, {
+      error: `${label} conflicts with "Physics": tutor Tutor A is already scheduled with Arjun from 10:00 AM to 11:00 AM IST on Wed 9 Dec 2026. Choose a different time or tutor.`,
+      code: 'TUTOR_SESSION_CONFLICT', conflict: { type: 'tutor', title: 'Physics', student_name: 'Arjun', tutor_name: 'Tutor A', ...window },
+    });
+    const answers = [
+      tutorClass('This session'),
+      refused(409, {
+        error: 'This session conflicts with a Demo booking: tutor Tutor A is teaching it from 10:00 AM to 11:00 AM IST on Wed 9 Dec 2026. Choose a different time or tutor.',
+        code: 'TUTOR_BOOKING_CONFLICT', conflict: { type: 'tutor_booking', booking_type: 'DEMO', booking_id: 'b-1', tutor_name: 'Tutor A', ...window },
+      }),
+      refused(400, { error: 'This session cannot be scheduled: its tutor is not an active tutor. Assign an active tutor first.', code: 'INACTIVE_TUTOR' }),
+      tutorClass('Class 2'),
+    ];
+    serve({ 'GET /api/students/': SCHEDULING_STUDENTS, 'GET /api/sessions/': { sessions: [] }, 'POST /api/sessions/': () => { throw answers.shift(); } });
+    await openDrawer(MENTOR, 'stu-1');
+    await fillSingleClass();
+    const form = document.getElementById('new-session-form');
+    // The tutor's other class: above the class, headed, with the class and who it is with.
+    await click(buttons('Create Session')[0]);
+    let [box, ...more] = errorBoxes();
+    assert.deepEqual([box.id, more.length], ['class-1-error', 0]);
+    assert.match(box.textContent, /^Tutor unavailable.*tutor Tutor A is already scheduled with Arjun.*“Physics” · Tutor A with Arjun · Wed, 9 Dec 2026 · 10:00 AM – 11:00 AM IST$/);
+    assert.equal(invalids().length, 5);
+    // A Demo booking the tutor is teaching: the same place, naming the booking -- never "Existing session".
+    await click(buttons('Create Session')[0]);
+    [box, ...more] = errorBoxes();
+    assert.deepEqual([box.id, more.length], ['class-1-error', 0]);
+    assert.match(box.textContent, /^Tutor unavailable.*teaching it from.*Demo booking · Tutor A · Wed, 9 Dec 2026 · 10:00 AM – 11:00 AM IST$/);
+    assert.ok(!box.textContent.includes('Existing session'));
+    // A tutor no longer active: about no one field -- right above Create, headed.
+    await click(buttons('Create Session')[0]);
+    [box, ...more] = errorBoxes();
+    assert.equal(more.length, 0);
+    assert.match(box.textContent, /^Tutor not active.*its tutor is not an active tutor/);
+    assert.ok(!form.contains(box));
+    assert.equal(invalids().length, 0);
+    // In a series, above the class the tutor is busy for.
+    await click(document.getElementById('series-toggle'));
+    await click(buttons('Add Class 2')[0]);
+    await click(buttons('Create 2 Classes')[0]);
+    [box, ...more] = errorBoxes();
+    assert.deepEqual([box.id, more.length], ['class-2-error', 0]);
+    assert.match(box.closest('[data-error-scope]').textContent, /^Class 2Tutor unavailable/);
+  });
+});
+
+test('Scheduling errors, Reschedule: the new date and time are marked and focused for their errors and the API\'s clashes; anything else by Reschedule', async () => {
+  await atFixedClock(async () => {
+    const ended = session({ id: 's-ended', startIn: -24 * HOUR });
+    const answers = [
+      refused(400, { error: 'This session cannot start in the past: 4:09 AM IST on Wed 9 Dec 2026 has already passed. Choose a date and time later than now.', code: 'START_IN_PAST' }),
+      refused(409, { error: 'Time conflict with the exam "Real Numbers". Choose a different time.' }),
+      refused(409, { error: 'This session has been started, so it can no longer be rescheduled.', code: 'SESSION_STARTED' }),
+    ];
+    serve({ 'GET /api/students/': SCHEDULING_STUDENTS, 'GET /api/sessions/': { sessions: [ended] }, 'PUT /api/sessions/': () => { throw answers.shift(); } });
+    await open('sessions', { user: MENTOR, path: '/sessions?tab=needs_action' });
+    await click((await rowActions()).find((item) => item.label === 'Reschedule').el);
+    const dialog = dialogTitled('Reschedule Session');
+    const confirm = () => click(buttons('Reschedule').find((el) => dialog.contains(el)));
+    await watchingScroll(async (scrolled) => {
+      await confirm();  // its past day was cleared on opening
+      const [box, ...more] = errorBoxes();
+      assert.equal(more.length, 0);
+      assert.equal(box.id, 'reschedule-slot-error');
+      assert.equal(box.textContent.trim(), 'Please complete date, hour, minute, and AM/PM.');
+      const dateButton = dialog.querySelector('button[aria-haspopup="dialog"]');
+      assert.deepEqual(invalids(dialog), [dateButton], 'only the missing day is marked');
+      assert.equal(document.activeElement, dateButton);
+      assert.ok(scrolled.includes(box.closest('[data-error-scope]')));
+      assert.ok(box.compareDocumentPosition(dateButton) & window.Node.DOCUMENT_POSITION_FOLLOWING, 'above the date and time');
+    });
+    await openCalendar(dialog);
+    await click(dayButton('12/9/2026'));
+    assert.equal(errorBoxes().length, 0, 'picking a day clears it');
+    // The API: a past time and an exam clash go above the date and time; a started class by Reschedule.
+    for (const [expected, at] of [[/cannot start in the past/, 'slot'], [/Time conflict with the exam/, 'slot'], [/has been started/, 'form']]) {
+      await confirm();
+      const [box, ...more] = errorBoxes();
+      assert.equal(more.length, 0);
+      assert.match(box.textContent, expected);
+      if (at === 'slot') {
+        assert.equal(box.id, 'reschedule-slot-error');
+        assert.equal(invalids(dialog).length, 5, 'its date, hour, minute and AM/PM');
+      } else {
+        assert.equal(box.id, '');
+        assert.equal(box.parentElement.lastElementChild, box, 'last, right above Reschedule');
+        assert.equal(invalids(dialog).length, 0);
+      }
+    }
+  });
+});
+
+test('Scheduling errors, make-up class: its errors and the API\'s clashes above its picker, marked and focused; anything else by Confirm Cancel', async () => {
+  await atFixedClock(async () => {
+    const first = session({ id: 's-ser1', student_id: 'stu-1', series_id: 'ser-1', class_number: 1, title: 'Algebra - Class 1', startIn: 24 * HOUR });
+    const answers = [
+      refused(409, conflictBody('The make-up class')),
+      refused(403, { error: 'Forbidden', message: 'You can only cancel sessions for your allocated students.' }),
+    ];
+    serve({ 'GET /api/students/': SCHEDULING_STUDENTS, 'GET /api/sessions/': { sessions: [first] }, 'POST /api/sessions/cancel/': () => { throw answers.shift(); } });
+    await open('sessions', { user: MENTOR });
+    await click((await rowActions()).find((item) => item.label === 'Cancel Session').el);
+    await type(document.querySelector('form textarea'), 'Tutor unavailable');
+    await click(document.getElementById('need-makeup'));
+    const field = document.querySelector('[data-testid="makeup-slot"]');
+    await watchingScroll(async (scrolled) => {
+      await click(buttons('Confirm Cancel')[0]);
+      const [box, ...more] = errorBoxes();
+      assert.equal(more.length, 0);
+      assert.equal(box.id, 'makeup-error');
+      assert.equal(box.textContent.trim(), 'Please complete the make-up class date, hour, minute and AM/PM.');
+      assert.ok(field.contains(box), 'in the make-up class, above its picker');
+      assert.deepEqual(invalids().map((el) => el.getAttribute('aria-label') || el.textContent.trim()), ['Select date', 'Hour', 'Minute', 'AM', 'PM']);
+      assert.equal(document.activeElement, field.querySelector('button[aria-haspopup="dialog"]'));
+      assert.ok(scrolled.includes(field));
+    });
+    await openCalendar(field);
+    await click(dayButton('12/9/2026'));
+    assert.equal(errorBoxes().length, 0, 'picking a day clears it');
+    await pick('Hour', '10');
+    await pick('Minute', '00');
+    await click(buttons('AM').find((el) => field.contains(el)));
+    // A clash: above the picker. Anything else: right above the buttons.
+    await click(buttons('Confirm Cancel')[0]);
+    let [box, ...more] = errorBoxes();
+    assert.deepEqual([box.id, more.length], ['makeup-error', 0]);
+    assert.match(box.textContent, /^Session conflict.*The make-up class conflicts with "Algebra"/);
+    assert.equal(invalids(field).length, 5);
+    await watchingScroll(async (scrolled) => {
+      await click(buttons('Confirm Cancel')[0]);
+      [box, ...more] = errorBoxes();
+      assert.equal(more.length, 0);
+      assert.match(box.textContent, /Forbidden/);
+      assert.ok(!field.contains(box));
+      assert.ok(box.nextElementSibling.textContent.includes('Confirm Cancel'), 'right above the buttons');
+      assert.equal(invalids().length, 0);
+      assert.ok(scrolled.includes(box));
+    });
   });
 });
 

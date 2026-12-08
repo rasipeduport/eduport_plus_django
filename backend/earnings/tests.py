@@ -101,8 +101,9 @@ class EligibilityTests(EarningsWorld):
         started_by_mentor = self.make(-timedelta(hours=2), started=True, starter=self.mentor)
         started_by_tutor = self.make(-timedelta(hours=3), started=True)
         unstarted = self.make(-timedelta(hours=4))
-        staff_attended = self.make(-timedelta(hours=5), started=True)
-        staff_notes = self.make(-timedelta(hours=6), started=True)
+        # Attended without the tutor's completion: rows from before attendance required it.
+        staff_attended = self.make(-timedelta(hours=5), started=True, status_value=ATTENDED)
+        staff_notes = self.make(-timedelta(hours=6), started=True, status_value=ATTENDED)
         started_only = self.make(-timedelta(hours=7), started=True, starter=self.admin)
         no_show = self.make(-timedelta(hours=8), started=True)
         cancelled = self.make(-timedelta(hours=9), status_value=CANCELLED)
@@ -113,11 +114,12 @@ class EligibilityTests(EarningsWorld):
             self.taught(session)
         # Nobody started it: its tutor cannot complete it, so it never counts.
         self.assertEqual(self.complete(self.tutor, unstarted).status_code, status.HTTP_409_CONFLICT)
-        # Attendance (the one-hour fallback) without the tutor's completion never counts.
-        res = self.attend(self.mentor, staff_attended)
-        self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
-        # Nor do staff notes, given with the attendance.
-        res = self.attend(self.admin, staff_notes, notes_link='https://example.com/staff')
+        # Attendance without the tutor's completion never counts -- nor can it be given any more:
+        # Mark Attended waits for the completion.
+        res = self.attend(self.mentor, self.make(-timedelta(hours=12), started=True))
+        self.assertEqual((res.status_code, res.data['code']), (status.HTTP_409_CONFLICT, 'SESSION_NOT_COMPLETED'), res.data)
+        # Nor do staff notes on an attended class.
+        res = self.put(self.admin, {'id': str(staff_notes.id), 'notes_link': 'https://example.com/staff'})
         self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
         self.assertEqual(self.record_outcome(self.mentor, no_show, 'STUDENT_NO_SHOW').status_code, status.HTTP_200_OK)
         # The tutor's completion alone, before its attendance, does not count yet.
@@ -178,12 +180,9 @@ class EligibilityTests(EarningsWorld):
         self.assert_counts(session, False)
 
     def test_a_former_tutors_completion_counts_from_the_activation(self):
-        old = self.make(-timedelta(days=10), started=True)
-        recent = self.make(-timedelta(hours=30), started=True)
-        # Marked attended without the tutor's completion (the one-hour fallback): nothing counts yet.
-        for session in (old, recent):
-            res = self.attend(self.mentor, session)
-            self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
+        # Attended without the tutor's completion (rows from before attendance required it): nothing counts yet.
+        old = self.make(-timedelta(days=10), started=True, status_value=ATTENDED)
+        recent = self.make(-timedelta(hours=30), started=True, status_value=ATTENDED)
         self.client.force_authenticate(user=self.admin)
         res = self.client.post('/api/students/reassign/', {
             'id': str(self.student.id), 'mentor': str(self.mentor.id), 'tutor': str(self.other_tutor.id),
