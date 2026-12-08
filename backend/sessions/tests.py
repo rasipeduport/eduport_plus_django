@@ -775,7 +775,15 @@ class SessionLocalTimeSchedulingTests(APITestCase):
     earlier instant). The legacy UTC ``start_time`` shape still works.
     """
 
+    # The conversions below are pinned to real 2026 dates (DST changes in New
+    # York and London); a class is only booked for a time still to come
+    # (START_IN_PAST), so the clock is held before all of them.
+    NOW = datetime(2026, 3, 1, tzinfo=dt_timezone.utc)
+
     def setUp(self):
+        clock = mock.patch('django.utils.timezone.now', return_value=self.NOW)
+        clock.start()
+        self.addCleanup(clock.stop)
         self.mentor = User.objects.create_user(email='tz_mentor@eduport.com', password='x', full_name='Tz Mentor', role='MENTOR', is_staff=True)
         self.tutor = User.objects.create_user(email='tz_tutor@eduport.com', password='x', full_name='Tz Tutor', role='TUTOR', is_staff=True)
         self.student = Student.objects.create(
@@ -1923,9 +1931,12 @@ class TutorAvailabilityTests(APITestCase):
         # Ended an hour ago, never marked attended: still SCHEDULED in the DB.
         now = timezone.now().replace(second=0, microsecond=0)
         self.existing(self.student1, now - timedelta(hours=2), now - timedelta(hours=1))
-        res = self.book(self.student2, now - timedelta(hours=1))   # starts exactly at its end
-        self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
-        res = self.book(self.student2, now)                        # any time after
+        # A class is only booked for a time still to come (START_IN_PAST), so the slot at its
+        # end has gone -- refused for being past, never for the ended class...
+        res = self.book(self.student2, now - timedelta(hours=1))
+        self.assertEqual((res.status_code, res.data['code']), (status.HTTP_400_BAD_REQUEST, 'START_IN_PAST'))
+        # ...which blocks nothing still to come.
+        res = self.book(self.student2, now + timedelta(minutes=1))
         self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
 
     def test_marking_attended_without_a_completion_is_refused_and_the_class_keeps_blocking(self):

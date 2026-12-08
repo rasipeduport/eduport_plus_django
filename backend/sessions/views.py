@@ -43,6 +43,8 @@ from .services import (
     conflict_response_data,
     booking_conflict_response_data,
     inactive_tutor_response_data,
+    start_in_past_response_data,
+    starts_in_future,
     SERIES_ITEMS_OVERLAP,
     apply_content_filter,
     validate_content_upload,
@@ -239,9 +241,12 @@ class SessionsView(APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        # Validate items and calculate total requested hours
+        # Validate items and calculate total requested hours. Every class is
+        # checked before anything is written, so one class in the past
+        # refuses the whole series (START_IN_PAST) and creates nothing.
         validated_items = []
         series_total = 0.0
+        now = timezone.now()
         for i, item in enumerate(items):
             label = f"Class {i + 1}" if is_series else "class"
             duration = item.get("duration_hours")
@@ -260,6 +265,15 @@ class SessionsView(APIView):
                 start_time = resolve_start_time(item, timezone_name, label)
             except TimezoneConversionError as exc:
                 return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            # Only a time still to come, compared as instants: the wall time
+            # was read in the student's zone above, whichever zone that is.
+            if not starts_in_future(start_time, now):
+                return Response(
+                    start_in_past_response_data(
+                        start_time, student, timezone_name, f"Class {i + 1}" if is_series else "This session",
+                    ),
+                    status=status.HTTP_400_BAD_REQUEST
+                )
 
             # Duration is elapsed time, so it is added to the instant -- a
             # 1-hour class stays 1 hour even across a clock change.
@@ -635,6 +649,15 @@ class SessionsView(APIView):
                      "code": lifecycle.SESSION_NOT_COMPLETED},
                     status=status.HTTP_409_CONFLICT
                 )
+
+        # A class is only moved to a time still to come (START_IN_PAST) -- an
+        # ended class nobody started included, which is moved forward rather
+        # than kept in the past. Checked before anything is locked or written.
+        if new_start_time is not None and not starts_in_future(new_start_time, timezone.now()):
+            return Response(
+                start_in_past_response_data(new_start_time, session.student, None, "This session"),
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
         # A tutor change is resolved before the conflict check so the check
         # runs against the tutor the session will actually have, not the one
@@ -1447,6 +1470,14 @@ class CancelSeriesView(APIView):
         if not isinstance(new_last_duration, (int, float)) or new_last_duration not in ALLOWED_DURATIONS:
             return Response(
                 {"error": "new_last_duration_hours must be 0.5, 1, 1.5, or 2"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        # The make-up class is booked for a time still to come (START_IN_PAST),
+        # checked before the cancellation, the shift or any other write.
+        if not starts_in_future(new_last_start_time, timezone.now()):
+            return Response(
+                start_in_past_response_data(new_last_start_time, student, None, "The make-up class"),
                 status=status.HTTP_400_BAD_REQUEST
             )
 
