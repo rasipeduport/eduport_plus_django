@@ -528,7 +528,7 @@ class RequeueEligibilityTests(FlowTestCase):
 
     def test_every_failure_a_retry_can_mend_is_eligible(self):
         mendable = (set(meta_api.TRANSIENT) | set(meta_api.OPERATOR)
-                    | {'NETWORK_ERROR', 'NOT_CONFIGURED', 'TEMPLATE_MAPPING', 'HTTP_429'})
+                    | {'NETWORK_ERROR', 'NOT_CONFIGURED', 'TEMPLATE_MAPPING', 'HTTP_429', 'CREDENTIALS_REJECTED'})
         self.assertGreater(len(mendable), 100)          # Meta's temporary codes, the 200-299 range, and the rest
         for code in sorted(mendable):
             self.assertEqual(self.verdict(failure_code=code), requeue.Verdict.ELIGIBLE, code)

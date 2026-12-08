@@ -630,3 +630,22 @@ COMMUNICATIONS_META_WABA_ID = env('COMMUNICATIONS_META_WABA_ID', default='')
 COMMUNICATIONS_META_API_VERSION = env('COMMUNICATIONS_META_API_VERSION', default='v25.0')
 COMMUNICATIONS_META_TEMPLATE_LANGUAGE = env('COMMUNICATIONS_META_TEMPLATE_LANGUAGE', default='en')
 COMMUNICATIONS_META_PARAMETER_FORMAT = env('COMMUNICATIONS_META_PARAMETER_FORMAT', default='named')
+# Sending through Interakt instead (COMMUNICATIONS_WHATSAPP_PROVIDER=interakt,
+# communications.providers.interakt). The API key is the Secret Key of
+# Interakt's Developer Settings, set as shown there (it goes after "Basic " in
+# one header; that format is unverified until a restricted live call or
+# Interakt confirms it) -- from the platform's secret store, never a tracked
+# file. No rate limit is assumed: it depends on the Interakt plan. Each
+# of the six automated templates names its approved Interakt template (its code
+# name) in its own setting; there are no defaults. While the key or any of the
+# six is unset or malformed no message is sent (held back as MISCONFIGURED).
+# The language is the one the templates were approved in.
+COMMUNICATIONS_INTERAKT_API_KEY = env('COMMUNICATIONS_INTERAKT_API_KEY', default='')
+COMMUNICATIONS_INTERAKT_TEMPLATE_LANGUAGE = env('COMMUNICATIONS_INTERAKT_TEMPLATE_LANGUAGE', default='en')
+COMMUNICATIONS_INTERAKT_TEMPLATE_NAMES = {
+    key: env(f'COMMUNICATIONS_INTERAKT_TEMPLATE_{key}', default='')
+    for key in (
+        'DEMO_ACKNOWLEDGEMENT', 'DEMO_CONFIRMED', 'DEMO_AFTER_ACTIVITY',
+        'DIAGNOSTIC_ACKNOWLEDGEMENT', 'DIAGNOSTIC_CONFIRMED', 'DIAGNOSTIC_AFTER_ACTIVITY',
+    )
+}

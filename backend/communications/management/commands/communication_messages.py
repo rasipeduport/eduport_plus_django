@@ -7,32 +7,33 @@ Parent WhatsApp messages that did not go, for an operator:
     manage.py communication_messages --apply            ... for real: without it, only what would change is shown
     manage.py communication_messages ... --apply --by you@example.com    who is doing it, for the audit record
 
-This command never contacts Meta and never sends anything. Putting a message back only
+This command never contacts the WhatsApp provider (Meta or Interakt) and never sends
+anything. Putting a message back only
 returns it to the queue: the normal dispatcher sends it later, if sending is on, the
 recipient is allowed and its sending window is still open, after the sender has checked
 once more that the booking still wants it.
 
 Which Failed messages may be put back (``verdict``). Only one that is CONFIRMED not to
-have been accepted by Meta, and for which a retry can change the outcome:
+have been accepted by the provider, and for which a retry can change the outcome:
 
 * every try it had was a definite refusal, or never left this server -- never one whose
-  outcome is unknown, never one Meta accepted (it has Meta's id, or a historical status report, or
-  was ever accepted), and never one a sender is handling right now;
+  outcome is unknown, never one the provider accepted (it has the provider's message id, or a
+  historical status report, or was ever accepted), and never one a sender is handling right now;
 * the failure is one a retry may mend -- a temporary one (busy, rate limit, outage) or one an
-  operator fixes (an expired token, a template not approved yet, a wrong phone-number id,
-  a mis-mapped template) -- not Meta refusing the message itself (not a WhatsApp number, a
-  parameter that does not fit, a parent who opted out), which fails the same way again;
+  operator fixes (an expired token or a rejected API key, a template not approved yet, a wrong
+  phone-number id, a mis-mapped template) -- not the provider refusing the message itself (not a
+  WhatsApp number, a parameter that does not fit, a parent who opted out), which fails the same way again;
 * its sending window has not closed.
 
 How many tries it may have had (ATTEMPT_CEILING). The sender stops retrying by itself after
 MAX_ATTEMPTS (4) tries. An operator may grant MANUAL_RETRIES more -- one -- so a message
 whose four tries all failed within minutes, say on an expired token, can be rescued once the
-token is fixed: it is then tried once more (the 5th try), and if Meta refuses it again it is
+token is fixed: it is then tried once more (the 5th try), and if the provider refuses it again it is
 Failed for good and can never be put back again. A message with fewer tries has the rest of its
 four left, and gets no extra. Set MANUAL_RETRIES to 0 and the four are a hard limit.
 
 Every message put back is recorded in the Activity Log (communication.message_requeued_manually):
-its id and template, the status before and after, Meta's last failure code, when, and who -- the
+its id and template, the status before and after, the provider's last failure code, when, and who -- the
 account named by --by, else the operating-system user and host of the shell. Never a credential, a
 phone number or any message text. If that record cannot be written, the message is not put back.
 
@@ -56,20 +57,27 @@ from activity.utils import log_activity
 from communications.models import AUTOMATED_MESSAGE_STEPS, OUTCOME_UNKNOWN, AttemptOutcome, Message, MessageStatus
 from communications.overview import message_status_counts
 from communications.providers import meta_api
+from communications.providers.base import CREDENTIALS_REJECTED
 from communications.sending import INVALID_RECIPIENT, MAX_ATTEMPTS
 
 # Tries an operator may grant beyond the sender's own MAX_ATTEMPTS, and so the most a message may have
 # had to be put back: a message that has had this many is never put back again.
 MANUAL_RETRIES = 1
 ATTEMPT_CEILING = MAX_ATTEMPTS + MANUAL_RETRIES
-# The codes our own sender records when a try never reached Meta, or was refused without a Meta code.
-NETWORK_ERROR = 'NETWORK_ERROR'      # no connection could be made: Meta never saw it
-NOT_CONFIGURED = 'NOT_CONFIGURED'    # the Meta settings were incomplete: nothing was sent
+# The provider-neutral codes our senders record when a try never reached the provider, or was refused without
+# a provider code of its own.
+NETWORK_ERROR = 'NETWORK_ERROR'      # no connection could be made: the provider never saw it
+NOT_CONFIGURED = 'NOT_CONFIGURED'    # the provider's settings were incomplete: nothing was sent
 TEMPLATE_MAPPING = 'TEMPLATE_MAPPING'  # the message could not be put into its template: nothing was sent
-HTTP_429 = 'HTTP_429'                # Meta asked us to slow down
-# A retry may change the outcome of: Meta's temporary codes, those an operator mends, and our own four above.
-# Every other code -- Meta refusing the message itself, an unrecognised code -- is refused for good.
-RETRYABLE_CODES = frozenset(meta_api.TRANSIENT | meta_api.OPERATOR | {NETWORK_ERROR, NOT_CONFIGURED, TEMPLATE_MAPPING, HTTP_429})
+HTTP_429 = 'HTTP_429'                # the provider asked us to slow down
+# CREDENTIALS_REJECTED (providers.base): the provider rejected the API key -- final for the sender, put back once fixed.
+# A retry may change the outcome of: Meta's temporary codes and those an operator mends, and the provider-neutral
+# codes above. Every other code -- the provider refusing the message itself, an unrecognised code -- is refused for
+# good; that includes an empty HTTP 401 or 403 from Meta, which its sender records as final.
+RETRYABLE_CODES = frozenset(
+    meta_api.TRANSIENT | meta_api.OPERATOR
+    | {NETWORK_ERROR, NOT_CONFIGURED, TEMPLATE_MAPPING, HTTP_429, CREDENTIALS_REJECTED}
+)
 INTERNAL_FAILURE_CODES = (
     RETRYABLE_CODES | {OUTCOME_UNKNOWN, INVALID_RECIPIENT, meta_api.UNSPECIFIED_ERROR}
     | {f'HTTP_{status}' for status in range(400, 500)}
@@ -83,13 +91,14 @@ class Verdict(TextChoices):
     ELIGIBLE = 'ELIGIBLE', 'may be requeued'
     MANUAL_ONLY = 'MANUAL_ONLY', 'confirmation requests are sent by hand'
     BEING_SENT = 'BEING_SENT', 'a sender is handling it now'
+    # The provider (Meta or another) may have it; the name is kept from when Meta was the only provider.
     META_HAS_IT = 'META_HAS_IT', 'historical provider acceptance evidence'
     UNKNOWN_OUTCOME = 'UNKNOWN_OUTCOME', 'unknown outcome: check WhatsApp'
     DOUBTFUL_HISTORY = 'DOUBTFUL_HISTORY', 'an earlier try is unknown or was accepted: check WhatsApp'
     INVALID_NUMBER = 'INVALID_NUMBER', 'not a WhatsApp number'
     WINDOW_CLOSED = 'WINDOW_CLOSED', 'its sending window has closed'
     LIMIT_REACHED = 'LIMIT_REACHED', 'had all the tries it may have'
-    REFUSED_FOR_GOOD = 'REFUSED_FOR_GOOD', 'Meta refused the message itself: fix the cause first'
+    REFUSED_FOR_GOOD = 'REFUSED_FOR_GOOD', 'the provider refused the message itself: fix the cause first'
 
 
 def failed_messages():
@@ -113,8 +122,8 @@ def verdict(message, now=None):
     """
     Whether Failed ``message`` may be put back, and if not why not -- a Verdict. For automated messages,
     uncertainty is judged
-    from three independent sources (the message's own record, every try's result, Meta's reports): any hint that
-    Meta may have the message makes it ineligible.
+    from three independent sources (the message's own record, every try's result, the provider's reports): any hint
+    that the provider may have the message makes it ineligible.
     """
     now = now or timezone.now()
     if message.template.step not in AUTOMATED_MESSAGE_STEPS:
@@ -178,6 +187,7 @@ class Command(BaseCommand):
             verdicts[str(message.pk)] = verdict(message, now)
             code = message.failure_code
             if code not in INTERNAL_FAILURE_CODES:
+                # Meta's own codes are shown when known; any other stored value as META_ERROR, never echoed.
                 code = meta_api.safe_error_code(code)
             self.stdout.write(
                 f'{message.pk} {message.template_id} tries={max(message.tries, message.attempt_count)}/{ATTEMPT_CEILING} '
