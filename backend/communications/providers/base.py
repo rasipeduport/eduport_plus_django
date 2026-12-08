@@ -16,6 +16,12 @@ def valid_provider_message_id(value):
     return True
 
 
+# A provider-neutral failure code: the provider rejected our credentials or API access (for Interakt, HTTP 401 or
+# 403). A configuration failure, final for the sender -- every retry would be refused the same way -- and put back
+# by an operator once the credentials are fixed (management command communication_messages).
+CREDENTIALS_REJECTED = 'CREDENTIALS_REJECTED'
+
+
 class ProviderError(Exception):
     """A provider used in a way it cannot be."""
 

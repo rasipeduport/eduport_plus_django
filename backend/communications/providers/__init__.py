@@ -6,21 +6,26 @@ COMMUNICATIONS_WHATSAPP_PROVIDER:
     console  local development: messages are written to the log only
     meta     production: Meta's WhatsApp Cloud API, approved templates only
              (communications.providers.meta)
+    interakt production: Interakt's public API, approved templates only
+             (communications.providers.interakt)
 
 A name not listed here is refused, never guessed (ImproperlyConfigured): the
 system check warns (communications.W001) and the safety gate holds every
 message back as MISCONFIGURED (communications.safety). A listed provider whose
-own settings are incomplete -- meta without its token -- is held back the same
-way (communications.W004).
+own settings are incomplete -- meta without its token, interakt without its
+key or template names -- is held back the same way (communications.W004).
 """
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 
 from .console import ConsoleProvider
+from .interakt import InteraktProvider
 from .meta import MetaCloudProvider
 from .none import NoneProvider
 
-PROVIDERS = {provider.name: provider for provider in (NoneProvider, ConsoleProvider, MetaCloudProvider)}
+PROVIDERS = {
+    provider.name: provider for provider in (NoneProvider, ConsoleProvider, MetaCloudProvider, InteraktProvider)
+}
 
 
 def get_provider(name=None):

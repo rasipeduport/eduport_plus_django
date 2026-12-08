@@ -93,9 +93,9 @@ CLOSED = dict(
 
 @override_settings(**CLOSED)
 class ProviderSelectionTests(SimpleTestCase):
-    def test_none_is_the_default_with_console_and_meta_the_others(self):
+    def test_none_is_the_default_with_console_meta_and_interakt_the_others(self):
         self.assertIsInstance(get_provider(), NoneProvider)
-        self.assertEqual(set(PROVIDERS), {'none', 'console', 'meta'})
+        self.assertEqual(set(PROVIDERS), {'none', 'console', 'meta', 'interakt'})
         with override_settings(COMMUNICATIONS_WHATSAPP_PROVIDER=' Console '):
             self.assertIsInstance(get_provider(), ConsoleProvider)
         self.assertIsInstance(get_provider('console'), ConsoleProvider)
@@ -103,7 +103,7 @@ class ProviderSelectionTests(SimpleTestCase):
     def test_an_unknown_provider_is_refused_never_guessed(self):
         for name in ('twilio', 'sms', '', 'fake'):
             with self.subTest(name=name), override_settings(COMMUNICATIONS_WHATSAPP_PROVIDER=name):
-                with self.assertRaisesMessage(ImproperlyConfigured, 'Choose one of: console, meta, none.'):
+                with self.assertRaisesMessage(ImproperlyConfigured, 'Choose one of: console, interakt, meta, none.'):
                     get_provider()
 
     def test_the_fake_exists_for_tests_only(self):
