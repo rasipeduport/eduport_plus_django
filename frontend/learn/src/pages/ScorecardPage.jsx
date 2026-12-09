@@ -94,7 +94,7 @@ export default function ScorecardPage() {
             <ScoreRing value={card.overall} delta={card.delta} label={RANGE_LABEL[range]} />
           </Card>
           <Card padding="md" className="flex min-w-0 flex-col">
-            <ProgressChart buckets={card.buckets || []} />
+            <ProgressChart buckets={card.buckets || []} range={range} />
           </Card>
           <div className="min-w-0 space-y-4 md:col-span-2">
             <CategoryBreakdown categories={card.categories || []} periodNote={PERIOD_NOTE[range]} />

@@ -11,6 +11,40 @@ const PAD = { t: 12, r: 12, b: 26, l: 40 }; // room for "100%" on the left, the 
 const INSET = 14; // keeps the first and last points (and their labels) off the plot edges
 const LABEL_SLOT = 48; // px one period label needs; narrower charts show every 2nd, 3rd... label
 const TIP_GAP = 12; // between the crosshair and the tooltip card
+const DAY_MS = 86400000;
+
+// A bucket's `key` is the calendar date it starts on in the student's zone
+// (backend exams.services._buckets: week = one day, month = six days, all =
+// one calendar month). Read as a plain date (UTC) so no zone can shift it.
+const DAY = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+const MONTH = new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+const MONTH_SHORT = new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'UTC' });
+
+function bucketStart(bucket) {
+  const [y, m, d] = String(bucket.key).split('-').map(Number);
+  const date = new Date(Date.UTC(y, m - 1, d));
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+/** The tooltip's date: "Dec 9, 2026" (week), "Dec 4 – 9, 2026" (a month bucket's six days), "December 2026" (all time). */
+function tooltipDate(bucket, range) {
+  const start = bucketStart(bucket);
+  if (!start) return bucket.label;
+  if (range === 'all') return MONTH.format(start);
+  if (range === 'month') {
+    const last = new Date(start.getTime() + 5 * DAY_MS);
+    return typeof DAY.formatRange === 'function' ? DAY.formatRange(start, last) : `${DAY.format(start)} – ${DAY.format(last)}`;
+  }
+  return DAY.format(start);
+}
+
+/** The x-axis label: all time as "Dec ’26" (never "Dec 26"); week and month as the API labels them. */
+function axisLabel(bucket, range) {
+  const start = range === 'all' ? bucketStart(bucket) : null;
+  return start ? `${MONTH_SHORT.format(start)} ’${String(start.getUTCFullYear()).slice(2)}` : bucket.label;
+}
+
+const hasScore = (bucket) => SERIES.some((s) => bucket[s.key] != null);
 const MOVE = 'transform 180ms ease-out'; // crosshair and tooltip glide between dates
 
 /**
@@ -57,7 +91,7 @@ function smoothPath(points) {
  * score). Drawn in px from the measured box, so text stays readable on phones
  * and the chart fills its card when the card is stretched to the ring card.
  */
-export function ProgressChart({ buckets }) {
+export function ProgressChart({ buckets, range }) {
   const [hover, setHover] = useState(null);
   const wrapRef = useRef(null);
   const svgRef = useRef(null);
@@ -134,11 +168,14 @@ export function ProgressChart({ buckets }) {
   const visible = SERIES.filter((s) => buckets.some((b) => b[s.key] != null));
   const pointsOf = (key) => buckets.flatMap((b, i) => (b[key] == null ? [] : [{ x: xAt(i), y: yAt(b[key]) }]));
 
+  // The nearest date that has a score: an empty date gets no crosshair or tooltip.
   const pick = (e) => {
     if (!n || !svgRef.current) return;
     const x = e.clientX - svgRef.current.getBoundingClientRect().left;
-    let best = 0;
-    for (let i = 1; i < n; i++) if (Math.abs(xAt(i) - x) < Math.abs(xAt(best) - x)) best = i;
+    let best = null;
+    for (let i = 0; i < n; i++) {
+      if (hasScore(buckets[i]) && (best == null || Math.abs(xAt(i) - x) < Math.abs(xAt(best) - x))) best = i;
+    }
     setHover(best);
   };
 
@@ -220,7 +257,7 @@ export function ProgressChart({ buckets }) {
             {buckets.map((b, i) =>
               i % labelStep === 0 ? (
                 <text key={b.key} x={xAt(i)} y={height - 8} textAnchor="middle" fontSize="11" fill="var(--color-text-muted)">
-                  {b.label}
+                  {axisLabel(b, range)}
                 </text>
               ) : null
             )}
@@ -286,7 +323,7 @@ export function ProgressChart({ buckets }) {
               visibility: tip ? 'visible' : 'hidden',
             }}
           >
-            <p className="text-text-primary text-xs font-semibold sm:text-sm">{buckets[hover].label}</p>
+            <p className="text-text-primary text-xs font-semibold sm:text-sm">{tooltipDate(buckets[hover], range)}</p>
             {SERIES.map((s) => (
               <p key={s.key} className="mt-0.5 text-xs font-medium whitespace-nowrap tabular-nums sm:mt-1 sm:text-sm" style={{ color: s.color }}>
                 {s.label} : {buckets[hover][s.key] == null ? '—' : `${buckets[hover][s.key]}%`}
