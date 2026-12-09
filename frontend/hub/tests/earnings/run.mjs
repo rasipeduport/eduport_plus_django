@@ -624,6 +624,127 @@ test("Tutor page: a tutor's own rates -- only what changed is sent, None for bac
   assert.deepEqual(calls('POST', `${DETAIL_URL}rates/`).map((c) => c.data), [{ rates: { DEMO: '350', SESSION: null }, reason: 'Senior tutor' }]);
 });
 
+const rateVersion = (id, classType, unit, amount, effectiveFrom, extra = {}) => ({ id, class_type: classType, unit, amount,
+  tutor_id: null, effective_from: effectiveFrom, initial: false, reason: '', created_at: effectiveFrom, created_by: PERSON, ...extra });
+const INITIAL_AT = '2026-11-20T05:00:00+00:00';
+const RATE_HISTORY = {
+  tutor: [
+    rateVersion('t-3', 'SESSION', 'HOUR', '250.00', '2026-12-09T13:30:00+00:00', { tutor_id: TUTOR_ID, reason: 'Senior tutor' }),
+    rateVersion('t-2', 'SESSION', 'HOUR', null, '2026-12-01T05:00:00+00:00', { tutor_id: TUTOR_ID, reason: 'Trial over' }),
+    rateVersion('t-1', 'DEMO', 'CLASS', '350.00', '2026-11-25T05:00:00+00:00', { tutor_id: TUTOR_ID, reason: 'Strong demos' }),
+  ],
+  global: [
+    // Saved after the tutor's own ₹250: the newest Normal Session version, but not what this tutor is paid.
+    rateVersion('g-6', 'SESSION', 'HOUR', '220.00', '2026-12-10T05:00:00+00:00', { reason: 'Mid-year revision' }),
+    rateVersion('g-5', 'SESSION', 'HOUR', '200.00', '2026-11-28T05:00:00+00:00', { reason: 'Annual revision' }),
+    rateVersion('g-4', 'DEMO_CONVERSION', 'CONVERSION', '450.00', INITIAL_AT, { initial: true, reason: 'Initial rates' }),
+    rateVersion('g-3', 'SESSION', 'HOUR', '400.00', INITIAL_AT, { initial: true, reason: 'Initial rates' }),
+    rateVersion('g-2', 'DEMO', 'CLASS', '300.00', INITIAL_AT, { initial: true, reason: 'Initial rates' }),
+    rateVersion('g-1', 'DIAGNOSTIC', 'CLASS', '300.00', INITIAL_AT, { initial: true, reason: 'Initial rates', created_by: null }),
+  ],
+};
+// The rates in effect now, as the API reads them from that history.
+const RATES_NOW = [
+  { class_type: 'DIAGNOSTIC', unit: 'CLASS', amount: '300.00', source: 'GLOBAL', global_amount: '300.00', effective_from: INITIAL_AT },
+  { class_type: 'DEMO', unit: 'CLASS', amount: '350.00', source: 'TUTOR', global_amount: '300.00', effective_from: '2026-11-25T05:00:00+00:00' },
+  { class_type: 'SESSION', unit: 'HOUR', amount: '250.00', source: 'TUTOR', global_amount: '220.00', effective_from: '2026-12-09T13:30:00+00:00' },
+  { class_type: 'DEMO_CONVERSION', unit: 'CONVERSION', amount: '450.00', source: 'GLOBAL', global_amount: '450.00', effective_from: INITIAL_AT },
+];
+
+test('Tutor page: the rate history opens in its own dialog -- a section per rate type, the rate in effect, what changed -- and closes every way', async () => {
+  serve({ [`GET ${DETAIL_URL}`]: withTutorId({ rate_history: RATE_HISTORY, rates: RATES_NOW }), [`GET ${DETAIL_URL}entries/`]: page(ENTRIES) });
+  await open('detail', { user: ADMIN, tutorId: TUTOR_ID });
+  // The rates card keeps the rates and a single row for the history -- no history in it.
+  assert.ok(text().includes('Overrides the global ₹220 / hour'), text());
+  for (const words of ['Senior tutor', 'Trial over', 'Back to the global rate', 'back to the global rate', 'Initial pricing',
+    'initial pricing', 'keep the rate stored with them', 'Current rate', 'Rate changed']) {
+    assert.ok(!text().includes(words), `no ${words} on the page`);
+  }
+  assert.ok(![...document.querySelectorAll('details summary')].some((s) => s.textContent.includes('Rate history')), 'no expandable history in the card');
+  const row = () => buttons('Rate history')[0];
+  assert.equal(row().getAttribute('aria-haspopup'), 'dialog');
+
+  const dialog = () => document.querySelector('[role="dialog"]');
+  await click(row());
+  assert.ok(dialog(), 'the history opens in a dialog');
+  assert.equal(dialog().querySelector('h2').textContent, 'Rate history');
+  assert.ok(dialogText().includes('Tutor A · Tutor ID EPT0007'), dialogText());
+  // A section per rate type, the most recently changed first; those changed since the initial rates are open.
+  const sections = () => [...dialog().querySelectorAll('section')];
+  const toggle = (label) => sections().map((s) => s.querySelector('h3 button')).find((b) => b.textContent.startsWith(label));
+  assert.deepEqual(sections().map((s) => s.querySelector('h3').textContent),
+    ['Normal Sessions5 changes', 'Demo2 changes', 'Diagnostic1 change', 'Demo Conversion1 change']);
+  assert.deepEqual(sections().map((s) => s.querySelector('h3 button').getAttribute('aria-expanded')), ['true', 'true', 'false', 'false']);
+  const entries = (label) => {
+    const list = document.getElementById(toggle(label).getAttribute('aria-controls'));
+    return list ? [...list.children].map((li) => li.textContent.replace(/\s+/g, ' ')) : [];
+  };
+  const has = (line, words) => words.forEach((w) => assert.ok(line.includes(w), `${w} in ${line}`));
+  const lacks = (line, words) => words.forEach((w) => assert.ok(!line.includes(w), `no ${w} in ${line}`));
+  const session = entries('Normal Sessions');
+  assert.equal(session.length, 5, 'every version, newest first');
+  // The newest version is a global change the tutor's own rate overrides: not current, and nothing changed for them.
+  has(session[0], ['₹220 / hour', 'Global rate', `${earnings.stampLabel('2026-12-10T05:00:00+00:00')}`, 'By Asha Admin', 'Reason: Mid-year revision',
+    'Not applied to this tutor: their own rate was in effect.']);
+  lacks(session[0], ['Current rate', 'Rate changed']);
+  assert.equal([...session, ...entries('Demo')].filter((line) => line.includes('Not applied')).length, 1, 'only where their own rate overrode it');
+  has(session[1], ['₹250 / hour', 'Current rate', 'Tutor rate', earnings.stampLabel('2026-12-09T13:30:00+00:00'), 'By Asha Admin',
+    'Reason: Senior tutor', 'Rate changed: ₹200 / hour → ₹250 / hour']);
+  has(session[2], ['Back to the global rate', 'Tutor rate', 'Reason: Trial over']);
+  lacks(session[2], ['Current rate', 'Rate changed']);
+  has(session[3], ['₹200 / hour', 'Global rate', 'Reason: Annual revision', 'Rate changed: ₹400 / hour → ₹200 / hour']);
+  has(session[4], ['₹400 / hour', 'Global rate', 'Initial pricing', 'Reason: Initial rates']);
+  lacks(session[4], ['Current rate', 'Rate changed']);
+  assert.equal(session.filter((line) => line.includes('Current rate')).length, 1);
+  const demo = entries('Demo');
+  assert.equal(demo.length, 2);
+  has(demo[0], ['₹350 / class', 'Current rate', 'Tutor rate', 'Reason: Strong demos', 'Rate changed: ₹300 / class → ₹350 / class']);
+  has(demo[1], ['₹300 / class', 'Global rate', 'Initial pricing']);
+  // A closed section opens on its header, and closes again.
+  assert.deepEqual(entries('Diagnostic'), []);
+  await click(toggle('Diagnostic'));
+  assert.equal(toggle('Diagnostic').getAttribute('aria-expanded'), 'true');
+  const [diagnostic] = entries('Diagnostic');
+  has(diagnostic, ['₹300 / class', 'Current rate', 'Global rate', 'Initial pricing', 'Reason: Initial rates']);
+  lacks(diagnostic, ['By ', 'Rate changed']);  // who saved it, only where it is known
+  await click(toggle('Demo Conversion'));
+  has(entries('Demo Conversion')[0], ['₹450 / converted Demo', 'Current rate']);
+  await click(toggle('Normal Sessions'));
+  assert.equal(entries('Normal Sessions').length, 0, 'closed again');
+  assert.ok(dialog().querySelector('[role="note"]').textContent.includes('Earned classes and conversions keep the rate stored with them.'));
+
+  // The X button.
+  await click(buttons('Close')[0]);
+  assert.ok(dialog() === null, 'closed by its X');
+  assert.ok(document.activeElement === row(), 'focus is back on the history row');
+  // Escape.
+  await click(row());
+  assert.ok(dialog());
+  assert.equal(toggle('Normal Sessions').getAttribute('aria-expanded'), 'true', 'opened afresh');
+  await act(async () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  await settle();
+  assert.ok(dialog() === null, 'closed by Escape');
+  // A click outside it.
+  await click(row());
+  assert.ok(dialog());
+  // Radix acts on a whole click outside (pointer down, then the click), as a real one is.
+  const overlay = document.querySelector('[data-slot="dialog-overlay"]');
+  for (const kind of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+    await act(async () => overlay.dispatchEvent(new window.MouseEvent(kind, { bubbles: true, cancelable: true, button: 0 })));
+  }
+  await settle();
+  assert.ok(dialog() === null, 'closed by a click outside it');
+  assert.equal(calls('GET', DETAIL_URL).length, 1, 'only read once: the history is what the page already has');
+});
+
+test('Tutor page: a rate history with nothing in it says so', async () => {
+  serve({ [`GET ${DETAIL_URL}`]: withTutorId(), [`GET ${DETAIL_URL}entries/`]: page(ENTRIES) });
+  await open('detail', { user: ADMIN, tutorId: TUTOR_ID });
+  await click(buttons('Rate history')[0]);
+  assert.ok(dialogText().includes('No rates have been set yet.'), dialogText());
+  assert.equal(document.querySelector('[role="dialog"]').querySelectorAll('li').length, 0);
+});
+
 test('Tutor page actions follow their own permissions; nothing to pay while nothing is owed', async () => {
   serve({ [`GET ${DETAIL_URL}`]: detail(true), [`GET ${DETAIL_URL}entries/`]: page(ENTRIES) });
   await open('detail', { user: user('ADMIN', ['accounts.view_tutor_earnings']), tutorId: TUTOR_ID });

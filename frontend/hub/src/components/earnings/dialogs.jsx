@@ -1,5 +1,19 @@
 import { useState } from 'react';
-import { AlertTriangleIcon, ShieldAlertIcon } from 'lucide-react';
+import {
+  AlertTriangleIcon,
+  BookOpenIcon,
+  CalendarIcon,
+  ChevronDownIcon,
+  ClipboardCheckIcon,
+  GraduationCapIcon,
+  HistoryIcon,
+  InfoIcon,
+  MessageSquareTextIcon,
+  RepeatIcon,
+  ShieldAlertIcon,
+  UserIcon,
+  XIcon,
+} from 'lucide-react';
 
 import api from '@/lib/api';
 import {
@@ -19,15 +33,27 @@ import {
   rateLabel,
   requestKey,
   reviewDetail,
+  stampLabel,
   unitPhrase,
 } from '@/lib/earnings';
+import { RateSourceBadge } from '@/components/earnings/parts';
 import { FormDialog } from '@/components/form-dialog';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
+import { cn } from '@/lib/utils';
 
 // An amount in rupees as typed: digits, and at most two decimals.
 const AMOUNT_RE = /^\s*\d+(\.\d{1,2})?\s*$/;
@@ -805,6 +831,224 @@ export function TutorRatesDialog({ tutor, rates, open, onOpenChange, onSaved }) 
 function trimAmount(value) {
   if (value === null || value === undefined) return '';
   return String(value).replace(/\.00$/, '');
+}
+
+// The icon of each class type's section in the rate history.
+const RATE_HISTORY_ICONS = {
+  DIAGNOSTIC: ClipboardCheckIcon,
+  DEMO: BookOpenIcon,
+  SESSION: GraduationCapIcon,
+  DEMO_CONVERSION: RepeatIcon,
+};
+
+/**
+ * `history` (the tutor page's rate_history: the tutor's own versions and the
+ * global ones) as one section per class type, the most recently changed
+ * first, each newest first. Every version says whose rate it is; `current`
+ * when it is the one `rates` (the tutor page's rates) says is in effect now;
+ * `change` when saving it changed what the tutor is paid -- read as the API
+ * resolves a rate (earnings.rates RateBook.resolve): their own rate when
+ * they have one, else the global one.
+ */
+function rateHistoryGroups(history, rates) {
+  const versions = [
+    ...(history?.tutor || []).map((version) => ({ ...version, source: 'TUTOR' })),
+    ...(history?.global || []).map((version) => ({ ...version, source: 'GLOBAL' })),
+  ];
+  const known = CLASS_TYPES.map((type) => type.value);
+  const order = [...known, ...new Set(versions.map((version) => version.class_type).filter((type) => !known.includes(type)))];
+  const from = (version) => Date.parse(version.effective_from);
+  const oldestFirst = (a, b) => from(a) - from(b) || Date.parse(a.created_at) - Date.parse(b.created_at);
+  return order
+    .map((classType) => {
+      const timeline = versions.filter((version) => version.class_type === classType).sort(oldestFirst);
+      if (!timeline.length) return null;
+      const applied = (rates || []).find((rate) => rate.class_type === classType);
+      // What the tutor was paid once the first `count` versions were saved.
+      const paidAt = (count) => {
+        const saved = timeline.slice(0, count);
+        const own = saved.filter((version) => version.source === 'TUTOR').at(-1);
+        if (own && own.amount != null) return own;
+        return saved.filter((version) => version.source === 'GLOBAL').at(-1) || null;
+      };
+      const entries = timeline
+        .map((version, index) => {
+          const before = paidAt(index);
+          const after = paidAt(index + 1);
+          return {
+            ...version,
+            current: Boolean(applied?.source && applied.source === version.source && Date.parse(applied.effective_from) === from(version)),
+            change: before && after && Number(before.amount) !== Number(after.amount) ? { from: before, to: after } : null,
+            // A global rate saved while the tutor's own rate was in effect: it did not change what they are paid.
+            overridden: version.source === 'GLOBAL' && after?.source === 'TUTOR',
+          };
+        })
+        .reverse();
+      return { classType, entries, latest: from(entries[0]) };
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.latest - a.latest || order.indexOf(a.classType) - order.indexOf(b.classType));
+}
+
+/** One version in a section's timeline: the amount, whose rate, when, by whom and why, and what it changed. */
+function RateHistoryEntry({ entry, last }) {
+  const details = [
+    { key: 'when', icon: CalendarIcon, text: stampLabel(entry.effective_from) },
+    entry.created_by?.name ? { key: 'who', icon: UserIcon, text: `By ${entry.created_by.name}` } : null,
+    entry.reason ? { key: 'why', icon: MessageSquareTextIcon, text: `Reason: ${entry.reason}` } : null,
+  ].filter(Boolean);
+  return (
+    <li className="relative flex gap-3">
+      {/* The timeline: a dot per version, joined to the next one down. */}
+      <span aria-hidden="true" className="flex w-3 shrink-0 justify-center pt-5">
+        <span className={cn('size-3 rounded-full', entry.current ? 'bg-success ring-success/20 ring-4' : 'bg-muted-foreground/30')} />
+      </span>
+      {last ? null : <span aria-hidden="true" className="bg-border absolute top-9 -bottom-5 left-[5.5px] w-px" />}
+      <div
+        className={cn(
+          'mb-3 min-w-0 flex-1 rounded-lg border px-3 py-3 sm:px-4',
+          entry.current ? 'border-success/30 bg-success/10' : 'bg-muted/40'
+        )}
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="mr-1 text-base font-semibold tabular-nums sm:text-lg">
+            {entry.amount ? rateLabel(entry.amount, entry.unit) : 'Back to the global rate'}
+          </p>
+          {entry.current ? <Badge className="bg-success text-success-foreground">Current rate</Badge> : null}
+          <RateSourceBadge source={entry.source} />
+          {entry.initial ? <Badge variant="outline">Initial pricing</Badge> : null}
+        </div>
+        <ul className="text-muted-foreground mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:text-sm">
+          {details.map(({ key, icon: Icon, text }, index) => (
+            <li key={key} className="flex min-w-0 items-center gap-3">
+              {index ? <span aria-hidden="true" className="bg-border hidden h-4 w-px sm:block" /> : null}
+              <span className="flex min-w-0 items-center gap-1.5 break-words">
+                <Icon className="size-4 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+        {entry.change ? (
+          <p className={cn('mt-2 text-sm font-medium', entry.current ? 'text-success' : 'text-muted-foreground')}>
+            Rate changed: {rateLabel(entry.change.from.amount, entry.change.from.unit)} → {rateLabel(entry.change.to.amount, entry.change.to.unit)}
+          </p>
+        ) : null}
+        {entry.overridden ? (
+          <p className="text-muted-foreground mt-2 text-sm">Not applied to this tutor: their own rate was in effect.</p>
+        ) : null}
+      </div>
+    </li>
+  );
+}
+
+/**
+ * The rate history of `tutor`, read only: every version of their own rates
+ * and of the global ones (`history`, the tutor page's rate_history), one
+ * section per class type -- the most recently changed first, open when it
+ * has changed since the initial rates -- each a timeline, newest first: the
+ * amount (or back to the global rate), the rate in effect now (`rates`, the
+ * tutor page's rates), whose rate it is, when it took effect, who saved it,
+ * why, and what it changed for the tutor. Long histories scroll inside the
+ * dialog. Closed, it gives focus back to `returnFocusTo` (a ref), the control that opened it.
+ */
+export function RateHistoryDialog({ tutor, history, rates, open, onOpenChange, returnFocusTo }) {
+  const groups = rateHistoryGroups(history, rates);
+  const [expanded, setExpanded] = useState(() => new Set());
+  useOnOpen(open, () => {
+    const changed = groups.filter((group) => group.entries.length > 1).map((group) => group.classType);
+    setExpanded(new Set(changed.length ? changed : groups.slice(0, 1).map((group) => group.classType)));
+  });
+  const toggle = (classType) =>
+    setExpanded((now) => {
+      const next = new Set(now);
+      if (next.has(classType)) next.delete(classType);
+      else next.add(classType);
+      return next;
+    });
+  const giveFocusBack = (event) => {
+    if (!returnFocusTo?.current) return;
+    event.preventDefault();
+    returnFocusTo.current.focus();
+  };
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        showCloseButton={false}
+        className="flex max-h-[min(52rem,calc(100dvh-2rem))] flex-col gap-4 overflow-hidden p-4 sm:max-w-2xl sm:p-6 lg:max-w-3xl"
+        onCloseAutoFocus={giveFocusBack}
+      >
+        <div className="flex shrink-0 items-start gap-3">
+          <HistoryIcon className="text-foreground mt-0.5 size-6 shrink-0" aria-hidden="true" />
+          <DialogHeader className="min-w-0 flex-1 gap-1 text-left">
+            <DialogTitle className="text-xl">Rate history</DialogTitle>
+            <DialogDescription className="break-words">
+              {nameOf(tutor)}
+              {tutor?.tutor_code ? ` · Tutor ID ${tutor.tutor_code}` : ''}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogClose asChild>
+            <Button type="button" variant="outline" size="icon-sm" className="shrink-0">
+              <XIcon />
+              <span className="sr-only">Close</span>
+            </Button>
+          </DialogClose>
+        </div>
+
+        <div className="-mx-4 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 sm:-mx-6 sm:px-6">
+          {groups.length ? (
+            groups.map((group) => {
+              const Icon = RATE_HISTORY_ICONS[group.classType] || HistoryIcon;
+              const isOpen = expanded.has(group.classType);
+              const count = group.entries.length;
+              const panel = `rate-history-${group.classType}`;
+              return (
+                <section key={group.classType} className="bg-card shrink-0 rounded-xl border">
+                  <h3>
+                    <button
+                      type="button"
+                      aria-expanded={isOpen}
+                      aria-controls={panel}
+                      onClick={() => toggle(group.classType)}
+                      className="hover:bg-muted/50 focus-visible:ring-ring/50 flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left outline-none focus-visible:ring-[3px] sm:px-4"
+                    >
+                      <Icon className="text-muted-foreground size-5 shrink-0" aria-hidden="true" />
+                      {/* On a narrow screen the count goes under the name rather than breaking it. */}
+                      <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
+                        <span className="text-base font-semibold">{classTypeLabel(group.classType)}</span>
+                        <Badge variant="secondary">{`${count} ${count === 1 ? 'change' : 'changes'}`}</Badge>
+                      </span>
+                      <ChevronDownIcon
+                        className={cn('text-muted-foreground size-5 shrink-0 transition-transform', isOpen && 'rotate-180')}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </h3>
+                  {isOpen ? (
+                    <ol id={panel} aria-label={`${classTypeLabel(group.classType)} rate history`} className="px-3 pb-1 sm:px-4">
+                      {group.entries.map((entry, index) => (
+                        <RateHistoryEntry key={entry.id} entry={entry} last={index === group.entries.length - 1} />
+                      ))}
+                    </ol>
+                  ) : null}
+                </section>
+              );
+            })
+          ) : (
+            <p className="text-muted-foreground py-6 text-center text-sm">No rates have been set yet.</p>
+          )}
+        </div>
+
+        <div role="note" className="bg-info/10 flex shrink-0 items-start gap-3 rounded-lg px-4 py-3 text-sm">
+          <InfoIcon className="text-info mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <p>
+            A change applies to classes ending, or students enrolling, after it is saved. Earned classes and conversions keep the
+            rate stored with them.
+          </p>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 /**
