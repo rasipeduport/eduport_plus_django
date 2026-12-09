@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowDownUp, BookOpen, ChevronDown, Loader2, X } from 'lucide-react';
+import { ArrowDownUp, BookOpen, ChevronDown, Loader2, PenLine, X } from 'lucide-react';
 
 import api from '../lib/api';
 import { PERMISSIONS, can } from '../lib/access';
@@ -224,13 +224,15 @@ export default function HomeworkPage({ user }) {
                       {status === 'scored' ? <ResultCell score={r.score} maxScore={r.max_score} /> : <span className="text-zinc-500">—</span>}
                     </td>
                     <td className="py-2 px-4 align-middle text-right">
+                      {/* The grey pill of the Sessions table's "Open" links (bg-zinc-800 reads in both
+                          themes; bg-white vanished on the light table). Grade carries an icon so it
+                          stands out from View. */}
                       <button
                         type="button"
                         onClick={() => setGradeId(r.id)}
-                        className={`inline-flex items-center h-7 px-2.5 rounded-md border text-xs font-medium whitespace-nowrap transition-colors ${
-                          grade ? 'border-white/20 bg-white text-zinc-950 hover:bg-zinc-200' : 'border-white/10 bg-zinc-800 text-zinc-200 hover:bg-zinc-700 hover:text-white'
-                        }`}
+                        className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-white/10 bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 hover:text-white whitespace-nowrap transition-colors"
                       >
+                        {grade && <PenLine className="w-3.5 h-3.5 shrink-0" />}
                         {grade ? 'Grade' : 'View'}
                       </button>
                     </td>
