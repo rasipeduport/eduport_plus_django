@@ -182,6 +182,43 @@ class OverpaidTests(PaymentWorld):
         self.assertEqual((data['summary']['outstanding'], data['summary']['balance_state']), ('-600.00', 'overpaid'))
 
 
+class DeductionTests(PaymentWorld):
+    """A deduction is at most the tutor's available earnings: all-time earned less all-time paid."""
+
+    def deduct(self, amount):
+        return corrections.add_adjustment(self.admin, self.tutor, {'amount': f'-{amount}', 'reason': 'Deduction'})
+
+    def test_payments_count_and_a_voided_payment_no_longer_does(self):
+        recorded, _created = self.pay(amount='250')  # ₹600 earned, ₹250 paid: ₹350 available
+        refused = self.refuse_deduction('350.01')
+        self.assertEqual(refused.extra, {'field': 'amount', 'available': '350.00'})
+        self.deduct('350')
+        self.assertEqual(payments.outstanding(self.tutor.pk), Decimal('0.00'))
+        self.refuse_deduction('0.01')
+        # Voided, the payment no longer counts: its ₹250 is available again.
+        payments.void_payment(self.admin, recorded.pk, {'reason': 'Recorded twice'})
+        self.assertEqual(payments.outstanding(self.tutor.pk), Decimal('250.00'))
+        self.refuse_deduction('250.01')
+        self.deduct('250')
+
+    def test_an_overpaid_tutor_has_nothing_deducted_but_can_be_added_to(self):
+        self.pay(amount='600')
+        corrections.reverse_entry(self.admin, EarningEntry.objects.get(kind=EntryKind.EARNING).pk, {'reason': 'Not taught'})
+        self.assertEqual(payments.outstanding(self.tutor.pk), Decimal('-600.00'))
+        self.assertEqual(self.refuse_deduction('1').extra['available'], '-600.00')
+        corrections.add_adjustment(self.admin, self.tutor, {'amount': '100', 'reason': 'Bonus'})
+        self.refuse_deduction('1')
+
+    def refuse_deduction(self, amount):
+        before = EarningEntry.objects.count()
+        with self.assertRaises(EarningsError) as raised:
+            self.deduct(amount)
+        self.assertEqual((raised.exception.code, raised.exception.status, raised.exception.message),
+                         (corrections.EXCEEDS_EARNINGS, 409, "This deduction exceeds the tutor's available earnings."))
+        self.assertEqual(EarningEntry.objects.count(), before)
+        return raised.exception
+
+
 class ConcurrentPaymentTests(TransactionTestCase):
     """Two administrators paying the same tutor at once never pay more than is owed together."""
 

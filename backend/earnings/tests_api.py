@@ -282,6 +282,23 @@ class ActionTests(EarningsApiWorld):
                 self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.data)
                 self.assertEqual(res.data['entry']['amount'], f'{amount}.00')
 
+    def test_a_deduction_beyond_the_tutors_available_earnings_is_refused_on_its_amount(self):
+        # ₹675 earned (the tutor's own rate) and ₹100 paid: ₹575 available.
+        paid = self.call(self.admin, 'post', 'tutor-payments', str(self.tutor.pk), data=self.payment())
+        self.assertEqual(paid.status_code, status.HTTP_201_CREATED, paid.data)
+
+        def deduct(amount):
+            return self.call(self.admin, 'post', 'tutor-adjustments', str(self.tutor.pk), data={'amount': amount, 'reason': 'Deduction'})
+        res = deduct('-575.01')
+        self.assertEqual((res.status_code, res.data['code'], res.data['field'], res.data['available'], res.data['error']),
+                         (status.HTTP_409_CONFLICT, 'EXCEEDS_EARNINGS', 'amount', '575.00',
+                          "This deduction exceeds the tutor's available earnings."))
+        self.assertFalse(EarningEntry.objects.filter(kind=EntryKind.ADJUSTMENT).exists())
+        self.assertEqual(deduct('-575').status_code, status.HTTP_201_CREATED)
+        self.assertEqual(deduct('-0.01').status_code, status.HTTP_409_CONFLICT)
+        res = self.call(self.admin, 'post', 'tutor-adjustments', str(self.tutor.pk), data={'amount': '50', 'reason': 'Bonus'})
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.data)
+
     def test_an_earning_in_review_is_kept_as_earned_with_its_reason(self):
         res = self.call(self.admin, 'post', 'entry-keep', str(self.earning.pk), data={'reason': 'Ran as paid', 'seen': {}})
         self.assertEqual((res.status_code, res.data['code']), (status.HTTP_409_CONFLICT, 'NOT_IN_REVIEW'))

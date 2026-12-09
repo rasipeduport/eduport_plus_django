@@ -7,7 +7,8 @@ deletion, always a new line with who made it, when and why:
   earning's class is never earned again automatically (earnings.ledger).
 - add_adjustment: an amount added to or deducted from a tutor's earnings, in
   the month chosen, for one of their classes or none -- e.g. to pay a class
-  again after its earning was reversed.
+  again after its earning was reversed. A deduction is never more than the
+  tutor's available earnings: all they earned less all they were paid.
 - keep_entry: an earning that needs review -- its class changed after it
   earned -- kept as earned, as it is. An adjustment alone does not settle a
   review: only keeping the earning or reversing it does.
@@ -21,6 +22,7 @@ from activity.utils import log_activity
 from . import summaries
 from .eligibility import activated_at
 from .models import EarningEntry, EarningReview, EntryKind
+from .payments import outstanding
 from .values import (
     INVALID,
     MAX_ADJUSTMENT,
@@ -41,6 +43,7 @@ NOT_IN_REVIEW = 'NOT_IN_REVIEW'
 REVIEW_CHANGED = 'REVIEW_CHANGED'
 INVALID_MONTH = 'INVALID_MONTH'
 NOT_ACTIVATED = 'EARNINGS_NOT_ACTIVATED'
+EXCEEDS_EARNINGS = 'EXCEEDS_EARNINGS'
 
 
 def _label(entry):
@@ -100,7 +103,11 @@ def add_adjustment(actor, tutor, data, request=None):
     MAX_ADJUSTMENT either way) to ``tutor``'s earnings in ``data['month']``
     ('YYYY-MM', from the activation's month to this one), for
     ``data['reason']``, optionally about the class of one of their entries
-    (``data['entry']``). Returns the ADJUSTMENT.
+    (``data['entry']``). A deduction is at most the tutor's available
+    earnings -- all-time earned (every earning, reversal and adjustment) less
+    all-time paid (payments not voided) -- read under the tutor's lock, which
+    payments and other corrections take too: EXCEEDS_EARNINGS when it is
+    more. An addition is never limited by them. Returns the ADJUSTMENT.
     """
     amount = rupees(data.get('amount'), 'amount', signed=True)
     if amount.copy_abs() > MAX_ADJUSTMENT:
@@ -120,6 +127,11 @@ def add_adjustment(actor, tutor, data, request=None):
             raise EarningsError(NOT_FOUND, "No such class in this tutor's ledger.", field='entry')
     with transaction.atomic():
         lock_tutor(tutor.pk)
+        if amount < 0:
+            available = outstanding(tutor.pk)
+            if -amount > available:
+                raise EarningsError(EXCEEDS_EARNINGS, "This deduction exceeds the tutor's available earnings.",
+                                    status=409, field='amount', available=f'{available:.2f}')
         adjustment = EarningEntry.objects.create(
             kind=EntryKind.ADJUSTMENT,
             tutor=tutor,

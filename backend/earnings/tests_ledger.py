@@ -21,7 +21,7 @@ from activity.models import ActivityLog
 from sessions.models import Session, SessionStatusChoices
 from students.models import StatusChoices, Student
 
-from . import corrections, ledger, rates, summaries
+from . import corrections, ledger, payments, rates, summaries
 from .models import (
     ClassType,
     EarningEntry,
@@ -264,6 +264,10 @@ class CorrectionTests(LedgerWorld):
         ledger.reconcile()
         self.earning = self.earnings().get()
 
+    def available(self):
+        """What may be deducted from the tutor: all-time earned less all-time paid (nothing is paid here)."""
+        return payments.outstanding(self.tutor.pk)
+
     def test_a_reversal_takes_an_earning_back_whole_and_its_class_is_never_earned_again(self):
         self.assertEqual(self.refusal(lambda: corrections.reverse_entry(self.admin, self.earning.pk, {})).code, 'INVALID_INPUT')
         reversal = corrections.reverse_entry(self.admin, self.earning.pk, {'reason': 'Taught by someone else'})
@@ -312,6 +316,44 @@ class CorrectionTests(LedgerWorld):
         # Reversing is never capped: an adjustment at the limit is taken back whole.
         self.assertEqual(corrections.reverse_entry(self.admin, added.pk, {'reason': 'Entered by mistake'}).amount, Decimal('-10000.00'))
         self.assertEqual(corrections.reverse_entry(self.admin, deducted.pk, {'reason': 'Entered by mistake'}).amount, Decimal('10000.00'))
+
+    def test_a_deduction_is_at_most_the_tutors_available_earnings_and_an_addition_is_never_limited(self):
+        self.assertEqual(self.available(), Decimal('600.00'))
+        # Within the available earnings.
+        self.assertEqual(corrections.add_adjustment(self.admin, self.tutor, {'amount': '-200', 'reason': 'Within'}).amount,
+                         Decimal('-200.00'))
+        # More than the ₹400 left: refused on its amount, and nothing written or logged.
+        before = (EarningEntry.objects.count(), ActivityLog.objects.filter(action='earnings.add_adjustment').count())
+        refused = self.refusal(lambda: corrections.add_adjustment(self.admin, self.tutor, {'amount': '-400.01', 'reason': 'Too much'}))
+        self.assertEqual((refused.code, refused.status, refused.message, refused.extra),
+                         (corrections.EXCEEDS_EARNINGS, 409, "This deduction exceeds the tutor's available earnings.",
+                          {'field': 'amount', 'available': '400.00'}))
+        self.assertEqual((EarningEntry.objects.count(), ActivityLog.objects.filter(action='earnings.add_adjustment').count()), before)
+        # Exactly the ₹400 left: allowed, down to zero -- and then not a paisa more.
+        corrections.add_adjustment(self.admin, self.tutor, {'amount': '-400', 'reason': 'Exactly what is left'})
+        self.assertEqual(self.available(), Decimal('0.00'))
+        self.assertEqual(self.refusal(lambda: corrections.add_adjustment(self.admin, self.tutor, {'amount': '-0.01', 'reason': 'x'})).code,
+                         corrections.EXCEEDS_EARNINGS)
+        # An addition is never limited by the earnings.
+        corrections.add_adjustment(self.admin, self.tutor, {'amount': '10000', 'reason': 'Bonus'})
+        self.assertEqual(self.available(), Decimal('10000.00'))
+
+    def test_a_tutor_whose_balance_is_already_negative_has_nothing_deducted_but_can_be_added_to(self):
+        deduction = corrections.add_adjustment(self.admin, self.tutor, {'amount': '-600', 'reason': 'All of it'})
+        # Reversals are never limited: the earning reversed after the deduction leaves the earnings at -600.
+        corrections.reverse_entry(self.admin, self.earning.pk, {'reason': 'Not taught'})
+        self.assertEqual(self.available(), Decimal('-600.00'))
+        refused = self.refusal(lambda: corrections.add_adjustment(self.admin, self.tutor, {'amount': '-1', 'reason': 'x'}))
+        self.assertEqual((refused.code, refused.extra['available']), (corrections.EXCEEDS_EARNINGS, '-600.00'))
+        corrections.add_adjustment(self.admin, self.tutor, {'amount': '100', 'reason': 'Bonus'})
+        self.assertEqual(self.available(), Decimal('-500.00'))
+        self.assertEqual(self.refusal(lambda: corrections.add_adjustment(self.admin, self.tutor, {'amount': '-1', 'reason': 'x'})).code,
+                         corrections.EXCEEDS_EARNINGS)
+        # Reversing the deduction gives it back, as ever: ₹100 available, and exactly that may be deducted.
+        corrections.reverse_entry(self.admin, deduction.pk, {'reason': 'Deducted by mistake'})
+        self.assertEqual(self.available(), Decimal('100.00'))
+        corrections.add_adjustment(self.admin, self.tutor, {'amount': '-100', 'reason': 'Exactly what is left'})
+        self.assertEqual(self.available(), Decimal('0.00'))
 
     def test_only_a_reversal_written_meanwhile_is_already_reversed(self):
         with mock.patch.object(EarningEntry.objects, 'create', side_effect=IntegrityError('check violated')):
