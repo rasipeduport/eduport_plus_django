@@ -14,7 +14,7 @@ from students.models import Student, StatusChoices
 from sessions.models import Session, SessionStatusChoices
 from exams.models import Exam
 from .models import Homework
-from .services import collect_homework_entries
+from .services import collect_homework_entries, sync_homework_for_session
 
 User = get_user_model()
 
@@ -151,18 +151,71 @@ class RowCreationTests(HomeworkTestBase):
         self.assertTrue(Homework.objects.filter(session=scheduled).exists())
         self.assertTrue(ActivityLog.objects.filter(action='session.mark_attended').exists())
 
-    def test_clearing_keeps_row_and_pending(self):
+    def test_clearing_withdraws_the_unsubmitted_row_and_keeps_pending(self):
         self.assign_via_put()
         res = self.assign_via_put(link='')
         self.assertEqual(res.status_code, 200)
-        self.assertTrue(Homework.objects.filter(session=self.session).exists())
+        hw = Homework.objects.get(session=self.session)  # kept for the record, not deleted
+        self.assertEqual((hw.status, hw.withdrawn_by), ('WITHDRAWN', self.mentor))
+        self.assertIsNotNone(hw.withdrawn_at)
         self.assertEqual(res.data['session']['display_status'], 'pending')
+        self.assertIsNone(res.data['session']['homework'])
+        log = ActivityLog.objects.get(action='homework.withdraw')
+        self.assertEqual((log.entity_id, log.changes), (str(hw.id), {'status': {'old': 'assigned', 'new': 'withdrawn'}}))
 
     def test_tutor_still_cannot_assign(self):
         self.client.force_authenticate(user=self.tutor)
         res = self.client.put(self.sessions_url, {'id': str(self.session.id), 'homework_link': 'https://hw.example/1'}, format='json')
         self.assertEqual(res.status_code, 403)
         self.assertFalse(Homework.objects.exists())
+
+
+class WithdrawalTests(HomeworkTestBase):
+    """Bug: homework removed through Edit Resource Links stayed visible, submittable and gradable."""
+
+    def setUp(self):
+        super().setUp()
+        self.assign_via_put()
+        self.hw = Homework.objects.get(session=self.session)
+        self.assign_via_put(link='')
+        self.hw.refresh_from_db()
+
+    def test_withdrawn_homework_is_served_by_no_endpoint(self):
+        self.assertEqual(self.hw.status, 'WITHDRAWN')
+        detail = reverse('homework:homework-detail', args=[self.hw.id])
+        self.as_student()
+        self.assertEqual(self.client.get(self.list_url).data['homework'], [])
+        self.assertEqual(self.client.get(detail).status_code, 404)
+        library = next(s for s in self.client.get(self.sessions_url).data['sessions'] if s['id'] == str(self.session.id))
+        self.assertIsNone(library['homework'])
+        self.assertEqual(self.submit(self.hw).status_code, 404)
+        for user in (self.tutor, self.admin):
+            self.client.cookies.pop('ep-student-id', None)
+            self.client.force_authenticate(user=user)
+            self.assertEqual(self.client.get(self.list_url).data['homework'], [])
+            self.assertEqual(self.client.get(detail).status_code, 404)
+            self.assertEqual(self.score(self.hw, user=user).status_code, 404)
+        self.hw.refresh_from_db()
+        self.assertEqual((self.hw.status, self.hw.files.count()), ('WITHDRAWN', 0))
+
+    def test_re_adding_homework_reinstates_the_same_row(self):
+        self.assertEqual(self.assign_via_put(link='https://hw.example/2').status_code, 200)
+        hw = Homework.objects.get(session=self.session)
+        self.assertEqual((hw.id, hw.status, hw.withdrawn_at, hw.withdrawn_by), (self.hw.id, 'ASSIGNED', None, None))
+        self.assertTrue(ActivityLog.objects.filter(action='homework.assign', context__reinstated=True).exists())
+        self.assertEqual(self.submit(hw).status_code, 200)
+
+    def test_submitted_work_is_never_withdrawn(self):
+        self.assign_via_put(link='https://hw.example/2')
+        hw = Homework.objects.get(session=self.session)
+        self.assertEqual(self.submit(hw).status_code, 200)
+        # Even if the link were cleared behind the lock, the submission stays.
+        self.session.refresh_from_db()
+        self.session.homework_link = ''
+        self.session.save()
+        self.assertIsNone(sync_homework_for_session(self.session, self.mentor))
+        hw.refresh_from_db()
+        self.assertEqual((hw.status, hw.files.count()), ('SUBMITTED', 1))
 
 
 class LockTests(HomeworkTestBase):

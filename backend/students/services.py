@@ -306,7 +306,7 @@ def _homework_stats(student):
     # Homework rows only ever exist for this student's own sessions, so the
     # mentor/tutor scoping that core.querysets applies to the list endpoint is
     # already satisfied by the student filter.
-    return Homework.objects.filter(student=student).aggregate(
+    return Homework.objects.filter(student=student).exclude(status=HomeworkStatusChoices.WITHDRAWN).aggregate(
         total=Count('id'),
         assigned=Count('id', filter=Q(status=HomeworkStatusChoices.ASSIGNED)),
         submitted=Count('id', filter=Q(status=HomeworkStatusChoices.SUBMITTED)),

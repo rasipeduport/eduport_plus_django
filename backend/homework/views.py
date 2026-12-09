@@ -24,8 +24,8 @@ from exams.views import _FileDownloadBase, _forbidden, _student_persona_error
 from .models import Homework, HomeworkStatusChoices, HomeworkFile
 from .serializers import HomeworkSerializer
 from .services import (
-    KEEP_FEEDBACK, HomeworkStateError, can_grade, can_view_submission, correct_homework_score, score_homework,
-    submit_homework,
+    KEEP_FEEDBACK, HomeworkStateError, active_homework, can_grade, can_view_submission, correct_homework_score,
+    score_homework, submit_homework,
 )
 
 FEEDBACK_MAX_LENGTH = 2000
@@ -39,8 +39,10 @@ def _ctx(request):
 
 
 def _base_queryset():
+    # A WITHDRAWN homework (its assignment removed before submission) is
+    # served by no endpoint: listing, detail, submit, grading all answer 404.
     return (
-        Homework.objects
+        active_homework()
         .select_related('session', 'session__tutor', 'student', 'student__profile', 'student__mentor',
                         'student__tutor', 'assigned_by', 'scored_by')
         .prefetch_related('files', 'session__files')
@@ -67,7 +69,7 @@ class HomeworkView(APIView):
         if raw_status:
             values = [v.strip().upper() for v in raw_status.split(',') if v.strip()]
             for v in values:
-                if v not in HomeworkStatusChoices.values:
+                if v not in HomeworkStatusChoices.values or v == HomeworkStatusChoices.WITHDRAWN:
                     return Response(
                         {"error": "status must be one of assigned, submitted, scored"},
                         status=status.HTTP_400_BAD_REQUEST
@@ -129,7 +131,7 @@ class HomeworkSubmitView(APIView):
         stored = []
         try:
             with transaction.atomic():
-                homework = Homework.objects.select_for_update().filter(id=homework_id, student=student).first()
+                homework = active_homework(Homework.objects.select_for_update()).filter(id=homework_id, student=student).first()
                 if not homework:
                     return Response({"error": "Homework not found"}, status=status.HTTP_404_NOT_FOUND)
                 try:

@@ -32,6 +32,10 @@ class HomeworkStatusChoices(models.TextChoices):
     ASSIGNED = 'ASSIGNED', 'Assigned'
     SUBMITTED = 'SUBMITTED', 'Submitted'
     SCORED = 'SCORED', 'Scored'
+    # The mentor removed the assignment before the student submitted
+    # (homework.services.sync_homework_for_session). The row is kept for the
+    # record but no API serves it; re-adding homework reinstates it.
+    WITHDRAWN = 'WITHDRAWN', 'Withdrawn'
 
 
 class Homework(models.Model):
@@ -58,6 +62,11 @@ class Homework(models.Model):
         related_name='scored_homework',
     )
     scored_at = models.DateTimeField(blank=True, null=True)
+    withdrawn_at = models.DateTimeField(blank=True, null=True)
+    withdrawn_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='withdrawn_homework',
+    )
     score = models.IntegerField(
         blank=True, null=True, validators=[MinValueValidator(0), MaxValueValidator(HOMEWORK_MAX_SCORE)],
     )
