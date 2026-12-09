@@ -614,6 +614,7 @@ SCENARIOS = [
     Scenario('homework.detail.b', 'get', '/api/homework/{hw_b}/', capture=_homework),
     Scenario('homework.score.a', 'post', '/api/homework/{hw_a_sub}/score/', {'score': 8, 'max_score': 10}),
     Scenario('homework.score.b', 'post', '/api/homework/{hw_b}/score/', {'score': 8, 'max_score': 10}),
+    Scenario('homework.correct.a', 'patch', '/api/homework/{hw_a_scored}/score/', {'score': 9, 'max_score': 10}),
     Scenario('homework.submit.a', 'post', '/api/homework/{hw_a_assigned}/submit/', lambda w: {'files': [png()]}, fmt='multipart'),
     Scenario('homework.file.a_submitted', 'get', '/api/homework/files/{hwf_a_sub}/'),
     Scenario('homework.file.a_scored', 'get', '/api/homework/files/{hwf_a_scored}/'),

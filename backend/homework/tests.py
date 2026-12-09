@@ -229,7 +229,7 @@ class GradingTests(HomeworkTestBase):
         log = ActivityLog.objects.get(action='homework.score')
         self.assertEqual(log.changes['score'], {'old': None, 'new': 8})
         self.assertEqual(log.changes['feedback']['new'], 'Good')
-        self.assertEqual(self.score(hw).status_code, 409)  # terminal
+        self.assertEqual(self.score(hw).status_code, 409)  # graded once; corrections go through PATCH
 
     def test_mentor_and_other_tutor_cannot_score(self):
         hw = self.make_homework()
@@ -252,6 +252,202 @@ class GradingTests(HomeworkTestBase):
         self.student.save()
         self.assertEqual(self.score(hw, user=self.tutor).status_code, 403)
         self.assertEqual(self.score(hw, user=self.tutor2).status_code, 200)
+
+
+class ScoreLimitTests(HomeworkTestBase):
+    """Bug: any integer was accepted as a maximum (1000000000/1000000000)."""
+
+    def setUp(self):
+        super().setUp()
+        self.hw = self.make_homework()
+        self.submit(self.hw)
+
+    def test_out_of_range_grades_are_refused_and_change_nothing(self):
+        refused = [
+            ({'score': 201, 'max_score': 201}, 'Maximum cannot be more than 200'),
+            ({'score': 1000000000, 'max_score': 1000000000}, 'Maximum cannot be more than 200'),
+            # Beyond Postgres integer: refused before it can reach the column (no 500).
+            ({'score': 10 ** 10, 'max_score': 10 ** 10}, 'Maximum cannot be more than 200'),
+            ({'score': 201, 'max_score': 200}, 'Score cannot exceed the maximum'),
+            ({'score': -1, 'max_score': 10}, 'Score cannot be negative'),
+            ({'score': 0, 'max_score': 0}, 'Maximum must be greater than 0'),
+            ({'score': 0, 'max_score': -5}, 'Maximum must be greater than 0'),
+            ({'score': '1.5', 'max_score': 10}, 'Score must be a whole number'),
+            ({'score': None, 'max_score': 10}, 'A score and a maximum are required'),
+        ]
+        for payload, message in refused:
+            res = self.score(self.hw, **payload)
+            self.assertEqual((res.status_code, res.data.get('error')), (400, message), payload)
+        self.hw.refresh_from_db()
+        self.assertEqual((self.hw.status, self.hw.score, self.hw.max_score), ('SUBMITTED', None, None))
+        self.assertFalse(ActivityLog.objects.filter(action='homework.score').exists())
+
+    def test_upper_boundary_is_accepted(self):
+        res = self.score(self.hw, score=200, max_score=200)
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual((res.data['homework']['score'], res.data['homework']['max_score']), (200, 200))
+
+    def test_zero_score_is_accepted(self):
+        res = self.score(self.hw, score=0, max_score=200)
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual((res.data['homework']['score'], res.data['homework']['max_score']), (0, 200))
+
+    def test_exam_scores_keep_no_upper_limit(self):
+        from exams.services import validate_score
+        self.assertEqual(validate_score(1000, 1000), (1000, 1000))
+        with self.assertRaisesMessage(ValueError, 'Maximum cannot be more than 200'):
+            validate_score(10, 201, limit=200)
+
+    def test_model_validators_hold_the_admin_form_to_the_limit(self):
+        from django.core.exceptions import ValidationError
+        self.hw.status, self.hw.score, self.hw.max_score = 'SCORED', 201, 201
+        self.hw.scored_at = timezone.now()
+        with self.assertRaises(ValidationError) as caught:
+            self.hw.full_clean()
+        self.assertEqual(set(caught.exception.message_dict), {'score', 'max_score'})
+        self.hw.score, self.hw.max_score = 200, 200
+        self.hw.full_clean()
+
+
+class ScoreCorrectionTests(HomeworkTestBase):
+    """Bug: a saved score could not be corrected; corrections are audited."""
+
+    def setUp(self):
+        super().setUp()
+        self.hw = self.make_homework()
+        self.submit(self.hw)
+        self.assertEqual(self.score(self.hw, score=8, max_score=10, feedback='Good').status_code, 200)
+        self.hw.refresh_from_db()
+        self.scored_at = self.hw.scored_at
+
+    def correct(self, user=None, **payload):
+        self.client.force_authenticate(user=user or self.tutor)
+        body = {'score': 9, 'max_score': 12}
+        body.update(payload)
+        return self.client.patch(reverse('homework:homework-score', args=[self.hw.id]), body, format='json')
+
+    def corrections(self):
+        return ActivityLog.objects.filter(action='homework.correct_score')
+
+    def test_tutor_corrects_in_place_and_the_correction_is_logged(self):
+        res = self.correct()
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual((res.data['homework']['score'], res.data['homework']['max_score']), (9, 12))
+        self.hw.refresh_from_db()
+        self.assertEqual((self.hw.status, self.hw.score, self.hw.max_score, self.hw.feedback), ('SCORED', 9, 12, 'Good'))
+        # The original grading is kept; the correction lives in the activity log.
+        self.assertEqual((self.hw.scored_by, self.hw.scored_at), (self.tutor, self.scored_at))
+        self.assertEqual(Homework.objects.filter(session=self.session).count(), 1)
+
+        log = self.corrections().get()
+        self.assertEqual(log.changes, {'score': {'old': 8, 'new': 9}, 'max_score': {'old': 10, 'new': 12}})
+        self.assertEqual((log.entity_type, log.entity_id, log.entity_label), ('homework', str(self.hw.id), 'Real Numbers'))
+        self.assertEqual((log.actor, log.actor_email, log.actor_role, log.student), (self.tutor, 'tutor@x.com', 'TUTOR', self.student))
+        self.assertIsNotNone(log.created_at)
+        self.assertEqual(ActivityLog.objects.filter(action='homework.score').count(), 1)
+
+    def test_score_and_maximum_are_both_recorded_when_only_one_changes(self):
+        self.assertEqual(self.correct(score=10, max_score=10).status_code, 200)
+        self.assertEqual(self.corrections().get().changes,
+                         {'score': {'old': 8, 'new': 10}, 'max_score': {'old': 10, 'new': 10}})
+
+    def test_admin_corrects_and_the_log_names_the_admin(self):
+        self.assertEqual(self.correct(user=self.admin, score=5, max_score=10).status_code, 200)
+        log = self.corrections().get()
+        self.assertEqual((log.actor, log.actor_role), (self.admin, 'ADMIN'))
+        self.hw.refresh_from_db()
+        self.assertEqual((self.hw.score, self.hw.scored_by), (5, self.tutor))
+
+    def test_only_the_students_tutor_or_an_admin_may_correct(self):
+        self.assertEqual(self.correct(user=self.mentor).status_code, 403)
+        self.assertEqual(self.correct(user=self.tutor2).status_code, 403)
+        self.assertEqual(self.correct(user=self.parent).status_code, 403)
+        self.client.force_authenticate(user=None)
+        res = self.client.patch(reverse('homework:homework-score', args=[self.hw.id]), {'score': 1, 'max_score': 2}, format='json')
+        self.assertIn(res.status_code, (401, 403))
+        self.hw.refresh_from_db()
+        self.assertEqual((self.hw.score, self.hw.max_score), (8, 10))
+        self.assertFalse(self.corrections().exists())
+
+    def test_reassigned_tutor_takes_over_corrections(self):
+        self.student.tutor = self.tutor2
+        self.student.save()
+        self.assertEqual(self.correct(user=self.tutor).status_code, 403)
+        self.assertEqual(self.correct(user=self.tutor2).status_code, 200)
+
+    def test_only_scored_homework_is_corrected_and_post_never_grades_twice(self):
+        self.assertEqual(self.score(self.hw, score=1, max_score=2).status_code, 409)
+        session2 = Session.objects.create(
+            student=self.student, title='Polynomials', tutor=self.tutor,
+            start_time=self.session.start_time - timedelta(hours=3), end_time=self.session.end_time - timedelta(hours=3),
+            status=SessionStatusChoices.ATTENDED, notes_link='https://n.example/2', recording_link='https://r.example/2',
+            homework_link='https://hw.example/2',
+        )
+        other = self.make_homework(session=session2)
+        url = reverse('homework:homework-score', args=[other.id])
+        self.client.force_authenticate(user=self.tutor)
+        self.assertEqual(self.client.patch(url, {'score': 1, 'max_score': 2}, format='json').status_code, 409)  # assigned
+        self.submit(other)
+        self.client.force_authenticate(user=self.tutor)
+        self.assertEqual(self.client.patch(url, {'score': 1, 'max_score': 2}, format='json').status_code, 409)  # submitted
+        self.assertFalse(self.corrections().exists())
+
+    def test_invalid_corrections_are_refused_and_change_nothing(self):
+        for payload in ({'score': 201, 'max_score': 201}, {'score': 1000000000, 'max_score': 1000000000},
+                        {'score': 11, 'max_score': 10}, {'score': -1}, {'max_score': 0}, {'score': 1.5},
+                        {'score': None}, {'feedback': 'x' * 2001}, {'feedback': 5}):
+            self.assertEqual(self.correct(**payload).status_code, 400, payload)
+        self.hw.refresh_from_db()
+        self.assertEqual((self.hw.score, self.hw.max_score, self.hw.feedback), (8, 10, 'Good'))
+        self.assertFalse(self.corrections().exists())
+
+    def test_boundaries_0_and_200_are_accepted(self):
+        for score, max_score in ((0, 200), (200, 200), (0, 1)):
+            res = self.correct(score=score, max_score=max_score)
+            self.assertEqual(res.status_code, 200, res.data)
+            self.hw.refresh_from_db()
+            self.assertEqual((self.hw.score, self.hw.max_score), (score, max_score))
+        self.assertEqual(self.corrections().count(), 3)
+
+    def test_unchanged_correction_writes_and_logs_nothing(self):
+        updated_at = self.hw.updated_at
+        res = self.correct(score=8, max_score=10, feedback='Good')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.hw.refresh_from_db()
+        self.assertEqual(self.hw.updated_at, updated_at)
+        self.assertFalse(self.corrections().exists())
+
+    def test_feedback_absent_keeps_blank_clears_text_replaces(self):
+        self.correct()  # no feedback key
+        self.hw.refresh_from_db()
+        self.assertEqual(self.hw.feedback, 'Good')
+        self.assertNotIn('feedback', self.corrections().latest('created_at').changes)
+
+        self.correct(feedback='  Better  ')
+        self.hw.refresh_from_db()
+        self.assertEqual(self.hw.feedback, 'Better')
+        self.assertEqual(self.corrections().latest('created_at').changes['feedback'], {'old': 'Good', 'new': 'Better'})
+
+        self.correct(feedback='')
+        self.hw.refresh_from_db()
+        self.assertIsNone(self.hw.feedback)
+
+    def test_corrected_score_reaches_learn_detail_library_and_scorecard(self):
+        self.assertEqual(self.correct(score=3, max_score=12).status_code, 200)
+        self.as_student()
+        detail = self.client.get(reverse('homework:homework-detail', args=[self.hw.id])).data['homework']
+        self.assertEqual((detail['score'], detail['max_score']), (3, 12))
+        library = next(s for s in self.client.get(self.sessions_url).data['sessions'] if s['id'] == str(self.session.id))
+        self.assertEqual((library['homework']['score'], library['homework']['max_score']), (3, 12))
+        card = self.client.get(reverse('student-scorecard'), {'range': 'all'}).data
+        hw_cat = next(c for c in card['categories'] if c['category'] == 'homework')
+        self.assertEqual((hw_cat['avg'], hw_cat['count']), (25, 1))
+        self.assertEqual([(e['score'], e['max_score'], e['pct']) for e in card['recent'] if e['category'] == 'homework'], [(3, 12, 25)])
+        # Staff lists read the same row.
+        self.client.force_authenticate(user=self.tutor)
+        self.client.cookies.pop('ep-student-id', None)
+        row = next(r for r in self.client.get(self.list_url).data['homework'] if r['id'] == str(self.hw.id))
+        self.assertEqual((row['score'], row['max_score']), (3, 12))
 
 
 class VisibilityTests(HomeworkTestBase):

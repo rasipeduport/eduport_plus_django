@@ -23,7 +23,10 @@ from exams.services import discard_file_bytes, validate_upload_batch
 from exams.views import _FileDownloadBase, _forbidden, _student_persona_error
 from .models import Homework, HomeworkStatusChoices, HomeworkFile
 from .serializers import HomeworkSerializer
-from .services import HomeworkStateError, can_grade, can_view_submission, score_homework, submit_homework
+from .services import (
+    KEEP_FEEDBACK, HomeworkStateError, can_grade, can_view_submission, correct_homework_score, score_homework,
+    submit_homework,
+)
 
 FEEDBACK_MAX_LENGTH = 2000
 
@@ -151,26 +154,89 @@ class HomeworkSubmitView(APIView):
         return Response({"success": True, "homework": HomeworkSerializer(homework, context=_ctx(request)).data}, status=status.HTTP_200_OK)
 
 
+def _clean_feedback(data):
+    """The request's feedback, stripped (blank -> None), or a 400 Response."""
+    feedback = data.get("feedback")
+    if feedback is not None and not isinstance(feedback, str):
+        return Response({"error": "feedback must be text"}, status=status.HTTP_400_BAD_REQUEST)
+    feedback = (feedback or "").strip() or None
+    if feedback and len(feedback) > FEEDBACK_MAX_LENGTH:
+        return Response({"error": "Feedback is too long"}, status=status.HTTP_400_BAD_REQUEST)
+    return feedback
+
+
 class HomeworkScoreView(APIView):
-    """POST /api/homework/<id>/score/ (JSON): the student's tutor or an admin grades a submitted homework."""
+    """
+    /api/homework/<id>/score/ (JSON), for the student's tutor or an admin:
+
+    - POST grades a SUBMITTED homework (SUBMITTED -> SCORED, once);
+    - PATCH corrects the score / maximum (and optionally the feedback) of a
+      SCORED one, on the same row. Absent feedback = unchanged, blank = cleared.
+
+    Both take a whole-number score out of a maximum of at most
+    HOMEWORK_MAX_SCORE. Kept as two methods so a correction can never be
+    mistaken for a first grade racing another grader.
+    """
     permission_classes = [IsAuthenticated, HasAppPermission('accounts.score_homework')]
 
-    def post(self, request, homework_id, *args, **kwargs):
+    def _gradable(self, request, homework_id):
+        """(homework, None) for a homework the caller may grade, else (None, error Response)."""
         homework = _base_queryset().filter(id=homework_id).first()
         if not homework:
-            return Response({"error": "Homework not found"}, status=status.HTTP_404_NOT_FOUND)
+            return None, Response({"error": "Homework not found"}, status=status.HTTP_404_NOT_FOUND)
         if not can_grade(request.user, homework.student, request):
-            return _forbidden("You can only grade homework for your allocated students.")
+            return None, _forbidden("You can only grade homework for your allocated students.")
+        return homework, None
+
+    def patch(self, request, homework_id, *args, **kwargs):
+        homework, refusal = self._gradable(request, homework_id)
+        if refusal:
+            return refusal
+        if homework.status != HomeworkStatusChoices.SCORED:
+            return Response(
+                {"error": "Only a scored homework can have its score corrected"}, status=status.HTTP_409_CONFLICT
+            )
+
+        data = request.data
+        feedback = KEEP_FEEDBACK
+        if "feedback" in data:
+            feedback = _clean_feedback(data)
+            if isinstance(feedback, Response):
+                return feedback
+
+        try:
+            with transaction.atomic():
+                locked = Homework.objects.select_for_update().get(id=homework.id)
+                changes = correct_homework_score(locked, data.get("score"), data.get("max_score"), feedback)
+        except HomeworkStateError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_409_CONFLICT)
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        if changes:
+            log_activity(
+                action='homework.correct_score',
+                entity_type='homework',
+                entity_id=str(homework.id),
+                entity_label=homework.session.title,
+                student=homework.student,
+                changes=changes,
+                request=request,
+            )
+        homework = _base_queryset().get(id=homework.id)
+        return Response({"success": True, "homework": HomeworkSerializer(homework, context=_ctx(request)).data}, status=status.HTTP_200_OK)
+
+    def post(self, request, homework_id, *args, **kwargs):
+        homework, refusal = self._gradable(request, homework_id)
+        if refusal:
+            return refusal
         if homework.status != HomeworkStatusChoices.SUBMITTED:
             return Response({"error": "Only a submitted homework can be scored"}, status=status.HTTP_409_CONFLICT)
 
         data = request.data
-        feedback = data.get("feedback")
-        if feedback is not None and not isinstance(feedback, str):
-            return Response({"error": "feedback must be text"}, status=status.HTTP_400_BAD_REQUEST)
-        feedback = (feedback or "").strip() or None
-        if feedback and len(feedback) > FEEDBACK_MAX_LENGTH:
-            return Response({"error": "Feedback is too long"}, status=status.HTTP_400_BAD_REQUEST)
+        feedback = _clean_feedback(data)
+        if isinstance(feedback, Response):
+            return feedback
 
         try:
             with transaction.atomic():

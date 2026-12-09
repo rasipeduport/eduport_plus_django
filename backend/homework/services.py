@@ -9,11 +9,15 @@ from django.utils import timezone
 from activity.utils import log_activity
 from exams.services import score_entry, validate_score
 from sessions.models import SessionStatusChoices
-from .models import Homework, HomeworkStatusChoices, HomeworkFile
+from .models import HOMEWORK_MAX_SCORE, Homework, HomeworkStatusChoices, HomeworkFile
 
 
 class HomeworkStateError(Exception):
     """A transition or edit the lifecycle refuses. The view answers 409."""
+
+
+# correct_homework_score: the request did not mention feedback, so it stays.
+KEEP_FEEDBACK = object()
 
 
 # ------------------------------------------------------------ assignment
@@ -116,7 +120,7 @@ def score_homework(homework, score, max_score, feedback, actor):
     """SUBMITTED -> SCORED by the tutor or an admin. Caller holds the row lock."""
     if homework.status != HomeworkStatusChoices.SUBMITTED:
         raise HomeworkStateError('Only a submitted homework can be scored')
-    score_val, max_val = validate_score(score, max_score)
+    score_val, max_val = validate_score(score, max_score, limit=HOMEWORK_MAX_SCORE)
     assert_homework_transition(homework, HomeworkStatusChoices.SCORED)
     homework.status = HomeworkStatusChoices.SCORED
     homework.score = score_val
@@ -126,6 +130,40 @@ def score_homework(homework, score, max_score, feedback, actor):
     homework.scored_at = timezone.now()
     homework.save()
     return homework
+
+
+def correct_homework_score(homework, score, max_score, feedback=KEEP_FEEDBACK):
+    """
+    Correct the result of a SCORED homework in place (same row, status stays
+    SCORED). Caller holds the row lock. ``feedback``: KEEP_FEEDBACK leaves it
+    as it is, None or text replaces it.
+
+    ``scored_by`` / ``scored_at`` keep recording the original grading, so the
+    scorecard keeps the entry where it was; who corrected what, and when, is
+    the ``homework.correct_score`` activity entry the caller writes from the
+    returned changes. Returns that changes dict -- the previous and new score
+    and maximum always, the feedback only when it changed -- or {} when the
+    request changes nothing (no write, nothing to log).
+    """
+    if homework.status != HomeworkStatusChoices.SCORED:
+        raise HomeworkStateError('Only a scored homework can have its score corrected')
+    score_val, max_val = validate_score(score, max_score, limit=HOMEWORK_MAX_SCORE)
+    new_feedback = homework.feedback if feedback is KEEP_FEEDBACK else (feedback or None)
+
+    if (score_val, max_val, new_feedback) == (homework.score, homework.max_score, homework.feedback):
+        return {}
+    changes = {
+        'score': {'old': homework.score, 'new': score_val},
+        'max_score': {'old': homework.max_score, 'new': max_val},
+    }
+    if new_feedback != homework.feedback:
+        changes['feedback'] = {'old': homework.feedback, 'new': new_feedback}
+
+    homework.score = score_val
+    homework.max_score = max_val
+    homework.feedback = new_feedback
+    homework.save(update_fields=['score', 'max_score', 'feedback', 'updated_at'])
+    return changes
 
 
 # ------------------------------------------------------------ permissions
