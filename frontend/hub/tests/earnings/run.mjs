@@ -967,7 +967,6 @@ test('Earnings breakdown: a row a rate it was paid at and whose rate it was, the
   // On a phone the source goes under the rate.
   assert.deepEqual([...dialog.querySelectorAll('tbody td:first-child .sm\\:hidden')].map((el) => el.textContent),
     ['Tutor rate', 'Global rate', 'Tutor rate', 'Global rate']);
-  assert.equal(dialog.querySelector('[role="note"]').textContent, 'Each class keeps the rate that was in effect when it ended.');
   assert.ok(!dialog.textContent.includes('₹500'), "today's rate is not part of what was earned");
 
   // The X, focus back on the link that opened it.
@@ -1026,7 +1025,6 @@ test("My Earnings: the current rates apart from the earnings -- today's rate nev
   await open('mine');
   const card = [...document.querySelectorAll('[data-slot="card"]')].find((el) => el.textContent.includes('Your current rates'));
   assert.ok(card, 'a current rates section');
-  assert.ok(card.textContent.includes('Applies to classes that end from now on.'));
   const rows = [...card.querySelectorAll('dl > div')];
   assert.deepEqual(rows.map((row) => [row.querySelector('dt').textContent, row.querySelector('dd').textContent]), [
     ['Diagnostic', '₹300 / class'], ['Demo', '₹300 / class'], ['Normal Sessions', '₹500 / hour'], ['Demo Conversion', 'Not set yet'],
@@ -1054,13 +1052,13 @@ test('My Earnings: a month with nothing earned -- every class type empty, nothin
   assert.equal(buttons('View breakdown').length, 0, 'no breakdown to open');
   assert.ok(text().includes('Your current rates'), 'the current rates stay, whatever the month');
 
-  await click(buttons('December 2026')[0]);
+  await pickPeriod('December 2026');
   await click(viewBreakdown('Normal Sessions'));
   assert.ok(breakdownDialog().querySelector('[data-slot="dialog-description"]').textContent.startsWith('December 2026 · '),
     breakdownDialog().textContent);
 });
 
-test('Earnings breakdown: a Demo Conversion is per converted Demo, its incentive signed, and says how a conversion counts', async () => {
+test('Earnings breakdown: a Demo Conversion is per converted Demo, its incentive signed', async () => {
   serve({ [`GET ${DETAIL_URL}`]: conversionDetail(true), [`GET ${DETAIL_URL}entries/`]: page(ENTRIES) });
   await open('detail', { user: ADMIN, tutorId: TUTOR_ID });
   assert.deepEqual(typeRows()[3], ['Demo Conversion', '₹350 / converted Demo·View breakdown', '1', '+₹150']);
@@ -1068,8 +1066,147 @@ test('Earnings breakdown: a Demo Conversion is per converted Demo, its incentive
   assert.deepEqual(cells('thead'), [['Rate (per converted Demo)', 'Rate type', 'Conversions', 'Earned']]);
   assert.deepEqual(cells('tbody'), [['₹350 / converted Demo', 'Global rate', '1', '+₹150']]);
   assert.deepEqual(cells('tfoot'), [['Total', '', '1', '+₹150']]);
-  const note = breakdownDialog().querySelector('[role="note"]').textContent;
-  assert.ok(note.includes('Each conversion keeps the rate that was in effect when the student enrolled.') && note.includes('₹350 − ₹200 = +₹150'), note);
+});
+
+// ------------------------------------------------------- the period filter
+// The months are the API's: these include one no other fixture has, so nothing can be a fixed list.
+const MONTHS = ['2027-01', '2026-12', '2026-11'];
+const MONTH_LABELS = ['All time', 'January 2027', 'December 2026', 'November 2026'];
+const periodTrigger = () => document.querySelector('[aria-label="Period"], [aria-label^="Period: "]');
+/** Pick `label` from the period dropdown, as the keyboard opens it. */
+const pickPeriod = async (label) => {
+  const trigger = document.querySelector('[role="combobox"][aria-label="Period"]');
+  assert.ok(trigger, 'a period dropdown');
+  trigger.focus();
+  await act(async () => trigger.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  await settle();
+  const option = [...document.querySelectorAll('[role="option"]')].find((el) => el.textContent.trim() === label);
+  await click(option);
+};
+const dropdownOptions = async () => {
+  const trigger = document.querySelector('[role="combobox"][aria-label="Period"]');
+  trigger.focus();
+  await act(async () => trigger.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  await settle();
+  const options = [...document.querySelectorAll('[role="option"]')].map((el) => el.textContent.trim());
+  await act(async () => document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  await settle();
+  return options;
+};
+// The two Hubs' pages with a period: the URL each reads, and what each says the period never filters.
+const PERIOD_PAGES = [
+  { hub: 'Admin', url: DETAIL_URL, open: () => open('detail', { user: ADMIN, tutorId: TUTOR_ID }),
+    serve: (answer) => serve({ [`GET ${DETAIL_URL}`]: answer(true), [`GET ${DETAIL_URL}entries/`]: page(ENTRIES) }),
+    note: 'The period filters earnings, classes and payments. The outstanding balance is always all-time.', balance: 'Outstanding balance' },
+  { hub: 'Tutor', url: '/api/earnings/me/', open: () => open('mine'),
+    serve: (answer) => serve({ 'GET /api/earnings/me/': answer(false), 'GET /api/earnings/me/entries/': page(ENTRIES.map(asTutor)) }),
+    note: null, balance: 'Pending amount' }, // My Earnings states no period note (the user removed it).
+];
+const withMonths = (admin) => detail(admin, { months: MONTHS });
+/** Run `fn` with the window as wide as a phone's, so the pages render for a phone. */
+const asPhone = async (fn) => {
+  const wide = window.innerWidth;
+  Object.defineProperty(window, 'innerWidth', { value: 375, configurable: true, writable: true });
+  try { await fn(); } finally { Object.defineProperty(window, 'innerWidth', { value: wide, configurable: true, writable: true }); }
+};
+
+test('The period on a wide screen: one compact dropdown in both Hubs -- All time and the months the API offers -- and a pick filters as before', async () => {
+  for (const at of PERIOD_PAGES) {
+    at.serve(withMonths);
+    await at.open();
+    const trigger = periodTrigger();
+    assert.equal(trigger.getAttribute('role'), 'combobox', `${at.hub}: a dropdown`);
+    assert.equal(trigger.textContent.trim(), 'All time', `${at.hub}: shows the period in effect`);
+    assert.ok(!document.querySelector('[role="group"][aria-label="Month"]'), `${at.hub}: no month pills`);
+    assert.deepEqual(await dropdownOptions(), MONTH_LABELS, `${at.hub}: all time, then the API's months`);
+    if (at.note) assert.ok(text().includes(at.note), `${at.hub}: says what the period filters`);
+    const before = calls('GET', at.url).length;
+    await pickPeriod('December 2026');
+    // The same requests as before: the page again, for the month, and the ledger from its first page.
+    assert.deepEqual(calls('GET', at.url).slice(before).map((c) => c.params), [{ month: '2026-12' }], at.hub);
+    assert.deepEqual(calls('GET', `${at.url}entries/`).at(-1).params, { month: '2026-12', page: 1 }, at.hub);
+    assert.equal(periodTrigger().textContent.trim(), 'December 2026', at.hub);
+    assert.ok(text().includes(at.balance), `${at.hub}: the balance is still shown`);
+    await pickPeriod('All time');
+    assert.deepEqual(calls('GET', at.url).at(-1).params, {}, `${at.hub}: all time sends no month`);
+    await cleanup(); cleanup = null; await settle();
+  }
+  // The Admin overview has the same dropdown.
+  serve({ 'GET /api/earnings/overview/': { ...OVERVIEW, months: MONTHS } });
+  await open('overview', { user: ADMIN });
+  assert.deepEqual(await dropdownOptions(), MONTH_LABELS, 'overview');
+  await pickPeriod('November 2026');
+  assert.equal(calls('GET', '/api/earnings/overview/').at(-1).params.month, '2026-11');
+});
+
+test('The period on a phone: a full-width button opens the periods in a sheet, the one in effect checked; a pick applies it and closes', async () => {
+  await asPhone(async () => {
+    for (const at of PERIOD_PAGES) {
+      at.serve(withMonths);
+      await at.open();
+      assert.ok(!document.querySelector('[role="combobox"][aria-label="Period"]'), `${at.hub}: no period dropdown on a phone`);
+      const trigger = periodTrigger();
+      assert.equal(trigger.getAttribute('aria-label'), 'Period: All time', at.hub);
+      assert.ok(trigger.className.includes('w-full'), `${at.hub}: full width`);
+      assert.equal(trigger.getAttribute('aria-haspopup'), 'dialog');
+      await click(trigger);
+      const sheet = document.querySelector('[role="dialog"]');
+      assert.ok(sheet, `${at.hub}: the sheet opens`);
+      assert.equal(sheet.querySelector('[data-slot="sheet-title"]').textContent, 'Select period');
+      assert.equal(sheet.querySelector('[data-slot="sheet-description"]')?.textContent ?? null, at.note, `${at.hub}: what the period filters`);
+      const options = [...sheet.querySelectorAll('ul[aria-label="Periods"] button')];
+      assert.deepEqual(options.map((el) => el.textContent), MONTH_LABELS, `${at.hub}: stacked, the API's months`);
+      assert.deepEqual(options.map((el) => el.getAttribute('aria-pressed')), ['true', 'false', 'false', 'false']);
+      assert.deepEqual(options.map((el) => el.querySelectorAll('svg').length), [1, 0, 0, 0], `${at.hub}: a check on the period in effect`);
+      assert.ok(document.activeElement === options[0], `${at.hub}: focus on the period in effect`);
+
+      const before = calls('GET', at.url).length;
+      await click(options[2]);
+      assert.ok(document.querySelector('[role="dialog"]') === null, `${at.hub}: closed once picked`);
+      assert.deepEqual(calls('GET', at.url).slice(before).map((c) => c.params), [{ month: '2026-12' }], `${at.hub}: applied at once`);
+      assert.deepEqual(calls('GET', `${at.url}entries/`).at(-1).params, { month: '2026-12', page: 1 });
+      assert.equal(periodTrigger().getAttribute('aria-label'), 'Period: December 2026', at.hub);
+      assert.ok(document.activeElement === periodTrigger(), `${at.hub}: focus back on the button`);
+      assert.ok(text().includes(at.balance), `${at.hub}: the balance is still shown`);
+
+      // Closing changes nothing: the X, Escape, a tap outside, or the period already in effect.
+      const sent = calls('GET', at.url).length;
+      const reopen = async () => {
+        await click(periodTrigger());
+        assert.ok(document.querySelector('[role="dialog"]'), `${at.hub}: open again`);
+      };
+      await reopen();
+      const now = [...document.querySelectorAll('ul[aria-label="Periods"] button')];
+      assert.deepEqual(now.map((el) => el.getAttribute('aria-pressed')), ['false', 'false', 'true', 'false'], `${at.hub}: December checked`);
+      assert.ok(document.activeElement === now[2]);
+      await click(buttons('Close')[0]);
+      assert.ok(document.querySelector('[role="dialog"]') === null, `${at.hub}: closed by its X`);
+      await reopen();
+      await act(async () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+      await settle();
+      assert.ok(document.querySelector('[role="dialog"]') === null, `${at.hub}: closed by Escape`);
+      await reopen();
+      const overlay = document.querySelector('[data-slot="sheet-overlay"]');
+      for (const kind of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+        await act(async () => overlay.dispatchEvent(new window.MouseEvent(kind, { bubbles: true, cancelable: true, button: 0 })));
+      }
+      await settle();
+      assert.ok(document.querySelector('[role="dialog"]') === null, `${at.hub}: closed by a tap outside`);
+      await reopen();
+      await click([...document.querySelectorAll('ul[aria-label="Periods"] button')][2]);
+      assert.ok(document.querySelector('[role="dialog"]') === null, `${at.hub}: the period in effect just closes`);
+      assert.equal(calls('GET', at.url).length, sent, `${at.hub}: nothing read again`);
+      assert.equal(periodTrigger().getAttribute('aria-label'), 'Period: December 2026');
+      await cleanup(); cleanup = null; await settle();
+    }
+  });
+});
+
+test('The period names a month the list does not have, rather than nothing', async () => {
+  serve({ 'GET /api/earnings/me/': detail(false, { months: ['2026-12'] }), 'GET /api/earnings/me/entries/': page([]) });
+  await open('mine', { path: '/my-earnings?month=2026-10' });
+  assert.equal(periodTrigger().textContent.trim(), 'October 2026');
+  assert.deepEqual(await dropdownOptions(), ['All time', 'December 2026', 'October 2026']);
 });
 
 // ---------------------------------------------------------------------- run

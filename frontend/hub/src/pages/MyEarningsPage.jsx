@@ -17,31 +17,10 @@ import {
   PaymentsCard,
   SyncNote,
 } from '@/components/earnings/parts';
-import { cn } from '@/lib/utils';
+import { PeriodFilter } from '@/components/earnings/period-filter';
 
-/** The period as chips: all time, or one month since the activation. */
-function MonthChips({ months, value, onChange }) {
-  const chip = (key, label, active) => (
-    <button
-      key={key}
-      type="button"
-      aria-pressed={active}
-      onClick={() => onChange(key)}
-      className={cn(
-        'h-9 rounded-full border px-3.5 text-sm transition-colors',
-        active ? 'bg-foreground text-background border-foreground font-medium' : 'bg-card hover:bg-muted'
-      )}
-    >
-      {label}
-    </button>
-  );
-  return (
-    <div role="group" aria-label="Month" className="flex flex-wrap items-center gap-2">
-      {chip('', 'All time', !value)}
-      {(months || []).map((month) => chip(month, monthLabel(month), value === month))}
-    </div>
-  );
-}
+// What the period filters -- and what it never does.
+const PERIOD_NOTE = '';
 
 /**
  * My Earnings, the Tutor Hub's: the signed-in tutor's own earnings for the
@@ -121,10 +100,6 @@ export default function MyEarningsPage() {
             Your earnings appear here once rates are set. The classes you complete are already counted.
           </p>
         ) : null}
-        <MonthChips months={data.months} value={month} onChange={pickMonth} />
-        <p className="text-muted-foreground -mt-2 text-xs">
-          A month filters what you earned and were paid. Pending is always your full balance.
-        </p>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <Tile icon={WalletIcon} tone="info" label="Total earned" value={formatInr(summary.earned)} hint={countsLine(summary)} />
@@ -201,6 +176,17 @@ export default function MyEarningsPage() {
             What you have earned for the classes you completed, counted from the activation, and the payments Admin
             has recorded for you. In Indian rupees.
           </>
+        }
+        // The period in the top right corner, beside the title; under it on a phone, full width.
+        className="md:flex-nowrap"
+        actionsClassName="w-full md:w-auto md:shrink-0"
+        actions={
+          data ? (
+            <div className="flex w-full flex-col gap-1.5 md:w-auto md:items-end">
+              <PeriodFilter months={data.months} value={month} onChange={pickMonth} note={PERIOD_NOTE} />
+              {PERIOD_NOTE ? <p className="text-muted-foreground text-xs md:max-w-72 md:text-right">{PERIOD_NOTE}</p> : null}
+            </div>
+          ) : null
         }
       />
       {content}

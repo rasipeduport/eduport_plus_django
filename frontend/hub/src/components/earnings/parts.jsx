@@ -59,19 +59,6 @@ export function BalanceBadge({ state, outstanding }) {
   return <Badge variant={variant}>{balanceLabel(state, outstanding)}</Badge>;
 }
 
-/** The period: every month since the activation, or one (`value` "YYYY-MM", '' for all time). */
-export function MonthFilter({ months, value, onChange }) {
-  return (
-    <FilterSelect
-      label="Period"
-      placeholder="All time"
-      value={value}
-      onChange={onChange}
-      options={(months || []).map((month) => ({ value: month, label: monthLabel(month) }))}
-    />
-  );
-}
-
 /** When the sync last ran: earnings appear within 10 minutes of a class counting. */
 export function SyncNote({ lastSync, className }) {
   return (

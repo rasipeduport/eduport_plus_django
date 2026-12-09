@@ -38,7 +38,6 @@ import { AccessDeniedState, ErrorState, Notice } from '@/components/page/states'
 import {
   BreakdownCard,
   LedgerCard,
-  MonthFilter,
   MonthsCard,
   NotCountedCard,
   PaymentsCard,
@@ -54,6 +53,10 @@ import {
   TutorRatesDialog,
   VoidPaymentDialog,
 } from '@/components/earnings/dialogs';
+import { PeriodFilter } from '@/components/earnings/period-filter';
+
+// What the period filters -- and what it never does.
+const PERIOD_NOTE = '';
 
 /** The tutor's rates in effect, each with where it comes from, and a way to their rate history (`onHistory`). */
 function RatesPanel({ data, onEdit, onHistory, historyRef }) {
@@ -213,10 +216,8 @@ export default function TutorEarningsDetailPage({ user }) {
         ) : null}
 
         <div className="flex flex-wrap items-center gap-3">
-          <MonthFilter months={data.months} value={month} onChange={pickMonth} />
-          <p className="text-muted-foreground text-xs">
-            The period filters earnings, classes and payments. The outstanding balance is always all-time.
-          </p>
+          <PeriodFilter months={data.months} value={month} onChange={pickMonth} note={PERIOD_NOTE} />
+          <p className="text-muted-foreground text-xs">{PERIOD_NOTE}</p>
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
