@@ -249,10 +249,16 @@ class ChapterExamLifecycleTests(ExamTestBase):
         exam = self.make_completed_exam()
         self.client.force_authenticate(user=self.admin)
         for payload in ({'score': '-1', 'max_score': '10'}, {'score': '1', 'max_score': '0'},
-                        {'score': '11', 'max_score': '10'}, {'score': '1.5', 'max_score': '10'}, {'score': '1'}):
+                        {'score': '11', 'max_score': '10'}, {'score': '1.5', 'max_score': '10'}, {'score': '1'},
+                        {'score': '201', 'max_score': '201'}, {'score': '201', 'max_score': '200'}):
             self.assertEqual(self.client.post(self.result_url(exam), payload, format='multipart').status_code, 400, payload)
         self.assertEqual(self.client.post(self.result_url(exam), {'score': '0', 'max_score': '10'}, format='multipart').status_code, 200)
         self.assertEqual(self.client.post(self.result_url(exam), {'score': '10', 'max_score': '10'}, format='multipart').status_code, 200)
+        # The 200 limit holds for edits of a recorded result too.
+        self.assertEqual(self.client.post(self.result_url(exam), {'score': '200', 'max_score': '200'}, format='multipart').status_code, 200)
+        self.assertEqual(self.client.post(self.result_url(exam), {'score': '1', 'max_score': '201'}, format='multipart').status_code, 400)
+        exam.refresh_from_db()
+        self.assertEqual((exam.score, exam.max_score), (200, 200))
 
     def test_recording_link_must_be_https(self):
         exam = self.make_completed_exam()
@@ -546,6 +552,7 @@ class AdditionalExamTests(ExamTestBase):
         # mentor scores
         self.client.force_authenticate(user=self.mentor)
         self.assertEqual(self.client.post(score_url, {'score': 3, 'max_score': 2}, format='json').status_code, 400)
+        self.assertEqual(self.client.post(score_url, {'score': 201, 'max_score': 201}, format='json').status_code, 400)
         res = self.client.post(score_url, {'score': 2, 'max_score': 2, 'feedback': ' Great '}, format='json')
         self.assertEqual(res.status_code, 200, res.data)
         exam.refresh_from_db()

@@ -8,7 +8,7 @@ import { Label } from '@/components/ui/label';
 import { Separator } from '@/components/ui/separator';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import api from '@/lib/api';
-import { ADDITIONAL_STATUS_VARIANT, additionalExamStatusLabel, isScoreValid } from '@/lib/exam-status';
+import { ADDITIONAL_STATUS_VARIANT, EXAM_MAX_SCORE, additionalExamStatusLabel, examScoreProblem, isScoreValid } from '@/lib/exam-status';
 import { ResultCell } from './result-cell';
 
 import { FileGallery } from './file-gallery';
@@ -57,7 +57,7 @@ export function AdditionalExamGradeSheet({ examId, open, onOpenChange, onSaved }
   const handleScore = async (e) => {
     e.preventDefault();
     if (!scoreValid) {
-      setError('Enter a valid score between 0 and the maximum.');
+      setError(examScoreProblem(score, maxScore));
       return;
     }
     setPending(true);
@@ -125,11 +125,11 @@ export function AdditionalExamGradeSheet({ examId, open, onOpenChange, onSaved }
                 <form id="score-additional-exam" onSubmit={handleScore} className="flex flex-col gap-3">
                   <Label>Score</Label>
                   <div className="grid grid-cols-2 gap-3">
-                    <Input type="number" min={0} step={1} inputMode="numeric" placeholder="Score" value={score} onChange={(e) => setScore(e.target.value)} disabled={pending} aria-label="Score" />
-                    <Input type="number" min={1} step={1} inputMode="numeric" placeholder="Out of" value={maxScore} onChange={(e) => setMaxScore(e.target.value)} disabled={pending} aria-label="Maximum" />
+                    <Input type="number" min={0} max={EXAM_MAX_SCORE} step={1} inputMode="numeric" placeholder="Score" value={score} onChange={(e) => setScore(e.target.value)} disabled={pending} aria-label="Score" />
+                    <Input type="number" min={1} max={EXAM_MAX_SCORE} step={1} inputMode="numeric" placeholder="Out of" value={maxScore} onChange={(e) => setMaxScore(e.target.value)} disabled={pending} aria-label="Maximum" />
                   </div>
                   {!scoreValid && (score !== '' || maxScore !== '') && (
-                    <p className="text-destructive text-xs">Enter a valid score between 0 and the maximum.</p>
+                    <p className="text-destructive text-xs">{examScoreProblem(score, maxScore)}</p>
                   )}
                   <Label htmlFor="additional-feedback">Feedback (optional)</Label>
                   <textarea

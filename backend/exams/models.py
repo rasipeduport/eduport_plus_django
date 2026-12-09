@@ -23,6 +23,7 @@ are kept as CheckConstraints so an illegal row can never be persisted.
 """
 import uuid
 from django.conf import settings
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import F, Q
 from django.db.models.signals import post_delete
@@ -31,6 +32,12 @@ from django.urls import reverse
 from django.utils import timezone
 
 from students.models import Student
+
+# The largest "out of" a chapter or additional exam may be marked on, as
+# for homework (homework.models.HOMEWORK_MAX_SCORE): 0 <= score <= max <= this.
+# The score views enforce it (validate_score's limit); the field validators
+# hold the Django admin form to it too.
+EXAM_MAX_SCORE = 200
 
 
 class ExamStatusChoices(models.TextChoices):
@@ -76,8 +83,12 @@ class Exam(models.Model):
         default=ExamStatusChoices.SCHEDULED,
         db_index=True
     )
-    score = models.IntegerField(blank=True, null=True)
-    max_score = models.IntegerField(blank=True, null=True)
+    score = models.IntegerField(
+        blank=True, null=True, validators=[MinValueValidator(0), MaxValueValidator(EXAM_MAX_SCORE)],
+    )
+    max_score = models.IntegerField(
+        blank=True, null=True, validators=[MinValueValidator(1), MaxValueValidator(EXAM_MAX_SCORE)],
+    )
     recording_link = models.TextField(blank=True, null=True)
     cancellation_reason = models.TextField(blank=True, null=True)
     # Start Exam / Mark as Completed (exams.lifecycle): when, and by whom. Exams
@@ -176,8 +187,12 @@ class AdditionalExam(models.Model):
         related_name='scored_additional_exams'
     )
     scored_at = models.DateTimeField(blank=True, null=True)
-    score = models.IntegerField(blank=True, null=True)
-    max_score = models.IntegerField(blank=True, null=True)
+    score = models.IntegerField(
+        blank=True, null=True, validators=[MinValueValidator(0), MaxValueValidator(EXAM_MAX_SCORE)],
+    )
+    max_score = models.IntegerField(
+        blank=True, null=True, validators=[MinValueValidator(1), MaxValueValidator(EXAM_MAX_SCORE)],
+    )
     feedback = models.TextField(blank=True, null=True)
     created_at = models.DateTimeField(default=timezone.now, editable=False)
     updated_at = models.DateTimeField(auto_now=True)

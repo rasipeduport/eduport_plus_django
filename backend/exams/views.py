@@ -30,6 +30,7 @@ from core.students import get_account_students, get_usable_students, resolve_sel
 from core.pagination import paginate_list, paginate_queryset
 from sessions.views import SessionFileDownloadView
 from .models import (
+    EXAM_MAX_SCORE,
     Exam,
     ExamStatusChoices,
     ExamFile,
@@ -427,7 +428,7 @@ class ExamResultView(APIView):
 
         data = request.data
         try:
-            score, max_score = validate_score(data.get("score"), data.get("max_score"))
+            score, max_score = validate_score(data.get("score"), data.get("max_score"), limit=EXAM_MAX_SCORE)
         except ValueError as exc:
             return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -806,7 +807,7 @@ class AdditionalExamScoreView(APIView):
 
         data = request.data
         try:
-            score, max_score = validate_score(data.get("score"), data.get("max_score"))
+            score, max_score = validate_score(data.get("score"), data.get("max_score"), limit=EXAM_MAX_SCORE)
         except ValueError as exc:
             return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         feedback = data.get("feedback")

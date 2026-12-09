@@ -69,6 +69,8 @@ export const ACTION_LABELS = {
   'homework.assign': 'Homework assigned',
   'homework.submit': 'Homework submitted',
   'homework.score': 'Homework scored',
+  'homework.correct_score': 'Homework score corrected',
+  'homework.withdraw': 'Homework withdrawn',
   'invitation.create': 'Invitation sent',
   'invitation.update_email': 'Invitation email changed',
   'invitation.withdraw': 'Invitation withdrawn',
@@ -370,13 +372,22 @@ export function describeActivity(row) {
       return s ? `Changed the score from ${formatValue(s.old)} to ${formatValue(s.new)}` : 'Updated the exam result';
     }
     case 'homework.assign':
-      return 'Assigned homework';
+      return row.context?.reinstated ? 'Reinstated the homework (its assignment was added again)' : 'Assigned homework';
+    case 'homework.withdraw':
+      return 'Withdrew the homework — its assignment was removed before the student submitted';
     case 'homework.submit':
       return 'Submitted homework';
     case 'homework.score': {
       const s = c.score?.new;
       const m = c.max_score?.new;
       return s != null && m != null ? `Scored homework ${s}/${m}` : 'Scored homework';
+    }
+    case 'homework.correct_score': {
+      const s = c.score;
+      const m = c.max_score;
+      return s && m
+        ? `Corrected the homework score from ${formatValue(s.old)}/${formatValue(m.old)} to ${formatValue(s.new)}/${formatValue(m.new)}`
+        : 'Corrected the homework score';
     }
     case 'additional_exam.create':
       return 'Assigned an additional exam';

@@ -9,13 +9,15 @@ import { Separator } from '@/components/ui/separator';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { FileGallery } from '@/components/exams/file-gallery';
 import api from '@/lib/api';
-import { isScoreValid, formatBytes } from '@/lib/exam-status';
-import { HOMEWORK_STATUS_VARIANT, homeworkBadgeLabel } from '@/lib/homework-status';
+import { formatBytes } from '@/lib/exam-status';
+import { HOMEWORK_MAX_SCORE, HOMEWORK_STATUS_VARIANT, homeworkBadgeLabel, homeworkScoreProblem } from '@/lib/homework-status';
 
 /**
  * Homework review / grade drawer (the Hub's GradeSheet): the assignment the
  * mentor set on the session, the student's submission, and the score form --
- * which only a tutor (or admin) gets, while the homework is submitted.
+ * which only a grader (the student's tutor, or an admin) gets: to grade a
+ * submitted homework (POST .../score/), and, once scored, to correct that
+ * grade with Edit score (PATCH .../score/, same row, logged as a correction).
  */
 export function HomeworkGradeSheet({ homeworkId, open, onOpenChange, onSaved, canScore = false }) {
   const [hw, setHw] = useState(null);
@@ -25,12 +27,15 @@ export function HomeworkGradeSheet({ homeworkId, open, onOpenChange, onSaved, ca
   const [feedback, setFeedback] = useState('');
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
+  // Correcting a scored homework's grade (Edit score).
+  const [editing, setEditing] = useState(false);
 
   useEffect(() => {
     if (!open || !homeworkId) return;
     let cancelled = false;
     setLoading(true);
     setError('');
+    setEditing(false);
     setScore('');
     setMaxScore('');
     setFeedback('');
@@ -51,28 +56,59 @@ export function HomeworkGradeSheet({ homeworkId, open, onOpenChange, onSaved, ca
   }, [open, homeworkId]);
 
   const status = (hw?.status || '').toLowerCase();
-  const scoreValid = isScoreValid(score, maxScore);
+  const correcting = canScore && status === 'scored' && editing;
+  const grading = canScore && (status === 'submitted' || correcting);
+  const problem = homeworkScoreProblem(score, maxScore);
+  const scoreValid = problem === null;
+  // A correction that changes nothing is not offered for saving.
+  const unchanged =
+    correcting &&
+    Number(score) === hw.score &&
+    Number(maxScore) === hw.max_score &&
+    feedback.trim() === (hw.feedback || '');
   const assignment = hw?.assignment || {};
   const assignmentUrl = (assignment.url || '').trim();
+
+  const startEditing = () => {
+    setScore(String(hw.score ?? ''));
+    setMaxScore(String(hw.max_score ?? ''));
+    setFeedback(hw.feedback || '');
+    setError('');
+    setEditing(true);
+  };
+
+  const cancelEditing = () => {
+    setEditing(false);
+    setError('');
+  };
 
   const handleScore = async (e) => {
     e.preventDefault();
     if (!scoreValid) {
-      setError('Enter a valid score between 0 and the maximum.');
+      setError(problem);
       return;
     }
     setPending(true);
     setError('');
     try {
-      const res = await api.post(`/api/homework/${hw.id}/score/`, {
-        score: Number(score),
-        max_score: Number(maxScore),
-        feedback: feedback.trim() || undefined,
-      });
+      const res = correcting
+        ? // Feedback always sent: the field is prefilled, so blank means cleared on purpose.
+          await api.patch(`/api/homework/${hw.id}/score/`, {
+            score: Number(score),
+            max_score: Number(maxScore),
+            feedback: feedback.trim(),
+          })
+        : await api.post(`/api/homework/${hw.id}/score/`, {
+            score: Number(score),
+            max_score: Number(maxScore),
+            feedback: feedback.trim() || undefined,
+          });
       setHw(res.data.homework);
+      setEditing(false);
       onSaved?.();
     } catch (err) {
-      setError(err.response?.data?.error || err.response?.data?.message || 'Failed to score the homework.');
+      const fallback = correcting ? 'Failed to update the score.' : 'Failed to score the homework.';
+      setError(err.response?.data?.error || err.response?.data?.message || fallback);
     } finally {
       setPending(false);
     }
@@ -150,15 +186,17 @@ export function HomeworkGradeSheet({ homeworkId, open, onOpenChange, onSaved, ca
 
               {status === 'submitted' && !canScore && <p className="text-muted-foreground text-sm">Awaiting tutor review.</p>}
 
-              {status === 'submitted' && canScore && (
+              {grading && (
                 <form id="score-homework" onSubmit={handleScore} className="flex flex-col gap-3">
-                  <Label>Score</Label>
+                  <Label>{correcting ? 'Correct the score' : 'Score'}</Label>
                   <div className="grid grid-cols-2 gap-3">
-                    <Input type="number" min={0} step={1} inputMode="numeric" placeholder="Score" value={score} onChange={(e) => setScore(e.target.value)} disabled={pending} aria-label="Score" />
-                    <Input type="number" min={1} step={1} inputMode="numeric" placeholder="Out of" value={maxScore} onChange={(e) => setMaxScore(e.target.value)} disabled={pending} aria-label="Maximum" />
+                    <Input type="number" min={0} max={HOMEWORK_MAX_SCORE} step={1} inputMode="numeric" placeholder="Score" value={score} onChange={(e) => setScore(e.target.value)} disabled={pending} aria-label="Score" />
+                    <Input type="number" min={1} max={HOMEWORK_MAX_SCORE} step={1} inputMode="numeric" placeholder="Out of" value={maxScore} onChange={(e) => setMaxScore(e.target.value)} disabled={pending} aria-label="Maximum" />
                   </div>
-                  {!scoreValid && (score !== '' || maxScore !== '') && (
-                    <p className="text-destructive text-xs">Enter a valid score between 0 and the maximum.</p>
+                  {!scoreValid && (score !== '' || maxScore !== '') ? (
+                    <p className="text-destructive text-xs" data-testid="score-problem">{problem}</p>
+                  ) : (
+                    <p className="text-muted-foreground text-xs">Whole numbers, out of at most {HOMEWORK_MAX_SCORE}.</p>
                   )}
                   <Label htmlFor="homework-feedback">Feedback (optional)</Label>
                   <textarea
@@ -173,7 +211,7 @@ export function HomeworkGradeSheet({ homeworkId, open, onOpenChange, onSaved, ca
                 </form>
               )}
 
-              {status === 'scored' && (
+              {status === 'scored' && !correcting && (
                 <section className="flex flex-col gap-2">
                   <Label>Result</Label>
                   <p className="text-2xl font-semibold tabular-nums">
@@ -195,12 +233,23 @@ export function HomeworkGradeSheet({ homeworkId, open, onOpenChange, onSaved, ca
         </div>
 
         <div className="mt-auto flex gap-2 border-t px-4 py-3">
-          <Button type="button" variant="outline" className="flex-1" onClick={() => onOpenChange(false)} disabled={pending}>
-            Close
+          <Button
+            type="button"
+            variant="outline"
+            className="flex-1"
+            onClick={correcting ? cancelEditing : () => onOpenChange(false)}
+            disabled={pending}
+          >
+            {correcting ? 'Cancel' : 'Close'}
           </Button>
-          {status === 'submitted' && canScore && (
-            <Button type="submit" form="score-homework" className="flex-1" disabled={pending || !scoreValid}>
-              {pending ? 'Saving…' : 'Save Score'}
+          {grading && (
+            <Button type="submit" form="score-homework" className="flex-1" disabled={pending || !scoreValid || unchanged}>
+              {pending ? 'Saving…' : correcting ? 'Save changes' : 'Save Score'}
+            </Button>
+          )}
+          {status === 'scored' && canScore && !correcting && hw && !loading && (
+            <Button type="button" className="flex-1" onClick={startEditing}>
+              Edit score
             </Button>
           )}
         </div>

@@ -244,6 +244,9 @@ class StudentDashboardView(APIView):
             "mentor_phone": student.mentor.mobile_number if student.mentor else None,
             "tutor": student.tutor.full_name if student.tutor else None,
             "quota": student.total_class_quota,
+            # Purchased / used / remaining hours: the Hub profile's quota card
+            # (students.services.quota_stats), so the student sees the same numbers.
+            "quota_hours": quota_stats(student),
             "meet_link": student.meet_link or "",
             "scheduled_count": scheduled_count,
             "attended_count": attended_count,

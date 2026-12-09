@@ -132,17 +132,29 @@ export function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+// The largest "out of" a chapter or additional exam may be marked on (backend exams.models.EXAM_MAX_SCORE).
+export const EXAM_MAX_SCORE = 200;
+
+/**
+ * Why an exam score cannot be saved, or null when it can: whole numbers,
+ * 0 <= score <= maximum <= EXAM_MAX_SCORE -- the backend's rule, so the form
+ * refuses what the API would.
+ */
+export function examScoreProblem(score, maxScore) {
+  const s = String(score ?? '').trim();
+  const m = String(maxScore ?? '').trim();
+  if (s === '' || m === '') return 'Enter both the score and the maximum.';
+  const sv = Number(s);
+  const mv = Number(m);
+  if (!Number.isInteger(sv) || !Number.isInteger(mv)) return 'Use whole numbers.';
+  if (sv < 0) return 'Score cannot be negative.';
+  if (mv < 1) return 'Maximum must be at least 1.';
+  if (mv > EXAM_MAX_SCORE) return `Maximum cannot be more than ${EXAM_MAX_SCORE}.`;
+  if (sv > mv) return 'Score cannot exceed the maximum.';
+  return null;
+}
+
 /** Score form rule shared by the result dialog and the grade sheet. */
 export function isScoreValid(score, maxScore) {
-  const s = Number(score);
-  const m = Number(maxScore);
-  return (
-    String(score).trim() !== '' &&
-    String(maxScore).trim() !== '' &&
-    Number.isInteger(s) &&
-    Number.isInteger(m) &&
-    m > 0 &&
-    s >= 0 &&
-    s <= m
-  );
+  return examScoreProblem(score, maxScore) === null;
 }

@@ -115,6 +115,22 @@ class DashboardAPITests(APITestCase):
         self.assertEqual(response.data["quota"], 15)
         self.assertEqual(response.data["meet_link"], "https://meet.google.com/abc-defg-hij")
 
+    def test_student_dashboard_reports_the_staff_quota_hours(self):
+        from sessions.models import Session, SessionStatusChoices
+        from students.services import quota_stats
+        now = dj_timezone.now()
+        hours = lambda start, length: dict(start_time=now + dt.timedelta(days=start), end_time=now + dt.timedelta(days=start, hours=length))
+        Session.objects.create(student=self.student, title='A', status=SessionStatusChoices.ATTENDED, **hours(-3, 1.5))
+        Session.objects.create(student=self.student, title='B', status=SessionStatusChoices.ATTENDED, **hours(-2, 1.5))
+        Session.objects.create(student=self.student, title='C', status=SessionStatusChoices.SCHEDULED, **hours(2, 1))
+        Session.objects.create(student=self.student, title='D', status=SessionStatusChoices.CANCELLED, **hours(-1, 2))
+        self.client.force_authenticate(user=self.student_user)
+        data = self.client.get(self.student_db_url).data
+        # Used = the attended and the scheduled class hours (not the cancelled one), as the Hub shows it.
+        self.assertEqual((data["quota_hours"]["used_hours"], data["quota_hours"]["remaining_hours"]), (4.0, 11.0))
+        self.assertEqual(data["quota_hours"], quota_stats(self.student))
+        self.assertEqual((data["scheduled_count"], data["attended_count"]), (1, 2))
+
     def test_mentor_and_tutor_lists(self):
         self.client.force_authenticate(user=self.admin)
 
