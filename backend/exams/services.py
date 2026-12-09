@@ -156,8 +156,12 @@ def _as_int(value, label):
     raise ValueError(f'{label} must be a whole number')
 
 
-def validate_score(score, max_score):
-    """The Hub's score rule: integers, max > 0, 0 <= score <= max."""
+def validate_score(score, max_score, limit=None):
+    """
+    The Hub's score rule: integers, max > 0, 0 <= score <= max. With a
+    ``limit`` the maximum may not exceed it either (so neither may the score);
+    without one there is no upper bound, as before.
+    """
     if score is None or max_score is None:
         raise ValueError('A score and a maximum are required')
     score_val = _as_int(score, 'Score')
@@ -166,6 +170,8 @@ def validate_score(score, max_score):
         raise ValueError('Score cannot be negative')
     if max_val <= 0:
         raise ValueError('Maximum must be greater than 0')
+    if limit is not None and max_val > limit:
+        raise ValueError(f'Maximum cannot be more than {limit}')
     if score_val > max_val:
         raise ValueError('Score cannot exceed the maximum')
     return score_val, max_val
