@@ -266,6 +266,22 @@ class ActionTests(EarningsApiWorld):
             'DIAGNOSTIC': '1', 'DEMO': '1', 'SESSION': '1', 'DEMO_CONVERSION': '1'}})
         self.assertEqual((res.status_code, res.data['code']), (status.HTTP_409_CONFLICT, 'PRICING_STARTED'))
 
+    def test_an_adjustment_above_ten_thousand_rupees_is_refused_on_its_amount(self):
+        before = EarningEntry.objects.count()
+        for amount in ('10000.01', '-10000.01', '100000000', 100000000):
+            with self.subTest(amount=amount):
+                res = self.call(self.admin, 'post', 'tutor-adjustments', str(self.tutor.pk),
+                                data={'amount': amount, 'reason': 'Typo'})
+                self.assertEqual((res.status_code, res.data['code'], res.data['field'], res.data['error']),
+                                 (status.HTTP_400_BAD_REQUEST, 'INVALID_INPUT', 'amount', 'An adjustment can be at most ₹10,000.'))
+        self.assertEqual(EarningEntry.objects.count(), before)
+        for amount in ('10000', '-10000'):
+            with self.subTest(amount=amount):
+                res = self.call(self.admin, 'post', 'tutor-adjustments', str(self.tutor.pk),
+                                data={'amount': amount, 'reason': 'At the limit'})
+                self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.data)
+                self.assertEqual(res.data['entry']['amount'], f'{amount}.00')
+
     def test_an_earning_in_review_is_kept_as_earned_with_its_reason(self):
         res = self.call(self.admin, 'post', 'entry-keep', str(self.earning.pk), data={'reason': 'Ran as paid', 'seen': {}})
         self.assertEqual((res.status_code, res.data['code']), (status.HTTP_409_CONFLICT, 'NOT_IN_REVIEW'))

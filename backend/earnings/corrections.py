@@ -23,6 +23,7 @@ from .eligibility import activated_at
 from .models import EarningEntry, EarningReview, EntryKind
 from .values import (
     INVALID,
+    MAX_ADJUSTMENT,
     EarningsError,
     as_uuid,
     india_today,
@@ -95,12 +96,15 @@ def reverse_entry(actor, entry_id, data, request=None):
 
 def add_adjustment(actor, tutor, data, request=None):
     """
-    Add ``data['amount']`` (rupees: positive adds, negative deducts) to
-    ``tutor``'s earnings in ``data['month']`` ('YYYY-MM', from the activation's
-    month to this one), for ``data['reason']``, optionally about the class of
-    one of their entries (``data['entry']``). Returns the ADJUSTMENT.
+    Add ``data['amount']`` (rupees: positive adds, negative deducts, at most
+    MAX_ADJUSTMENT either way) to ``tutor``'s earnings in ``data['month']``
+    ('YYYY-MM', from the activation's month to this one), for
+    ``data['reason']``, optionally about the class of one of their entries
+    (``data['entry']``). Returns the ADJUSTMENT.
     """
     amount = rupees(data.get('amount'), 'amount', signed=True)
+    if amount.copy_abs() > MAX_ADJUSTMENT:
+        raise EarningsError(INVALID, 'An adjustment can be at most ₹10,000.', field='amount')
     why = clean_reason(data.get('reason'))
     since = activated_at()
     if since is None:

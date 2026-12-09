@@ -16,6 +16,8 @@ INDIA = ZoneInfo('Asia/Kolkata')
 PAISA = Decimal('0.01')
 MAX_AMOUNT = Decimal('9999999999.99')
 MAX_RATE = Decimal('99999999.99')
+# One adjustment adds or deducts at most this much (earnings.corrections); a reversal is never capped.
+MAX_ADJUSTMENT = Decimal('10000.00')
 REASON_MAX_LENGTH = 500
 NOTES_MAX_LENGTH = 1000
 REFERENCE_MAX_LENGTH = 100

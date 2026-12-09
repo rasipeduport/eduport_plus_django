@@ -299,6 +299,20 @@ class CorrectionTests(LedgerWorld):
         self.assertEqual(self.refusal(lambda: corrections.reverse_entry(self.admin, deduction.pk, {'reason': 'Again'})).code,
                          corrections.ALREADY_REVERSED)
 
+    def test_an_adjustment_is_at_most_ten_thousand_rupees_either_way_and_reverses_in_full(self):
+        added = corrections.add_adjustment(self.admin, self.tutor, {'amount': '10000', 'reason': 'Most allowed'})
+        deducted = corrections.add_adjustment(self.admin, self.tutor, {'amount': '-10000.00', 'reason': 'Most allowed'})
+        self.assertEqual((added.amount, deducted.amount), (Decimal('10000.00'), Decimal('-10000.00')))
+        before = (EarningEntry.objects.count(), ActivityLog.objects.filter(action='earnings.add_adjustment').count())
+        for amount in ('10000.01', '-10000.01', '100000000', '-100000000', '0', '0.00'):
+            with self.subTest(amount=amount):
+                refused = self.refusal(lambda: corrections.add_adjustment(self.admin, self.tutor, {'amount': amount, 'reason': 'x'}))
+                self.assertEqual((refused.code, refused.extra), ('INVALID_INPUT', {'field': 'amount'}))
+        self.assertEqual((EarningEntry.objects.count(), ActivityLog.objects.filter(action='earnings.add_adjustment').count()), before)
+        # Reversing is never capped: an adjustment at the limit is taken back whole.
+        self.assertEqual(corrections.reverse_entry(self.admin, added.pk, {'reason': 'Entered by mistake'}).amount, Decimal('-10000.00'))
+        self.assertEqual(corrections.reverse_entry(self.admin, deducted.pk, {'reason': 'Entered by mistake'}).amount, Decimal('10000.00'))
+
     def test_only_a_reversal_written_meanwhile_is_already_reversed(self):
         with mock.patch.object(EarningEntry.objects, 'create', side_effect=IntegrityError('check violated')):
             with self.assertRaises(IntegrityError):
