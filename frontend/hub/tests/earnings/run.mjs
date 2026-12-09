@@ -216,7 +216,7 @@ test("My Earnings: the tutor's own figures, sessions and hours apart, and no adm
   serve({ 'GET /api/earnings/me/': detail(false), 'GET /api/earnings/me/entries/': page(ENTRIES.map(({ rate_source: _s, created_by: _c, ...row }) => row)) });
   await open('mine');
   const shown = text();
-  for (const words of ['₹975', '₹500', '₹475', 'Pending amount', '1 session · 1.5 payable hours', '₹450 / hour', 'Your rate',
+  for (const words of ['₹975', '₹500', '₹475', 'Pending amount', '1 session · 1.5 payable hours', '₹450 / hour', 'Your current rates',
     'Completion due', 'Typed wrongly', 'How a class counts']) {
     assert.ok(shown.includes(words), `${words} in ${shown}`);
   }
@@ -292,7 +292,7 @@ test('Tutor page: Record payment -- checked, reviewed, sent once with its key, a
     },
   });
   await open('detail', { user: ADMIN, tutorId: TUTOR_ID });
-  for (const words of ['Tutor-specific rates', 'Rate applied', 'Rate source', 'Recorded by', 'Asha Admin', 'Overrides the global ₹400 / hour']) {
+  for (const words of ['Tutor-specific rates', 'Earnings by class type', 'Rate source', 'Recorded by', 'Asha Admin', 'Overrides the global ₹400 / hour']) {
     assert.ok(text().includes(words), words);
   }
   await click(buttons('Record payment')[0]);
@@ -829,7 +829,7 @@ test('Tutor page: the Demo Conversion row, the conversion in the ledger, and a c
     'POST /api/earnings/entries/e-demo/reverse/': { success: true, entry: { ...CONVERTED_DEMO, kind: 'REVERSAL', amount: '-300.00' } } });
   await open('detail', { user: ADMIN, tutorId: TUTOR_ID });
   const shown = text();
-  for (const words of ['Demo Conversion', 'rate − Demo earning', '₹350 / converted Demo', '1 conversion', '+₹150', 'Demo conversion',
+  for (const words of ['Demo Conversion', '₹350 / converted Demo', '1 conversion', '+₹150', 'Demo conversion',
     'Enrolled 4 Dec 2026, 5:30 PM · Demo earned ₹300 → ₹350 converted', 'Converted', 'Waiting for its Demo', 'Kabir',
     'In all, for a converted Demo', 'Conversions']) {
     assert.ok(shown.includes(words), `${words} in ${shown}`);
@@ -886,6 +886,190 @@ test('My Earnings: a tutor reads their conversions and how a conversion counts',
   }
   assert.ok(!shown.includes('Rate source'), 'no administrator detail');
   assert.ok(!shown.includes('sale-'), 'no sale on the page');
+});
+
+// ------------------------------------------------ earnings by class type
+// Normal Sessions paid at three amounts over time -- ₹150 and ₹300 as the
+// global rate, then ₹300 and ₹400 as the tutor's own -- and Demos at one. The
+// tutor reads the same lines merged by amount, with no source.
+const line = (admin, rate, classes, units, amount, source) => ({ rate, classes, units, amount, ...(admin ? { rate_source: source } : {}) });
+const multiBreakdown = (admin) => [
+  { class_type: 'DIAGNOSTIC', unit: 'CLASS', classes: 0, units: '0.00', amount: '0.00', lines: [] },
+  { class_type: 'DEMO', unit: 'CLASS', classes: 2, units: '2.00', amount: '600.00', lines: [line(admin, '300.00', 2, '2.00', '600.00', 'GLOBAL')] },
+  { class_type: 'SESSION', unit: 'HOUR', classes: 5, units: '7.00', amount: '2250.00', lines: admin
+    ? [line(true, '150.00', 1, '1.00', '150.00', 'GLOBAL'), line(true, '300.00', 1, '1.00', '300.00', 'TUTOR'),
+      line(true, '300.00', 1, '2.00', '600.00', 'GLOBAL'), line(true, '400.00', 2, '3.00', '1200.00', 'TUTOR')]
+    : [line(false, '150.00', 1, '1.00', '150.00'), line(false, '300.00', 2, '3.00', '900.00'), line(false, '400.00', 2, '3.00', '1200.00')] },
+  { class_type: 'DEMO_CONVERSION', unit: 'CONVERSION', classes: 0, units: '0.00', amount: '0.00', lines: [] },
+];
+// Today's rates: the tutor's own ₹500 / hour for sessions -- an amount no counted class was paid at.
+const multiRates = (admin) => [['DIAGNOSTIC', 'CLASS', '300.00', 'GLOBAL'], ['DEMO', 'CLASS', '300.00', 'GLOBAL'],
+  ['SESSION', 'HOUR', '500.00', 'TUTOR'], ['DEMO_CONVERSION', 'CONVERSION', null, 'GLOBAL']]
+  .map(([classType, unit, amount, source]) => ({ class_type: classType, unit, amount,
+    ...(admin ? { source, global_amount: classType === 'SESSION' ? '300.00' : amount, effective_from: amount ? STATUS.activated_at : null } : {}) }));
+const multiDetail = (admin, extra = {}) => detail(admin, {
+  summary: { ...detail(admin).summary, earned: '2850.00', outstanding: '2350.00', earned_all_time: '2850.00', demo: 2, sessions: 5,
+    session_hours: '7.00', classes: 7 },
+  breakdown: multiBreakdown(admin), rates: multiRates(admin), ...extra,
+});
+const MINE = { 'GET /api/earnings/me/': multiDetail(false), 'GET /api/earnings/me/entries/': page(ENTRIES.map(asTutor)) };
+// The main table: [class type, rate line, classes, earned] a row, and the total.
+const typeRows = () => [...document.querySelectorAll('table[aria-label="Earnings by class type"] tbody tr')].map((row) => {
+  const [what, classes, earned] = row.querySelectorAll('td');
+  return [...[...what.children].map((el) => el.textContent), classes.textContent, earned.textContent];
+});
+const typeTotal = () => [...document.querySelectorAll('table[aria-label="Earnings by class type"] tfoot td')].map((td) => td.textContent);
+const breakdownDialog = () => document.querySelector('[role="dialog"]');
+// The breakdown dialog's table, a section at a time: each cell's own first text -- the rate, not the badge under it on a phone.
+const cells = (part) => [...breakdownDialog().querySelectorAll(`table ${part} tr`)]
+  .map((row) => [...row.querySelectorAll('th, td')].map((cell) => cell.firstChild?.textContent ?? ''));
+const viewBreakdown = (label) => document.querySelector(`button[aria-label="View ${label} earnings breakdown"]`);
+const SESSION_TOTAL = ['Total', '7 h', '5', '₹2,250'];
+
+test('Earnings by class type: a row a class type, all its rates added up -- one rate, several, or nothing earned', async () => {
+  serve({ [`GET ${DETAIL_URL}`]: multiDetail(true), [`GET ${DETAIL_URL}entries/`]: page(ENTRIES) });
+  await open('detail', { user: ADMIN, tutorId: TUTOR_ID });
+  const table = document.querySelector('table[aria-label="Earnings by class type"]');
+  assert.deepEqual([...table.querySelectorAll('thead th')].map((th) => th.textContent), ['Class type', 'Classes', 'Earned']);
+  // No row a rate: four lines for sessions are one row, and ₹300 paid as the global and the tutor's own rate is one rate.
+  assert.deepEqual(typeRows(), [
+    ['Diagnostic', '—', '0', '₹0'],
+    ['Demo', '₹300 / class·View breakdown', '2', '₹600'],
+    ['Normal Sessions', '3 rates applied·View breakdown', '5', '₹2,250'],
+    ['Demo Conversion', '—', '0', '₹0'],
+  ]);
+  assert.deepEqual(typeTotal(), ['Total', '7', '₹2,850']);
+  // Nothing earned, nothing to break down.
+  assert.deepEqual(buttons('View breakdown').map((el) => el.getAttribute('aria-label')),
+    ['View Demo earnings breakdown', 'View Normal Sessions earnings breakdown']);
+  assert.ok(!text().includes('Rate applied'), 'no rate column in the main table');
+});
+
+test('Earnings breakdown: a row a rate it was paid at and whose rate it was, the API total, and it closes every way', async () => {
+  serve({ [`GET ${DETAIL_URL}`]: multiDetail(true), [`GET ${DETAIL_URL}entries/`]: page(ENTRIES) });
+  await open('detail', { user: ADMIN, tutorId: TUTOR_ID });
+  const opener = viewBreakdown('Normal Sessions');
+  assert.equal(opener.getAttribute('aria-haspopup'), 'dialog');
+  await click(opener);
+  const dialog = breakdownDialog();
+  assert.ok(dialog, 'the breakdown opens');
+  assert.equal(dialog.querySelector('[data-slot="dialog-title"]').textContent, 'Normal Sessions – Earnings breakdown');
+  assert.equal(dialog.querySelector('[data-slot="dialog-description"]').textContent,
+    'All time · Earnings grouped by the rate that was applied to completed classes.');
+  assert.deepEqual(cells('thead'), [['Rate (per hour)', 'Rate type', 'Hours', 'Classes', 'Earned']]);
+  assert.deepEqual(cells('tbody'), [
+    ['₹400 / hour', 'Tutor rate', '3 h', '2', '₹1,200'],
+    ['₹300 / hour', 'Global rate', '2 h', '1', '₹600'],
+    ['₹300 / hour', 'Tutor rate', '1 h', '1', '₹300'],
+    ['₹150 / hour', 'Global rate', '1 h', '1', '₹150'],
+  ]);
+  assert.deepEqual(cells('tfoot'), [['Total', '', ...SESSION_TOTAL.slice(1)]]);
+  // On a phone the source goes under the rate.
+  assert.deepEqual([...dialog.querySelectorAll('tbody td:first-child .sm\\:hidden')].map((el) => el.textContent),
+    ['Tutor rate', 'Global rate', 'Tutor rate', 'Global rate']);
+  assert.equal(dialog.querySelector('[role="note"]').textContent, 'Each class keeps the rate that was in effect when it ended.');
+  assert.ok(!dialog.textContent.includes('₹500'), "today's rate is not part of what was earned");
+
+  // The X, focus back on the link that opened it.
+  await click(buttons('Close')[0]);
+  assert.ok(breakdownDialog() === null, 'closed by its X');
+  assert.ok(document.activeElement === viewBreakdown('Normal Sessions'), 'focus is back on View breakdown');
+  // Escape.
+  await click(viewBreakdown('Demo'));
+  assert.equal(breakdownDialog().querySelector('[data-slot="dialog-title"]').textContent, 'Demo – Earnings breakdown');
+  assert.deepEqual(cells('thead'), [['Rate (per class)', 'Rate type', 'Classes', 'Earned']]);
+  assert.deepEqual(cells('tbody'), [['₹300 / class', 'Global rate', '2', '₹600']]);
+  await act(async () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  await settle();
+  assert.ok(breakdownDialog() === null, 'closed by Escape');
+  assert.ok(document.activeElement === viewBreakdown('Demo'), 'focus is back on View breakdown');
+  // A click outside it.
+  await click(viewBreakdown('Normal Sessions'));
+  const overlay = document.querySelector('[data-slot="dialog-overlay"]');
+  for (const kind of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+    await act(async () => overlay.dispatchEvent(new window.MouseEvent(kind, { bubbles: true, cancelable: true, button: 0 })));
+  }
+  await settle();
+  assert.ok(breakdownDialog() === null, 'closed by a click outside it');
+  assert.equal(calls('GET', DETAIL_URL).length, 1, 'read once: the breakdown is what the page already has');
+});
+
+test('My Earnings: the same totals as the administrator reads, the rates merged by amount, and no source', async () => {
+  serve({ [`GET ${DETAIL_URL}`]: multiDetail(true), [`GET ${DETAIL_URL}entries/`]: page(ENTRIES) });
+  await open('detail', { user: ADMIN, tutorId: TUTOR_ID });
+  const adminRows = typeRows();
+  const adminTotal = typeTotal();
+  await cleanup();
+  cleanup = null;
+  await settle();
+
+  serve(MINE);
+  await open('mine');
+  assert.ok(text().includes('Your earnings by class type'), text());
+  assert.deepEqual(typeRows(), adminRows, 'the same classes and earnings a class type');
+  assert.deepEqual(typeTotal(), adminTotal, 'the same total');
+  await click(viewBreakdown('Normal Sessions'));
+  assert.deepEqual(cells('thead'), [['Rate (per hour)', 'Hours', 'Classes', 'Earned']]);
+  assert.deepEqual(cells('tbody'), [
+    ['₹400 / hour', '3 h', '2', '₹1,200'],
+    ['₹300 / hour', '3 h', '2', '₹900'],
+    ['₹150 / hour', '1 h', '1', '₹150'],
+  ]);
+  assert.deepEqual(cells('tfoot'), [SESSION_TOTAL]);
+  for (const words of ['Rate type', 'Tutor rate', 'Global rate']) {
+    assert.ok(!breakdownDialog().textContent.includes(words), `no ${words} for a tutor`);
+  }
+});
+
+test("My Earnings: the current rates apart from the earnings -- today's rate never prices a class already counted", async () => {
+  serve(MINE);
+  await open('mine');
+  const card = [...document.querySelectorAll('[data-slot="card"]')].find((el) => el.textContent.includes('Your current rates'));
+  assert.ok(card, 'a current rates section');
+  assert.ok(card.textContent.includes('Applies to classes that end from now on.'));
+  const rows = [...card.querySelectorAll('dl > div')];
+  assert.deepEqual(rows.map((row) => [row.querySelector('dt').textContent, row.querySelector('dd').textContent]), [
+    ['Diagnostic', '₹300 / class'], ['Demo', '₹300 / class'], ['Normal Sessions', '₹500 / hour'], ['Demo Conversion', 'Not set yet'],
+  ]);
+  // Every rate alike: no rate marked out, and no source for a tutor.
+  assert.equal(new Set(rows.map((row) => row.querySelector('dd').className)).size, 1, 'one style for every rate');
+  assert.ok(!card.textContent.includes('Tutor rate') && !card.textContent.includes('Global rate'));
+  // ₹500 / hour is today's rate only: the earnings stay at the rates they were paid at.
+  const table = document.querySelector('table[aria-label="Earnings by class type"]');
+  assert.ok(!table.textContent.includes('₹500'), table.textContent);
+  assert.equal(typeRows()[2][1], '3 rates applied·View breakdown');
+  await click(viewBreakdown('Normal Sessions'));
+  assert.ok(!breakdownDialog().textContent.includes('₹500'), 'nor in the breakdown');
+});
+
+test('My Earnings: a month with nothing earned -- every class type empty, nothing to break down; a month names its period', async () => {
+  const empty = multiBreakdown(false).map((type) => ({ ...type, classes: 0, units: '0.00', amount: '0.00', lines: [] }));
+  serve({ 'GET /api/earnings/me/': (call) => (call.params?.month === '2026-11'
+    ? multiDetail(false, { period: { month: '2026-11' }, summary: { ...multiDetail(false).summary, earned: '0.00' }, breakdown: empty })
+    : multiDetail(false, { period: { month: '2026-12' } })),
+  'GET /api/earnings/me/entries/': page([]) });
+  await open('mine', { path: '/my-earnings?month=2026-11' });
+  assert.deepEqual(typeRows().map((row) => row.slice(1)), [['—', '0', '₹0'], ['—', '0', '₹0'], ['—', '0', '₹0'], ['—', '0', '₹0']]);
+  assert.deepEqual(typeTotal(), ['Total', '0', '₹0']);
+  assert.equal(buttons('View breakdown').length, 0, 'no breakdown to open');
+  assert.ok(text().includes('Your current rates'), 'the current rates stay, whatever the month');
+
+  await click(buttons('December 2026')[0]);
+  await click(viewBreakdown('Normal Sessions'));
+  assert.ok(breakdownDialog().querySelector('[data-slot="dialog-description"]').textContent.startsWith('December 2026 · '),
+    breakdownDialog().textContent);
+});
+
+test('Earnings breakdown: a Demo Conversion is per converted Demo, its incentive signed, and says how a conversion counts', async () => {
+  serve({ [`GET ${DETAIL_URL}`]: conversionDetail(true), [`GET ${DETAIL_URL}entries/`]: page(ENTRIES) });
+  await open('detail', { user: ADMIN, tutorId: TUTOR_ID });
+  assert.deepEqual(typeRows()[3], ['Demo Conversion', '₹350 / converted Demo·View breakdown', '1', '+₹150']);
+  await click(viewBreakdown('Demo Conversion'));
+  assert.deepEqual(cells('thead'), [['Rate (per converted Demo)', 'Rate type', 'Conversions', 'Earned']]);
+  assert.deepEqual(cells('tbody'), [['₹350 / converted Demo', 'Global rate', '1', '+₹150']]);
+  assert.deepEqual(cells('tfoot'), [['Total', '', '1', '+₹150']]);
+  const note = breakdownDialog().querySelector('[role="note"]').textContent;
+  assert.ok(note.includes('Each conversion keeps the rate that was in effect when the student enrolled.') && note.includes('₹350 − ₹200 = +₹150'), note);
 });
 
 // ---------------------------------------------------------------------- run

@@ -6,6 +6,7 @@ nothing. Every GET only reads.
 """
 import uuid
 from datetime import timedelta
+from decimal import Decimal
 
 from django.contrib.auth import get_user_model
 from django.db import connection
@@ -17,7 +18,8 @@ from rest_framework import status
 from sessions.models import Session
 
 from . import ledger
-from .models import EarningEntry, EntryKind, TutorPayment
+from .models import ClassType, EarningEntry, EarningsRate, EntryKind, TutorPayment
+from .rates import set_tutor_rates
 from .tests_ledger import LedgerWorld
 from .values import india_today
 
@@ -344,3 +346,77 @@ class TutorIdTests(EarningsApiWorld):
         row = next(row for row in self.call(self.admin, 'get', 'overview').data['tutors']
                    if row['id'] == str(self.other_tutor.pk))
         self.assertEqual((row['tutor_code'], row['active']), (code, False))
+
+
+class RateBreakdownTests(LedgerWorld):
+    """
+    The breakdown a class type: one total, and its earnings at each rate it was
+    paid at -- as each class's earning stored it when the class ended, never
+    at today's rate. The Admin's tutor page and the tutor's My Earnings add up
+    to the same figures; only the Admin's says whose rate each was.
+    """
+
+    call = EarningsApiWorld.call
+
+    def setUp(self):
+        super().setUp()
+        self.price(session='150')
+        now = timezone.now()
+
+        def rate(amount, days_ago, tutor=None):
+            EarningsRate.objects.create(class_type=ClassType.SESSION, tutor=tutor, amount=Decimal(amount),
+                                        effective_from=now - timedelta(days=days_ago), reason='Revision', created_by=self.admin)
+
+        self.completed(timedelta(days=6))  # ₹150 / hour, global: 1 h, ₹150
+        rate('300', 5)
+        self.completed(timedelta(days=4), hours=2)  # ₹300 / hour, global: 2 h, ₹600
+        rate('300', 3, tutor=self.tutor)
+        self.completed(timedelta(days=2))  # ₹300 / hour, the tutor's own: 1 h, ₹300
+        rate('400', 1, tutor=self.tutor)
+        self.completed(timedelta(hours=12))  # ₹400 / hour, the tutor's own: 1 h, ₹400
+        self.completed(timedelta(hours=6), hours=2)  # and 2 h more, ₹800
+        ledger.reconcile()
+
+    def pages(self):
+        return self.call(self.admin, 'get', 'tutor', str(self.tutor.pk)).data, self.call(self.tutor, 'get', 'me').data
+
+    @staticmethod
+    def sessions(data):
+        return next(row for row in data['breakdown'] if row['class_type'] == ClassType.SESSION)
+
+    @staticmethod
+    def totals(data):
+        return {row['class_type']: (row['classes'], str(row['units']), str(row['amount'])) for row in data['breakdown']}
+
+    def test_each_rate_a_class_type_was_paid_at_and_one_total_for_admin_and_tutor(self):
+        admin, mine = self.pages()
+        self.assertEqual(self.totals(admin), self.totals(mine))
+        self.assertEqual(self.totals(admin)[ClassType.SESSION], (5, '7.00', '2250.00'))
+        self.assertEqual((admin['summary']['earned'], mine['summary']['earned']), ('2250.00', '2250.00'))
+        # The Admin reads whose rate each was: ₹300 as the global rate and as the tutor's own are two lines.
+        self.assertEqual(sorted((line['rate'], line['classes'], str(line['units']), line['amount'], line['rate_source'])
+                                for line in self.sessions(admin)['lines']),
+                         [('150.00', 1, '1.00', '150.00', 'GLOBAL'), ('300.00', 1, '1.00', '300.00', 'TUTOR'),
+                          ('300.00', 1, '2.00', '600.00', 'GLOBAL'), ('400.00', 2, '3.00', '1200.00', 'TUTOR')])
+        # The tutor reads the same earnings a rate, with no source.
+        self.assertEqual(sorted((line['rate'], line['classes'], str(line['units']), line['amount'])
+                                for line in self.sessions(mine)['lines']),
+                         [('150.00', 1, '1.00', '150.00'), ('300.00', 2, '3.00', '900.00'), ('400.00', 2, '3.00', '1200.00')])
+        self.assertTrue(all('rate_source' not in line for line in self.sessions(mine)['lines']))
+        for data in (admin, mine):
+            for row in data['breakdown']:
+                with self.subTest(class_type=row['class_type'], admin='review' in data):
+                    self.assertEqual(sum(Decimal(line['amount']) for line in row['lines']), Decimal(row['amount']))
+                    self.assertEqual(sum(line['classes'] for line in row['lines']), row['classes'])
+
+    def test_a_new_rate_is_the_current_rate_and_leaves_what_was_earned_as_it_was(self):
+        before = self.pages()
+        self.assertEqual(next(r for r in before[1]['rates'] if r['class_type'] == ClassType.SESSION)['amount'], '400.00')
+        set_tutor_rates(self.admin, self.tutor, {'rates': {'SESSION': '500'}, 'reason': 'Promotion'})
+        ledger.reconcile()
+        after = self.pages()
+        for old, new in zip(before, after):
+            self.assertEqual(new['breakdown'], old['breakdown'])
+            self.assertEqual(new['summary']['earned'], old['summary']['earned'])
+            self.assertEqual(next(r for r in new['rates'] if r['class_type'] == ClassType.SESSION)['amount'], '500.00')
+        self.assertNotIn('500.00', {line['rate'] for line in self.sessions(after[1])['lines']})

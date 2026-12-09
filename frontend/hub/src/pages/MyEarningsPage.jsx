@@ -10,6 +10,7 @@ import { Page, PageHeader } from '@/components/page/page';
 import { AccessDeniedState, ErrorState } from '@/components/page/states';
 import {
   BreakdownCard,
+  CurrentRatesCard,
   LedgerCard,
   MonthsCard,
   NotCountedCard,
@@ -151,8 +152,10 @@ export default function MyEarningsPage() {
 
         <NotCountedCard items={data.not_counted} tutorView />
 
+        {data.pricing ? <CurrentRatesCard rates={data.rates} /> : null}
+
         <div className="grid gap-4 xl:grid-cols-2">
-          <BreakdownCard breakdown={data.breakdown} adjustments={data.adjustments} total={summary.earned} />
+          <BreakdownCard breakdown={data.breakdown} adjustments={data.adjustments} total={summary.earned} period={month} />
           <MonthsCard months={data.months_breakdown} onPick={pickMonth} />
         </div>
 

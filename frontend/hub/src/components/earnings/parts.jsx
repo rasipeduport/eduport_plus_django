@@ -1,15 +1,20 @@
+import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   CalendarClockIcon,
+  ChartNoAxesColumnIcon,
+  InfoIcon,
   ListChecksIcon,
   MoreVerticalIcon,
   ReceiptIndianRupeeIcon,
+  TagIcon,
   UserCheckIcon,
   WalletIcon,
 } from 'lucide-react';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Panel, PanelEmpty } from '@/components/dashboard/dashboard-primitives';
@@ -77,25 +82,33 @@ export function SyncNote({ lastSync, className }) {
   );
 }
 
+/** How many different rates `lines` (a class type's breakdown lines) were paid at -- one per amount, whatever its source. */
+function ratesApplied(lines) {
+  return new Set(lines.map((line) => Number(line.rate))).size;
+}
+
 /**
- * Per class type: its classes, payable units, the rate (a line per rate --
- * and, for an administrator, per rate source) and what it earned; with the
- * period's adjustments and the total. Demo Conversion has a row of its own:
- * the Demos converted, the conversion rate they reached and only what that
- * added over the Demos' own earnings -- so no Demo is counted twice, and the
- * class total leaves the conversions out.
+ * Per class type, one row: its classes and what it earned in the period
+ * across every rate it was paid at (the API's totals), and under it the
+ * rate -- or how many rates -- with a way to the earnings by rate
+ * (EarningsBreakdownDialog); with the period's adjustments and the total.
+ * These are earnings at the rates stored with them when each class ended,
+ * never today's rates. Demo Conversion has a row of its own: the Demos
+ * converted and only what converting added over the Demos' own earnings --
+ * so no Demo is counted twice, and the class total leaves the conversions
+ * out. An administrator's breakdown also says whose rate each was.
  */
-export function BreakdownCard({ breakdown, adjustments, total, admin }) {
-  const rows = breakdown.flatMap((type) =>
-    (type.lines.length ? type.lines : [null]).map((line, index) => ({ type, line, first: index === 0 }))
-  );
+export function BreakdownCard({ breakdown, adjustments, total, admin, period }) {
+  const [view, setView] = useState({ open: false, classType: null });
+  // The "View breakdown" that opened the dialog: focus goes back to it when the dialog closes.
+  const opener = useRef(null);
   const adjusted = Number(adjustments) !== 0;
   const classes = breakdown.filter((type) => type.class_type !== CONVERSION).reduce((sum, type) => sum + type.classes, 0);
   return (
     <Panel
       icon={ListChecksIcon}
-      title="Earnings by class type"
-      subtitle="Normal Sessions are paid per class hour. Demo Conversion adds the conversion rate less what the Demo earned."
+      title={admin ? 'Earnings by class type' : 'Your earnings by class type'}
+      subtitle="Total classes and earnings by class type."
     >
       <div className="overflow-x-auto">
         <Table aria-label="Earnings by class type">
@@ -103,41 +116,57 @@ export function BreakdownCard({ breakdown, adjustments, total, admin }) {
             <TableRow>
               <TableHead>Class type</TableHead>
               <TableHead className="text-right">Classes</TableHead>
-              <TableHead className="text-right">Payable units</TableHead>
-              <TableHead className="text-right">{admin ? 'Rate' : 'Your rate'}</TableHead>
-              {admin ? <TableHead>Rate applied</TableHead> : null}
               <TableHead className="text-right">Earned</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {rows.map(({ type, line, first }) => {
+            {breakdown.map((type) => {
               const conversion = type.class_type === CONVERSION;
+              const label = classTypeLabel(type.class_type);
+              const applied = ratesApplied(type.lines);
               return (
-                <TableRow key={`${type.class_type}-${line?.rate ?? 'none'}-${line?.rate_source ?? ''}`}>
-                  <TableCell className="font-medium">
-                    {first ? classTypeLabel(type.class_type) : null}
-                    {first && conversion ? (
-                      <span className="text-muted-foreground block text-xs font-normal"></span>
-                    ) : null}
+                <TableRow key={type.class_type}>
+                  <TableCell className="whitespace-normal">
+                    <span className="font-medium">{label}</span>
+                    <span className="text-muted-foreground mt-0.5 flex flex-col items-start gap-0.5 text-xs sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-1.5">
+                      {type.lines.length ? (
+                        <>
+                          <span className="tabular-nums">
+                            {applied > 1 ? `${applied} rates applied` : rateLabel(type.lines[0].rate, type.unit)}
+                          </span>
+                          <span aria-hidden="true" className="hidden sm:inline">·</span>
+                          <button
+                            type="button"
+                            aria-haspopup="dialog"
+                            aria-label={`View ${label} earnings breakdown`}
+                            onClick={(event) => {
+                              opener.current = event.currentTarget;
+                              setView({ open: true, classType: type.class_type });
+                            }}
+                            className="text-link focus-visible:ring-ring/50 rounded-sm font-medium underline underline-offset-4 outline-none focus-visible:ring-[3px]"
+                          >
+                            View breakdown
+                          </button>
+                        </>
+                      ) : (
+                        <span aria-label="No earnings">—</span>
+                      )}
+                    </span>
                   </TableCell>
-                  <TableCell className="text-right tabular-nums">{line ? line.classes : 0}</TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {line ? unitsLabel(line.units, type.unit) : '—'}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">{line ? rateLabel(line.rate, type.unit) : '—'}</TableCell>
-                  {admin ? <TableCell>{line ? <RateSourceBadge source={line.rate_source} /> : null}</TableCell> : null}
-                  <TableCell className="text-right font-medium tabular-nums">
-                    {formatInr(line ? line.amount : 0, { signed: conversion })}
-                  </TableCell>
+                  <TableCell className="text-right tabular-nums">{type.classes}</TableCell>
+                  <TableCell className="text-right font-medium tabular-nums">{formatInr(type.amount, { signed: conversion })}</TableCell>
                 </TableRow>
               );
             })}
             {adjusted ? (
               <TableRow>
-                <TableCell className="font-medium">Adjustments</TableCell>
-                <TableCell colSpan={admin ? 4 : 3} className="text-muted-foreground text-sm">
-                  Added, deducted or reversed by an administrator, each with its reason.
+                <TableCell className="whitespace-normal">
+                  <span className="font-medium">Adjustments</span>
+                  <span className="text-muted-foreground mt-0.5 block text-xs">
+                    Added, deducted or reversed by an administrator, each with its reason.
+                  </span>
                 </TableCell>
+                <TableCell />
                 <TableCell className="text-right font-medium tabular-nums">{formatInr(adjustments, { signed: true })}</TableCell>
               </TableRow>
             ) : null}
@@ -148,7 +177,6 @@ export function BreakdownCard({ breakdown, adjustments, total, admin }) {
               <TableCell className="text-right tabular-nums" title="Classes taught; conversions are not classes">
                 {classes}
               </TableCell>
-              <TableCell colSpan={admin ? 3 : 2} />
               <TableCell className="text-right tabular-nums">{formatInr(total)}</TableCell>
             </TableRow>
           </TableFooter>
@@ -157,6 +185,142 @@ export function BreakdownCard({ breakdown, adjustments, total, admin }) {
       {breakdown.some((type) => type.class_type === CONVERSION) ? (
         <p className="text-muted-foreground mt-2 text-xs">Demo Conversion: {CONVERSION_NOTE}</p>
       ) : null}
+      <EarningsBreakdownDialog
+        type={breakdown.find((type) => type.class_type === view.classType) || null}
+        admin={admin}
+        period={period}
+        open={view.open}
+        onOpenChange={(next) => setView((now) => ({ ...now, open: next }))}
+        returnFocusTo={opener}
+      />
+    </Panel>
+  );
+}
+
+/**
+ * One class type's earnings in the period (`type`, a breakdown entry) by the
+ * rate each class was paid at -- the rate stored with it when it ended, never
+ * today's: a row per rate (for an administrator, per rate and whose rate it
+ * was), with its classes, payable hours (Normal Sessions) and what it earned,
+ * and the class type's total as the API counts it. Read only. Closed, it gives
+ * focus back to `returnFocusTo` (a ref), the control that opened it.
+ */
+export function EarningsBreakdownDialog({ type, admin, period, open, onOpenChange, returnFocusTo }) {
+  // Highest rate first; one amount paid as both the global and the tutor's own rate keeps one order.
+  const lines = [...(type?.lines || [])].sort(
+    (a, b) => Number(b.rate) - Number(a.rate) || (a.rate_source || '').localeCompare(b.rate_source || '')
+  );
+  const unit = type?.unit;
+  const conversion = type?.class_type === CONVERSION;
+  const hours = unit === 'HOUR';
+  const label = type ? classTypeLabel(type.class_type) : '';
+  const per = { HOUR: 'per hour', CONVERSION: 'per converted Demo' }[unit] || 'per class';
+  const cell = 'px-2 sm:px-4';
+  const giveFocusBack = (event) => {
+    if (!returnFocusTo?.current) return;
+    event.preventDefault();
+    returnFocusTo.current.focus();
+  };
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        className="flex max-h-[min(44rem,calc(100dvh-2rem))] flex-col overflow-hidden p-4 sm:max-w-xl sm:p-6"
+        onCloseAutoFocus={giveFocusBack}
+      >
+        <div className="flex shrink-0 items-start gap-3 pr-8">
+          <span className="bg-muted text-muted-foreground flex size-9 shrink-0 items-center justify-center rounded-md">
+            <ChartNoAxesColumnIcon className="size-5" aria-hidden="true" />
+          </span>
+          <DialogHeader className="min-w-0 gap-1 text-left">
+            <DialogTitle className="leading-snug">{label} – Earnings breakdown</DialogTitle>
+            <DialogDescription>
+              {monthLabel(period)} · Earnings grouped by the rate that was applied to completed classes.
+            </DialogDescription>
+          </DialogHeader>
+        </div>
+        <div className="-mx-4 min-h-0 flex-1 overflow-y-auto px-4 sm:-mx-6 sm:px-6">
+          {lines.length ? (
+            <Table aria-label={`${label} earnings by rate`}>
+              <TableHeader>
+                <TableRow className="bg-muted/50">
+                  <TableHead className={cn(cell, 'whitespace-normal')}>{`Rate (${per})`}</TableHead>
+                  {admin ? <TableHead className={cn(cell, 'hidden sm:table-cell')}>Rate type</TableHead> : null}
+                  {hours ? <TableHead className={cn(cell, 'text-right')}>Hours</TableHead> : null}
+                  <TableHead className={cn(cell, 'text-right')}>{conversion ? 'Conversions' : 'Classes'}</TableHead>
+                  <TableHead className={cn(cell, 'text-right')}>Earned</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {lines.map((line) => (
+                  <TableRow key={`${line.rate}-${line.rate_source ?? ''}`}>
+                    <TableCell className={cn(cell, 'whitespace-normal')}>
+                      <span className="tabular-nums">{rateLabel(line.rate, unit)}</span>
+                      {/* On a narrow screen whose rate it was goes under the rate. */}
+                      {admin ? (
+                        <span className="mt-1 block sm:hidden">
+                          <RateSourceBadge source={line.rate_source} />
+                        </span>
+                      ) : null}
+                    </TableCell>
+                    {admin ? (
+                      <TableCell className={cn(cell, 'hidden sm:table-cell')}>
+                        <RateSourceBadge source={line.rate_source} />
+                      </TableCell>
+                    ) : null}
+                    {hours ? <TableCell className={cn(cell, 'text-right tabular-nums')}>{unitsLabel(line.units, unit)}</TableCell> : null}
+                    <TableCell className={cn(cell, 'text-right tabular-nums')}>{line.classes}</TableCell>
+                    <TableCell className={cn(cell, 'text-right font-medium tabular-nums')}>
+                      {formatInr(line.amount, { signed: conversion })}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+              <TableFooter>
+                <TableRow>
+                  <TableCell className={cell}>Total</TableCell>
+                  {admin ? <TableCell className={cn(cell, 'hidden sm:table-cell')} /> : null}
+                  {hours ? <TableCell className={cn(cell, 'text-right tabular-nums')}>{unitsLabel(type.units, unit)}</TableCell> : null}
+                  <TableCell className={cn(cell, 'text-right tabular-nums')}>{type.classes}</TableCell>
+                  <TableCell className={cn(cell, 'text-right tabular-nums')}>{formatInr(type.amount, { signed: conversion })}</TableCell>
+                </TableRow>
+              </TableFooter>
+            </Table>
+          ) : (
+            <p className="text-muted-foreground py-6 text-center text-sm">Nothing earned for {label} in this period.</p>
+          )}
+        </div>
+        {/* <div role="note" className="bg-info/10 flex shrink-0 items-start gap-3 rounded-lg px-4 py-3 text-sm">
+          <InfoIcon className="text-info mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <p>
+            {conversion
+              ? 'Each conversion keeps the rate that was in effect when the student enrolled. The rate is what a converted Demo earns in all, so a conversion adds the difference over what the Demo earned (₹350 − ₹200 = +₹150).'
+              : 'Each class keeps the rate that was in effect when it ended.'}
+          </p>
+        </div> */}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * The rates a tutor is paid at now (`rates`, as the API resolves them: their
+ * own rate where they have one, else the global one) -- for classes that end
+ * from now on. Earned classes keep the rate they were paid at.
+ */
+export function CurrentRatesCard({ rates }) {
+  return (
+    <Panel icon={TagIcon} title="Your current rates" subtitle="">
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4 sm:gap-x-0 sm:divide-x">
+        {(rates || []).map((rate) => (
+          <div key={rate.class_type} className="min-w-0 sm:px-4 sm:first:pl-0">
+            <dt className="text-muted-foreground text-xs">{classTypeLabel(rate.class_type)}</dt>
+            <dd className="mt-1 font-semibold tabular-nums">{rate.amount ? rateLabel(rate.amount, rate.unit) : 'Not set yet'}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="text-muted-foreground mt-3 text-xs">
+        
+      </p>
     </Panel>
   );
 }

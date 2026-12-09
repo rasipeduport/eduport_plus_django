@@ -269,7 +269,7 @@ export default function TutorEarningsDetailPage({ user }) {
 
         <div className="grid gap-4 xl:grid-cols-3">
           <div className="min-w-0 xl:col-span-2">
-            <BreakdownCard breakdown={data.breakdown} adjustments={data.adjustments} total={summary.earned} admin />
+            <BreakdownCard breakdown={data.breakdown} adjustments={data.adjustments} total={summary.earned} period={month} admin />
           </div>
           <RatesPanel
             data={data}
