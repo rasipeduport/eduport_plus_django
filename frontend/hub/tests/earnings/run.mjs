@@ -405,9 +405,13 @@ test('Needs review: a class changed since it was shown is not kept, and the tuto
   assert.equal(calls('GET', DETAIL_URL).length, 2, 'the tutor page is read again');
 });
 
-test('Tutor page: an adjustment deducts with its sign, month and reason', async () => {
+// The tutor as the API names them on their page, with their Tutor ID.
+const withTutorId = (extra = {}) => detail(true, { tutor: { ...detail(true).tutor, tutor_code: 'EPT0007' }, ...extra });
+const dialogText = () => (document.querySelector('[role="dialog"]')?.textContent || '').replace(/\s+/g, ' ');
+
+test('Tutor page: an adjustment is confirmed -- tutor, type and amount -- before it deducts with its sign, month and reason', async () => {
   serve({
-    [`GET ${DETAIL_URL}`]: detail(true),
+    [`GET ${DETAIL_URL}`]: withTutorId(),
     [`GET ${DETAIL_URL}entries/`]: page(ENTRIES),
     [`POST ${DETAIL_URL}adjustments/`]: (call) => ({ success: true,
       entry: { ...ENTRIES[0], id: 'adj-1', kind: 'ADJUSTMENT', amount: call.data.amount, reason: call.data.reason } }),
@@ -417,10 +421,89 @@ test('Tutor page: an adjustment deducts with its sign, month and reason', async 
   await check(document.querySelectorAll('input[name="adjustment-direction"]')[1]);
   await type(document.querySelector('#adjustment-amount'), '150.50');
   await type(document.querySelector('#adjustment-reason'), 'Class cut short by 20 minutes');
-  await click(buttons('Add adjustment').at(-1));
+  await click(buttons('Review adjustment')[0]);
+  // Nothing is saved yet: the second step shows the tutor, their ID, the type and the signed amount -- and only those.
+  assert.equal(calls('POST', `${DETAIL_URL}adjustments/`).length, 0);
+  for (const words of ['Confirm adjustment', 'Tutor A', 'EPT0007', 'Deduct from earnings', '−₹150.50']) {
+    assert.ok(dialogText().includes(words), `${words}: ${dialogText()}`);
+  }
+  for (const words of ['Class cut short', 'Counts in', 'Reason']) assert.ok(!dialogText().includes(words), `${words} shown`);
+  // Back keeps what was typed.
+  await click(buttons('Back')[0]);
+  assert.equal(document.querySelector('#adjustment-amount').value, '150.50');
+  assert.equal(document.querySelector('#adjustment-reason').value, 'Class cut short by 20 minutes');
+  assert.equal(calls('POST', `${DETAIL_URL}adjustments/`).length, 0);
+  await click(buttons('Review adjustment')[0]);
+  await click(buttons('Confirm adjustment')[0]);
   assert.deepEqual(calls('POST', `${DETAIL_URL}adjustments/`).map((c) => c.data),
     [{ amount: '-150.50', month: '2026-12', reason: 'Class cut short by 20 minutes', entry: null }]);
   assert.ok(text().includes('Adjustment of −₹150.50 added.'), text());
+});
+
+test('Tutor page: an adjustment above ₹10,000, of ₹0 or with a sign is refused on the form, and ₹10,000 is allowed', async () => {
+  serve({ [`GET ${DETAIL_URL}`]: withTutorId(), [`GET ${DETAIL_URL}entries/`]: page(ENTRIES) });
+  await open('detail', { user: ADMIN, tutorId: TUTOR_ID });
+  await click(buttons('Add adjustment')[0]);
+  await type(document.querySelector('#adjustment-reason'), 'Bonus');
+  const amount = () => document.querySelector('#adjustment-amount');
+  for (const [typed, message] of [
+    ['10000.01', 'An adjustment can be at most ₹10,000.'],
+    ['100000000', 'An adjustment can be at most ₹10,000.'],
+    ['0', 'Enter an amount above ₹0.'],
+    ['0.00', 'Enter an amount above ₹0.'],
+    ['-500', 'Enter the amount without a minus sign.'],
+    ['10,000', 'Enter the amount in rupees, such as 2500 or 2500.50.'],
+    ['12.345', 'Enter the amount in rupees, such as 2500 or 2500.50.'],
+  ]) {
+    await type(amount(), typed);
+    assert.ok(text().includes(message), `${typed}: ${text()}`);
+    assert.equal(amount().getAttribute('aria-invalid'), 'true', typed);
+    assert.equal(buttons('Review adjustment')[0].disabled, true, typed);
+  }
+  await type(amount(), '10000');
+  assert.ok(text().includes('Maximum adjustment: ₹10,000.'), text());
+  assert.equal(amount().getAttribute('aria-invalid'), null);
+  await click(buttons('Review adjustment')[0]);
+  for (const words of ['Add to earnings', '+₹10,000', 'EPT0007']) assert.ok(dialogText().includes(words), `${words}: ${dialogText()}`);
+  await click(buttons('Back')[0]);
+  assert.equal(calls('POST', `${DETAIL_URL}adjustments/`).length, 0);
+});
+
+test('Tutor page: the click or key press that opens the confirmation never saves the adjustment', async () => {
+  serve({ [`GET ${DETAIL_URL}`]: withTutorId(), [`GET ${DETAIL_URL}entries/`]: page(ENTRIES) });
+  await open('detail', { user: ADMIN, tutorId: TUTOR_ID });
+  await click(buttons('Add adjustment')[0]);
+  await type(document.querySelector('#adjustment-amount'), '150');
+  await type(document.querySelector('#adjustment-reason'), 'Bonus');
+  const review = buttons('Review adjustment')[0];
+  await click(review);
+  // Confirm is a button of its own, not the Review button relabelled -- and the focus is on Back.
+  const confirm = buttons('Confirm adjustment')[0];
+  assert.notEqual(confirm, review);
+  assert.equal(document.activeElement, buttons('Back')[0]);
+  // The second click of a double-click, landing where Review was, sends nothing.
+  await act(async () => confirm.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 2 })));
+  await settle();
+  assert.equal(calls('POST', `${DETAIL_URL}adjustments/`).length, 0);
+  assert.ok(dialogText().includes('Confirm adjustment'), dialogText());
+});
+
+test('Tutor page: an adjustment amount the API refuses goes back to the form with its message', async () => {
+  serve({
+    [`GET ${DETAIL_URL}`]: withTutorId(),
+    [`GET ${DETAIL_URL}entries/`]: page(ENTRIES),
+    [`POST ${DETAIL_URL}adjustments/`]: () =>
+      refusal(400, { code: 'INVALID_INPUT', field: 'amount', error: 'An adjustment can be at most ₹10,000.' }),
+  });
+  await open('detail', { user: ADMIN, tutorId: TUTOR_ID });
+  await click(buttons('Add adjustment')[0]);
+  await type(document.querySelector('#adjustment-amount'), '500');
+  await type(document.querySelector('#adjustment-reason'), 'Bonus');
+  await click(buttons('Review adjustment')[0]);
+  await click(buttons('Confirm adjustment')[0]);
+  assert.equal(calls('POST', `${DETAIL_URL}adjustments/`).length, 1);
+  assert.equal(document.querySelector('#adjustment-amount').value, '500');
+  assert.ok(text().includes('An adjustment can be at most ₹10,000.'), text());
 });
 
 test('Global rates: only a changed rate is sent, with its reason', async () => {

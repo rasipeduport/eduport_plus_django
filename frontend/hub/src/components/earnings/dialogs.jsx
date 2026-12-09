@@ -3,6 +3,7 @@ import { AlertTriangleIcon, ShieldAlertIcon } from 'lucide-react';
 
 import api from '@/lib/api';
 import {
+  ADJUSTMENT_MAX,
   CLASS_TYPES,
   CONVERSION,
   CONVERSION_NOTE,
@@ -434,8 +435,10 @@ export function ReverseEntryDialog({ entry, tutorName, open, onOpenChange, onSav
  * Add to or deduct from `tutor`'s earnings (POST
  * /api/earnings/tutors/<id>/adjustments/) in a month since the activation,
  * optionally about one of their classes (`entries`: earnings to pick from),
- * with the reason the tutor sees too. An adjustment is never edited: a
- * mistaken one is reversed.
+ * with the reason the tutor sees too. At most ADJUSTMENT_MAX either way,
+ * and saved only once the administrator confirms the tutor, the type and the
+ * amount on a second step. An adjustment is never edited: a mistaken one is
+ * reversed.
  */
 export function AdjustmentDialog({ tutor, months, entries, open, onOpenChange, onSaved }) {
   const [direction, setDirection] = useState('add');
@@ -443,6 +446,7 @@ export function AdjustmentDialog({ tutor, months, entries, open, onOpenChange, o
   const [month, setMonth] = useState('');
   const [about, setAbout] = useState('');
   const [reason, setReason] = useState('');
+  const [step, setStep] = useState('form');
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
   useOnOpen(open, () => {
@@ -451,17 +455,27 @@ export function AdjustmentDialog({ tutor, months, entries, open, onOpenChange, o
     setMonth(months?.[0] || '');
     setAbout('');
     setReason('');
+    setStep('form');
     setError('');
   });
 
-  const valid = AMOUNT_RE.test(amount) && Number(amount) > 0 && reason.trim() && month;
+  const deduct = direction === 'deduct';
+  const amountProblem = adjustmentAmountProblem(amount);
+  const amountHint = `Maximum adjustment: ${formatInr(ADJUSTMENT_MAX)}.`;
+  const valid = amount.trim() && !amountProblem && reason.trim() && month;
   const classes = (entries || []).filter((entry) => entry.kind === 'EARNING');
+  const signed = `${deduct ? '-' : ''}${amount.trim()}`;
+
+  const review = () => {
+    if (!valid) return;
+    setError('');
+    setStep('confirm');
+  };
 
   const confirm = async () => {
     setPending(true);
     setError('');
     try {
-      const signed = `${direction === 'deduct' ? '-' : ''}${amount.trim()}`;
       const response = await api.post(`${EARNINGS_API}/tutors/${tutor.id}/adjustments/`, {
         amount: signed,
         month,
@@ -471,26 +485,104 @@ export function AdjustmentDialog({ tutor, months, entries, open, onOpenChange, o
       onOpenChange(false);
       onSaved?.(response.data);
     } catch (err) {
-      setError(earningsError(err, 'Could not add the adjustment.').message);
+      const refused = earningsError(err, 'Could not add the adjustment.');
+      // A field the API refused is fixed on the form.
+      if (refused.field) setStep('form');
+      setError(refused.message);
     } finally {
       setPending(false);
     }
   };
 
   return (
-    <FormDialog
-      open={open}
-      onOpenChange={(next) => !pending && onOpenChange(next)}
-      title={`Adjustment for ${nameOf(tutor)}`}
-      description="Added to the ledger with its reason, never edited: a mistaken adjustment is reversed."
-      error={error}
-      onConfirm={confirm}
-      confirmLabel="Add adjustment"
-      pendingLabel="Adding…"
-      confirmDisabled={!valid}
-      pending={pending}
-      size="md"
-    >
+    <Dialog open={open} onOpenChange={(next) => !pending && onOpenChange(next)}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{step === 'form' ? `Adjustment for ${nameOf(tutor)}` : 'Confirm adjustment'}</DialogTitle>
+          <DialogDescription>
+            {step === 'form'
+              ? 'Added to the ledger with its reason, never edited: a mistaken adjustment is reversed.'
+              : 'Check the tutor and the amount. Once added, an adjustment cannot be edited; a mistaken one is reversed.'}
+          </DialogDescription>
+        </DialogHeader>
+
+        {step === 'form' ? (
+          <AdjustmentForm
+            {...{ direction, setDirection, amount, setAmount, amountProblem, amountHint, month, setMonth, months }}
+            {...{ about, setAbout, classes, reason, setReason, pending }}
+          />
+        ) : (
+          <dl className="grid grid-cols-[8rem_minmax(0,1fr)] gap-y-2 rounded-lg border px-3 py-3 text-sm">
+            <dt className="text-muted-foreground">Tutor</dt>
+            <dd className="font-medium">{nameOf(tutor)}</dd>
+            <dt className="text-muted-foreground">Tutor ID</dt>
+            <dd className="font-mono text-xs leading-5">{tutor?.tutor_code || '—'}</dd>
+            <dt className="text-muted-foreground">Type</dt>
+            <dd>{deduct ? 'Deduct from earnings' : 'Add to earnings'}</dd>
+            <dt className="text-muted-foreground">Amount</dt>
+            <dd className="font-medium tabular-nums">{formatInr(signed, { signed: true })}</dd>
+          </dl>
+        )}
+
+        {error ? <p className="text-destructive text-sm">{error}</p> : null}
+
+        <DialogFooter>
+          {step === 'form' ? (
+            <>
+              <Button key="cancel" type="button" variant="outline" onClick={() => onOpenChange(false)}>
+                Cancel
+              </Button>
+              <Button key="review" type="button" onClick={review} disabled={!valid}>
+                Review adjustment
+              </Button>
+            </>
+          ) : (
+            <>
+              {/* Buttons of their own (not the form's, relabelled), with Back focused, and Confirm deaf to the
+                  second click of a double-click: the click or key press that opened this step never saves. */}
+              <Button key="back" type="button" variant="outline" onClick={() => setStep('form')} disabled={pending} autoFocus>
+                Back
+              </Button>
+              <Button key="confirm" type="button" onClick={(event) => event.detail < 2 && confirm()} disabled={pending}>
+                {pending ? 'Adding…' : 'Confirm adjustment'}
+              </Button>
+            </>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Why `value`, an adjustment's amount as typed (no sign: the direction carries it), cannot be sent; '' when it can or is blank. */
+function adjustmentAmountProblem(value) {
+  if (!value.trim()) return '';
+  if (/^\s*-/.test(value)) return 'Enter the amount without a minus sign. Choose “Deduct from earnings” to deduct.';
+  if (!AMOUNT_RE.test(value)) return 'Enter the amount in rupees, such as 2500 or 2500.50.';
+  if (!(Number(value) > 0)) return 'Enter an amount above ₹0.';
+  if (Number(value) > ADJUSTMENT_MAX) return `An adjustment can be at most ${formatInr(ADJUSTMENT_MAX)}.`;
+  return '';
+}
+
+function AdjustmentForm({
+  direction,
+  setDirection,
+  amount,
+  setAmount,
+  amountProblem,
+  amountHint,
+  month,
+  setMonth,
+  months,
+  about,
+  setAbout,
+  classes,
+  reason,
+  setReason,
+  pending,
+}) {
+  return (
+    <div className="grid gap-4">
       <fieldset className="flex gap-5 text-sm" disabled={pending}>
         <legend className="mb-2 text-sm font-medium">Direction</legend>
         {[
@@ -503,12 +595,29 @@ export function AdjustmentDialog({ tutor, months, entries, open, onOpenChange, o
           </label>
         ))}
       </fieldset>
-      <div className="grid gap-4 sm:grid-cols-2">
+      {/* Top-aligned columns: what is under Amount never moves Counts in. */}
+      <div className="grid items-start gap-4 sm:grid-cols-2">
         <div className="grid gap-2">
           <Label htmlFor="adjustment-amount" required>
             Amount (₹)
           </Label>
-          <Input id="adjustment-amount" inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} disabled={pending} />
+          <Input
+            id="adjustment-amount"
+            inputMode="decimal"
+            value={amount}
+            onChange={(event) => setAmount(event.target.value)}
+            disabled={pending}
+            aria-invalid={amountProblem ? true : undefined}
+            aria-describedby="adjustment-amount-message"
+          />
+          {/* One size for the hint and the error, in room kept for them (two lines on a phone, three beside Counts in):
+              switching Add / Deduct or showing an error never shifts the fields below. */}
+          <p
+            id="adjustment-amount-message"
+            className={`min-h-8 text-xs sm:min-h-12 ${amountProblem ? 'text-destructive' : 'text-muted-foreground'}`}
+          >
+            {amountProblem || amountHint}
+          </p>
         </div>
         <div className="grid gap-2">
           <Label htmlFor="adjustment-month" required>
@@ -547,7 +656,7 @@ export function AdjustmentDialog({ tutor, months, entries, open, onOpenChange, o
         </div>
       ) : null}
       <ReasonField id="adjustment-reason" value={reason} onChange={setReason} disabled={pending} hint="The tutor sees this reason." />
-    </FormDialog>
+    </div>
   );
 }
 

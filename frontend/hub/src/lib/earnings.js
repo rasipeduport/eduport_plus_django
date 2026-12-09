@@ -10,6 +10,9 @@ import { MENTOR_TIMEZONE, formatShortDateInZone, formatTimeInZone } from './time
 
 export const EARNINGS_API = '/api/earnings';
 
+// The most one adjustment adds or deducts, in rupees: the API refuses more (earnings.values.MAX_ADJUSTMENT).
+export const ADJUSTMENT_MAX = 10000;
+
 /** "₹27,625", "₹675.50", "−₹400": rupees with Indian grouping; paise only when there are some. */
 export function formatInr(value, { signed = false } = {}) {
   if (value === null || value === undefined || value === '') return '—';
