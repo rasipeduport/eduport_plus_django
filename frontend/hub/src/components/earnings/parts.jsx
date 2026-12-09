@@ -117,7 +117,7 @@ export function BreakdownCard({ breakdown, adjustments, total, admin }) {
                   <TableCell className="font-medium">
                     {first ? classTypeLabel(type.class_type) : null}
                     {first && conversion ? (
-                      <span className="text-muted-foreground block text-xs font-normal">Converted Demos · rate − Demo earning</span>
+                      <span className="text-muted-foreground block text-xs font-normal"></span>
                     ) : null}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">{line ? line.classes : 0}</TableCell>
