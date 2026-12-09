@@ -345,7 +345,7 @@ class ScoreLimitTests(HomeworkTestBase):
         self.assertEqual(res.status_code, 200, res.data)
         self.assertEqual((res.data['homework']['score'], res.data['homework']['max_score']), (0, 200))
 
-    def test_exam_scores_keep_no_upper_limit(self):
+    def test_validate_score_has_no_limit_unless_given(self):
         from exams.services import validate_score
         self.assertEqual(validate_score(1000, 1000), (1000, 1000))
         with self.assertRaisesMessage(ValueError, 'Maximum cannot be more than 200'):
