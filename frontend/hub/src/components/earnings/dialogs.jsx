@@ -435,18 +435,21 @@ export function ReverseEntryDialog({ entry, tutorName, open, onOpenChange, onSav
  * Add to or deduct from `tutor`'s earnings (POST
  * /api/earnings/tutors/<id>/adjustments/) in a month since the activation,
  * optionally about one of their classes (`entries`: earnings to pick from),
- * with the reason the tutor sees too. At most ADJUSTMENT_MAX either way,
- * and saved only once the administrator confirms the tutor, the type and the
- * amount on a second step. An adjustment is never edited: a mistaken one is
- * reversed.
+ * with the reason the tutor sees too. At most ADJUSTMENT_MAX either way --
+ * and a deduction at most `available`, the tutor's all-time earned less paid
+ * (the API checks both) -- and saved only once the administrator confirms the
+ * tutor, the type and the amount on a second step. An adjustment is never
+ * edited: a mistaken one is reversed.
  */
-export function AdjustmentDialog({ tutor, months, entries, open, onOpenChange, onSaved }) {
+export function AdjustmentDialog({ tutor, available, months, entries, open, onOpenChange, onSaved }) {
   const [direction, setDirection] = useState('add');
   const [amount, setAmount] = useState('');
   const [month, setMonth] = useState('');
   const [about, setAbout] = useState('');
   const [reason, setReason] = useState('');
   const [step, setStep] = useState('form');
+  // What the API said of the amount, shown under it until the amount or the direction changes.
+  const [amountRefusal, setAmountRefusal] = useState('');
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
   useOnOpen(open, () => {
@@ -456,15 +459,28 @@ export function AdjustmentDialog({ tutor, months, entries, open, onOpenChange, o
     setAbout('');
     setReason('');
     setStep('form');
+    setAmountRefusal('');
     setError('');
   });
 
   const deduct = direction === 'deduct';
-  const amountProblem = adjustmentAmountProblem(amount);
-  const amountHint = `Maximum adjustment: ${formatInr(ADJUSTMENT_MAX)}.`;
+  const amountProblem = adjustmentAmountProblem(amount, { deduct, available }) || amountRefusal;
+  // A deduction's hint names the most that can be deducted: the unpaid earnings, never below ₹0 or above one adjustment's maximum.
+  const amountHint =
+    deduct && available != null && Number.isFinite(Number(available))
+      ? `You can deduct up to ${formatInr(Math.min(Math.max(Number(available), 0), ADJUSTMENT_MAX))} from the tutor's available unpaid earnings.`
+      : `Maximum adjustment: ${formatInr(ADJUSTMENT_MAX)}.`;
   const valid = amount.trim() && !amountProblem && reason.trim() && month;
   const classes = (entries || []).filter((entry) => entry.kind === 'EARNING');
   const signed = `${deduct ? '-' : ''}${amount.trim()}`;
+  const changeAmount = (value) => {
+    setAmount(value);
+    setAmountRefusal('');
+  };
+  const changeDirection = (value) => {
+    setDirection(value);
+    setAmountRefusal('');
+  };
 
   const review = () => {
     if (!valid) return;
@@ -486,9 +502,10 @@ export function AdjustmentDialog({ tutor, months, entries, open, onOpenChange, o
       onSaved?.(response.data);
     } catch (err) {
       const refused = earningsError(err, 'Could not add the adjustment.');
-      // A field the API refused is fixed on the form.
+      // A field the API refused is fixed on the form -- the amount's message under the amount.
       if (refused.field) setStep('form');
-      setError(refused.message);
+      if (refused.field === 'amount') setAmountRefusal(refused.message);
+      else setError(refused.message);
     } finally {
       setPending(false);
     }
@@ -508,7 +525,7 @@ export function AdjustmentDialog({ tutor, months, entries, open, onOpenChange, o
 
         {step === 'form' ? (
           <AdjustmentForm
-            {...{ direction, setDirection, amount, setAmount, amountProblem, amountHint, month, setMonth, months }}
+            {...{ direction, setDirection: changeDirection, amount, setAmount: changeAmount, amountProblem, amountHint, month, setMonth, months }}
             {...{ about, setAbout, classes, reason, setReason, pending }}
           />
         ) : (
@@ -554,13 +571,17 @@ export function AdjustmentDialog({ tutor, months, entries, open, onOpenChange, o
   );
 }
 
-/** Why `value`, an adjustment's amount as typed (no sign: the direction carries it), cannot be sent; '' when it can or is blank. */
-function adjustmentAmountProblem(value) {
+/**
+ * Why `value`, an adjustment's amount as typed (no sign: the direction carries it), cannot be sent; '' when it can or is
+ * blank. A deduction (`deduct`) is at most `available`, the tutor's all-time earned less paid; an addition is not limited by it.
+ */
+function adjustmentAmountProblem(value, { deduct = false, available } = {}) {
   if (!value.trim()) return '';
   if (/^\s*-/.test(value)) return 'Enter the amount without a minus sign. Choose “Deduct from earnings” to deduct.';
   if (!AMOUNT_RE.test(value)) return 'Enter the amount in rupees, such as 2500 or 2500.50.';
   if (!(Number(value) > 0)) return 'Enter an amount above ₹0.';
   if (Number(value) > ADJUSTMENT_MAX) return `An adjustment can be at most ${formatInr(ADJUSTMENT_MAX)}.`;
+  if (deduct && Number(value) > Number(available)) return "This deduction exceeds the tutor's available earnings.";
   return '';
 }
 

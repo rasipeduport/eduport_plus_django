@@ -506,6 +506,92 @@ test('Tutor page: an adjustment amount the API refuses goes back to the form wit
   assert.ok(text().includes('An adjustment can be at most ₹10,000.'), text());
 });
 
+test("Tutor page: a deduction is at most the tutor's available earnings (earned − paid) -- within, exactly, beyond, none once overpaid", async () => {
+  // ₹975 earned and ₹500 paid all time (the fixture's summary): ₹475 available.
+  serve({
+    [`GET ${DETAIL_URL}`]: withTutorId(),
+    [`GET ${DETAIL_URL}entries/`]: page(ENTRIES),
+    [`POST ${DETAIL_URL}adjustments/`]: (call) => ({ success: true,
+      entry: { ...ENTRIES[0], id: 'adj-2', kind: 'ADJUSTMENT', amount: call.data.amount, reason: call.data.reason } }),
+  });
+  await open('detail', { user: ADMIN, tutorId: TUTOR_ID });
+  await click(buttons('Add adjustment')[0]);
+  const amount = () => document.querySelector('#adjustment-amount');
+  const message = () => document.querySelector('#adjustment-amount-message').textContent.trim();
+  const direction = (index) => check(document.querySelectorAll('input[name="adjustment-direction"]')[index]);
+  await type(document.querySelector('#adjustment-reason'), 'Correction');
+  await direction(1);
+  assert.equal(message(), "You can deduct up to ₹475 from the tutor's available unpaid earnings.");
+  for (const [typed, allowed] of [['300', true], ['475', true], ['475.01', false], ['975', false]]) {
+    await type(amount(), typed);
+    assert.equal(buttons('Review adjustment')[0].disabled, !allowed, typed);
+    assert.equal(amount().getAttribute('aria-invalid'), allowed ? null : 'true', typed);
+    if (!allowed) assert.equal(message(), "This deduction exceeds the tutor's available earnings.", typed);
+  }
+  // Add to earnings is not limited by the earnings.
+  await direction(0);
+  assert.equal(message(), 'Maximum adjustment: ₹10,000.');
+  assert.equal(buttons('Review adjustment')[0].disabled, false);
+  // Exactly the available earnings, deducted through the confirmation.
+  await direction(1);
+  await type(amount(), '475');
+  await click(buttons('Review adjustment')[0]);
+  assert.ok(dialogText().includes('−₹475'), dialogText());
+  await click(buttons('Confirm adjustment')[0]);
+  assert.deepEqual(calls('POST', `${DETAIL_URL}adjustments/`).map((c) => c.data.amount), ['-475']);
+  await cleanup(); cleanup = null;
+
+  // A tutor already overpaid (earned − paid below zero): nothing can be deducted, and an addition still can be made.
+  serve({ [`GET ${DETAIL_URL}`]: withTutorId({ summary: { ...detail(true).summary, outstanding: '-100.00', balance_state: 'overpaid' } }),
+    [`GET ${DETAIL_URL}entries/`]: page(ENTRIES) });
+  await open('detail', { user: ADMIN, tutorId: TUTOR_ID });
+  await click(buttons('Add adjustment')[0]);
+  await type(document.querySelector('#adjustment-reason'), 'Correction');
+  await direction(1);
+  await type(amount(), '');
+  assert.equal(message(), "You can deduct up to ₹0 from the tutor's available unpaid earnings.");
+  await type(amount(), '1');
+  assert.equal(message(), "This deduction exceeds the tutor's available earnings.");
+  assert.equal(buttons('Review adjustment')[0].disabled, true);
+  await direction(0);
+  assert.equal(buttons('Review adjustment')[0].disabled, false);
+  assert.equal(calls('POST', `${DETAIL_URL}adjustments/`).length, 0);
+  await cleanup(); cleanup = null;
+
+  // ₹25,000 unpaid: one deduction still takes at most ₹10,000, and the hint says so.
+  serve({ [`GET ${DETAIL_URL}`]: withTutorId({ summary: { ...detail(true).summary, outstanding: '25000.00' } }),
+    [`GET ${DETAIL_URL}entries/`]: page(ENTRIES) });
+  await open('detail', { user: ADMIN, tutorId: TUTOR_ID });
+  await click(buttons('Add adjustment')[0]);
+  await direction(1);
+  assert.equal(message(), "You can deduct up to ₹10,000 from the tutor's available unpaid earnings.");
+});
+
+test('Tutor page: a deduction the API refuses on its amount goes back to the form, the message under the amount', async () => {
+  // The earnings changed since the page was read: the API has the last word.
+  serve({
+    [`GET ${DETAIL_URL}`]: withTutorId(),
+    [`GET ${DETAIL_URL}entries/`]: page(ENTRIES),
+    [`POST ${DETAIL_URL}adjustments/`]: () => refusal(409, { code: 'EXCEEDS_EARNINGS', field: 'amount', available: '100.00',
+      error: "This deduction exceeds the tutor's available earnings." }),
+  });
+  await open('detail', { user: ADMIN, tutorId: TUTOR_ID });
+  await click(buttons('Add adjustment')[0]);
+  await check(document.querySelectorAll('input[name="adjustment-direction"]')[1]);
+  await type(document.querySelector('#adjustment-amount'), '400');
+  await type(document.querySelector('#adjustment-reason'), 'Correction');
+  await click(buttons('Review adjustment')[0]);
+  await click(buttons('Confirm adjustment')[0]);
+  assert.equal(calls('POST', `${DETAIL_URL}adjustments/`).length, 1);
+  assert.equal(document.querySelector('#adjustment-amount').value, '400');
+  assert.equal(document.querySelector('#adjustment-amount-message').textContent.trim(), "This deduction exceeds the tutor's available earnings.");
+  assert.equal(buttons('Review adjustment')[0].disabled, true);
+  // A new amount clears it.
+  await type(document.querySelector('#adjustment-amount'), '50');
+  assert.equal(document.querySelector('#adjustment-amount-message').textContent.trim(), "You can deduct up to ₹475 from the tutor's available unpaid earnings.");
+  assert.equal(buttons('Review adjustment')[0].disabled, false);
+});
+
 test('Global rates: only a changed rate is sent, with its reason', async () => {
   const ratesData = { ...STATUS, history: [], tutors: [],
     rates: [['DIAGNOSTIC', 'CLASS', '300.00'], ['DEMO', 'CLASS', '300.00'], ['SESSION', 'HOUR', '400.00']]

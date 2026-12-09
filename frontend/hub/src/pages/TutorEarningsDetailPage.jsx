@@ -395,6 +395,7 @@ export default function TutorEarningsDetailPage({ user }) {
           />
           <AdjustmentDialog
             tutor={data.tutor}
+            available={data.summary.outstanding}
             months={data.months}
             entries={entries?.results}
             open={dialog?.kind === 'adjust'}
