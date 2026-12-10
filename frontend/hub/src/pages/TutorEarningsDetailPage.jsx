@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangleIcon,
   ArrowLeftIcon,
+  ChevronRightIcon,
   HandCoinsIcon,
   HistoryIcon,
   HourglassIcon,
@@ -26,7 +27,6 @@ import {
   CONVERSION,
   rateLabel,
   reviewDetail,
-  stampLabel,
 } from '@/lib/earnings';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -38,7 +38,6 @@ import { AccessDeniedState, ErrorState, Notice } from '@/components/page/states'
 import {
   BreakdownCard,
   LedgerCard,
-  MonthFilter,
   MonthsCard,
   NotCountedCard,
   PaymentsCard,
@@ -48,18 +47,19 @@ import {
 import {
   AdjustmentDialog,
   KeepEarningDialog,
+  RateHistoryDialog,
   RecordPaymentDialog,
   ReverseEntryDialog,
   TutorRatesDialog,
   VoidPaymentDialog,
 } from '@/components/earnings/dialogs';
+import { PeriodFilter } from '@/components/earnings/period-filter';
 
-/** The tutor's rates in effect, each with where it comes from, and the rate history. */
-function RatesPanel({ data, onEdit }) {
-  const history = [
-    ...data.rate_history.tutor.map((version) => ({ ...version, whose: 'Tutor' })),
-    ...data.rate_history.global.map((version) => ({ ...version, whose: 'Global' })),
-  ].sort((a, b) => (a.effective_from < b.effective_from ? 1 : -1));
+// What the period filters -- and what it never does.
+const PERIOD_NOTE = '';
+
+/** The tutor's rates in effect, each with where it comes from, and a way to their rate history (`onHistory`). */
+function RatesPanel({ data, onEdit, onHistory, historyRef }) {
   return (
     <Panel
       icon={SlidersHorizontalIcon}
@@ -95,27 +95,20 @@ function RatesPanel({ data, onEdit }) {
           </li>
         ))}
       </ul>
-      <details className="mt-2 text-sm">
-        <summary className="flex cursor-pointer items-center gap-2 font-medium">
-          <HistoryIcon className="size-4" aria-hidden="true" />
-          Rate history
-        </summary>
-        <ul className="mt-2 flex flex-col gap-2">
-          {history.map((version) => (
-            <li key={version.id} className="text-xs">
-              <strong>{version.whose}</strong> · {classTypeLabel(version.class_type)}:{' '}
-              {version.amount ? rateLabel(version.amount, version.unit) : 'back to the global rate'} · from{' '}
-              {stampLabel(version.effective_from)}
-              {version.initial ? ' (initial pricing)' : ''} · {version.created_by?.name}
-              {version.reason ? ` · ${version.reason}` : ''}
-            </li>
-          ))}
-        </ul>
-        <p className="text-muted-foreground mt-2 text-xs">
-          A change applies to classes ending, or students enrolling, after it is saved. Earned classes and conversions keep
-          the rate stored with them.
-        </p>
-      </details>
+      <div className="mt-auto border-t pt-2">
+        <Button
+          ref={historyRef}
+          type="button"
+          variant="ghost"
+          aria-haspopup="dialog"
+          onClick={onHistory}
+          className="-mx-2 w-[calc(100%+1rem)] justify-start px-2"
+        >
+          <HistoryIcon className="text-muted-foreground" aria-hidden="true" />
+          <span className="flex-1 text-left">Rate history</span>
+          <ChevronRightIcon className="text-muted-foreground" aria-hidden="true" />
+        </Button>
+      </div>
     </Panel>
   );
 }
@@ -141,6 +134,8 @@ export default function TutorEarningsDetailPage({ user }) {
   const [reloadKey, setReloadKey] = useState(0);
   const [notice, setNotice] = useState(null);
   const [dialog, setDialog] = useState(null);
+  // The rates card's history row: focus goes back to it when the rate history closes.
+  const historyRow = useRef(null);
 
   const canRates = can(user, PERMISSIONS.manageTutorRates);
   const canPay = can(user, PERMISSIONS.manageTutorPayments);
@@ -221,10 +216,8 @@ export default function TutorEarningsDetailPage({ user }) {
         ) : null}
 
         <div className="flex flex-wrap items-center gap-3">
-          <MonthFilter months={data.months} value={month} onChange={pickMonth} />
-          <p className="text-muted-foreground text-xs">
-            The period filters earnings, classes and payments. The outstanding balance is always all-time.
-          </p>
+          <PeriodFilter months={data.months} value={month} onChange={pickMonth} note={PERIOD_NOTE} />
+          <p className="text-muted-foreground text-xs">{PERIOD_NOTE}</p>
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -277,9 +270,14 @@ export default function TutorEarningsDetailPage({ user }) {
 
         <div className="grid gap-4 xl:grid-cols-3">
           <div className="min-w-0 xl:col-span-2">
-            <BreakdownCard breakdown={data.breakdown} adjustments={data.adjustments} total={summary.earned} admin />
+            <BreakdownCard breakdown={data.breakdown} adjustments={data.adjustments} total={summary.earned} period={month} admin />
           </div>
-          <RatesPanel data={data} onEdit={canRates && data.pricing && data.tutor.is_tutor ? () => setDialog({ kind: 'rates' }) : null} />
+          <RatesPanel
+            data={data}
+            onEdit={canRates && data.pricing && data.tutor.is_tutor ? () => setDialog({ kind: 'rates' }) : null}
+            onHistory={() => setDialog({ kind: 'history' })}
+            historyRef={historyRow}
+          />
         </div>
 
         <NotCountedCard items={data.not_counted} />
@@ -395,6 +393,7 @@ export default function TutorEarningsDetailPage({ user }) {
           />
           <AdjustmentDialog
             tutor={data.tutor}
+            available={data.summary.outstanding}
             months={data.months}
             entries={entries?.results}
             open={dialog?.kind === 'adjust'}
@@ -407,6 +406,14 @@ export default function TutorEarningsDetailPage({ user }) {
             open={dialog?.kind === 'rates'}
             onOpenChange={(next) => !next && setDialog(null)}
             onSaved={() => reload(`Rates for ${data.tutor.name} saved.`)}
+          />
+          <RateHistoryDialog
+            tutor={data.tutor}
+            history={data.rate_history}
+            rates={data.rates}
+            open={dialog?.kind === 'history'}
+            onOpenChange={(next) => !next && setDialog(null)}
+            returnFocusTo={historyRow}
           />
         </>
       ) : null}

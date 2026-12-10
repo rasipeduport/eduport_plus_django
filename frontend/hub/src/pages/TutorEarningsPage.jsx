@@ -32,7 +32,8 @@ import { EmptyState, Page, PageHeader } from '@/components/page/page';
 import { FilterSelect, SearchField } from '@/components/page/list-toolbar';
 import { ResponsiveList } from '@/components/page/responsive-list';
 import { AccessDeniedState, ErrorState } from '@/components/page/states';
-import { BalanceBadge, DemoConversionCard, MonthFilter, RateSourceBadge, SyncNote } from '@/components/earnings/parts';
+import { BalanceBadge, DemoConversionCard, RateSourceBadge, SyncNote } from '@/components/earnings/parts';
+import { PeriodFilter } from '@/components/earnings/period-filter';
 import { RatesSheet } from '@/components/earnings/rates-sheet';
 import { ReviewSheet } from '@/components/earnings/review-sheet';
 
@@ -246,7 +247,7 @@ export default function TutorEarningsPage({ user }) {
 
         <div className="flex flex-wrap items-center gap-2">
           <SearchField value={q} onSearch={(text) => update({ q: text })} label="Search tutors" placeholder="Tutor name, email or Tutor ID…" />
-          <MonthFilter months={data.months} value={month} onChange={(value) => update({ month: value })} />
+          <PeriodFilter months={data.months} value={month} onChange={(value) => update({ month: value })} />
           <FilterSelect label="Balance" placeholder="All tutors" value={balance} onChange={(value) => update({ balance: value })} options={BALANCES} />
           <FilterSelect label="Rates" placeholder="Any rate" value={rate} onChange={(value) => update({ rate: value })} options={RATES} />
           {filtered ? (

@@ -37,6 +37,15 @@ class EarningsWorld(SessionLifecycleWorld):
         self.assertEqual(session.pk in self.eligible(), expected)
         self.assertEqual(eligibility.is_eligible(session), expected)
 
+    def taught(self, session, tutor=None, attended_by=None, notes=True):
+        """SessionLifecycleWorld.taught, then (``notes``) its tutor's notes: a class counts only with its notes in."""
+        session = super().taught(session, tutor=tutor, attended_by=attended_by)
+        if notes:
+            res = self.notes(tutor or session.tutor, session)
+            self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
+            session.refresh_from_db()
+        return session
+
     def record_outcome(self, user, session, reason, note=None):
         self.client.force_authenticate(user=user)
         return self.client.post(
@@ -135,6 +144,22 @@ class EligibilityTests(EarningsWorld):
             with self.subTest(start_time=session.start_time):
                 self.assert_counts(session, session.pk in counted)
 
+    def test_a_taught_class_counts_only_with_its_notes_in(self):
+        self.activate(self.now - timedelta(days=7))
+        # Completed by its tutor and attended, with no notes: it does not count.
+        session = self.taught(self.make(-timedelta(hours=2), started=True), notes=False)
+        self.assertIsNone(session.notes_link)
+        self.assert_counts(session, False)
+        # Its tutor's notes, whenever they come in, make it count.
+        self.assertEqual(self.notes(self.tutor, session).status_code, status.HTTP_200_OK)
+        self.assert_counts(session, True)
+        # Blank notes are no notes.
+        Session.objects.filter(pk=session.pk).update(notes_link='')
+        self.assert_counts(session, False)
+        # A file uploaded as its notes is its notes.
+        self.assertEqual(self.upload_notes(self.tutor, session).status_code, status.HTTP_200_OK)
+        self.assert_counts(session, True)
+
     def test_a_counted_class_counts_as_booked_however_late_its_completion(self):
         self.activate(self.now - timedelta(days=30))
         session = self.taught(self.make(-timedelta(days=12), hours=1.5, started=True))
@@ -190,10 +215,12 @@ class EligibilityTests(EarningsWorld):
         self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
         self.activate(self.now - timedelta(days=5))
         self.assertEqual(self.eligible(), set())
-        # Its former tutor completes the attended class later, explicitly: then it counts.
+        # Its former tutor completes the attended class later, explicitly, and adds its notes: then it counts.
         self.assertTrue(self.complete(self.tutor, recent).data['completed'])
         # The old one is completed too, days later -- but it ended before the activation.
         self.assertTrue(self.complete(self.tutor, old).data['completed'])
+        for session in (recent, old):
+            self.assertEqual(self.notes(self.tutor, session).status_code, status.HTTP_200_OK)
         self.assertEqual(self.eligible(), {recent.pk})
         self.assert_counts(old, False)
         self.assert_counts(recent, True)

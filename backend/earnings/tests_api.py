@@ -6,6 +6,8 @@ nothing. Every GET only reads.
 """
 import uuid
 from datetime import timedelta
+from decimal import Decimal
+from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.db import connection
@@ -17,9 +19,10 @@ from rest_framework import status
 from sessions.models import Session
 
 from . import ledger
-from .models import EarningEntry, EntryKind, TutorPayment
+from .models import ClassType, EarningEntry, EarningsRate, EntryKind, TutorPayment
+from .rates import set_tutor_rates
 from .tests_ledger import LedgerWorld
-from .values import india_today
+from .values import MAX_ADJUSTMENT, MAX_RATE, india_today
 
 User = get_user_model()
 
@@ -266,6 +269,143 @@ class ActionTests(EarningsApiWorld):
             'DIAGNOSTIC': '1', 'DEMO': '1', 'SESSION': '1', 'DEMO_CONVERSION': '1'}})
         self.assertEqual((res.status_code, res.data['code']), (status.HTTP_409_CONFLICT, 'PRICING_STARTED'))
 
+    def test_a_rate_above_ten_thousand_rupees_is_refused_on_its_field_by_the_global_and_tutor_rates(self):
+        # earnings.values.MAX_RATE, ₹10,000 a unit, for every class type -- through both endpoints the Hub sends to.
+        self.assertEqual(MAX_RATE, Decimal('10000.00'))
+        endpoints = (('rates', ()), ('tutor-rates', (str(self.tutor.pk),)))
+        before = EarningsRate.objects.count()
+        for name, args in endpoints:
+            for class_type in ClassType.values:
+                for amount, error in (('10000.01', 'A rate can be at most ₹10,000.'),
+                                      (10001, 'A rate can be at most ₹10,000.'),
+                                      ('100000000', 'A rate can be at most ₹10,000.'),
+                                      ('10000.001', 'Amounts go to the paisa at most (two decimals).')):
+                    with self.subTest(endpoint=name, class_type=class_type, amount=amount):
+                        res = self.call(self.admin, 'post', name, *args,
+                                        data={'rates': {class_type: amount}, 'reason': 'Typo'})
+                        self.assertEqual(
+                            (res.status_code, res.data['code'], res.data['field'], res.data['error']),
+                            (status.HTTP_400_BAD_REQUEST, 'INVALID_RATE', f'rates.{class_type}',
+                             f'{ClassType(class_type).label}: {error}'))
+        self.assertEqual(EarningsRate.objects.count(), before)
+        # The maximum itself is a rate: a new version from each endpoint.
+        for name, args in endpoints:
+            with self.subTest(endpoint=name, amount='10000'):
+                res = self.call(self.admin, 'post', name, *args, data={'rates': {'SESSION': '10000'}, 'reason': 'At the limit'})
+                self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
+        self.assertEqual(EarningsRate.objects.count(), before + 2)
+        self.assertEqual(set(EarningsRate.objects.filter(amount=Decimal('10000.00')).values_list('class_type', 'tutor')),
+                         {(ClassType.SESSION, None), (ClassType.SESSION, self.tutor.pk)})
+
+    def test_a_rate_above_ten_thousand_rupees_set_before_the_limit_stays_and_only_a_change_is_held_to_it(self):
+        # Rates in effect above ₹10,000, as they were written before the limit: the global Normal Sessions rate and
+        # the tutor's own.
+        set_before = timezone.now() - timedelta(minutes=5)
+        EarningsRate.objects.create(class_type=ClassType.SESSION, amount=Decimal('12000'), effective_from=set_before,
+                                    reason='Before the limit', created_by=self.admin)
+        EarningsRate.objects.create(class_type=ClassType.SESSION, tutor=self.tutor, amount=Decimal('15000'),
+                                    effective_from=set_before, reason='Before the limit', created_by=self.admin)
+        before = EarningsRate.objects.count()
+        overall, own = ('rates', ()), ('tutor-rates', (str(self.tutor.pk),))
+
+        def post(endpoint, rates):
+            name, args = endpoint
+            return self.call(self.admin, 'post', name, *args, data={'rates': rates, 'reason': 'Revision'})
+
+        # Sent as it is, it is no change -- not a refusal of its amount; beside another change, only that one is new.
+        for endpoint, amount in ((overall, '12000'), (own, '15000.00')):
+            with self.subTest(endpoint=endpoint[0], amount=amount):
+                res = post(endpoint, {'SESSION': amount})
+                self.assertEqual((res.status_code, res.data['code']), (status.HTTP_400_BAD_REQUEST, 'NO_CHANGE'))
+        self.assertEqual(post(overall, {'SESSION': '12000', 'DIAGNOSTIC': '350'}).status_code, status.HTTP_200_OK)
+        self.assertEqual(post(own, {'SESSION': '15000', 'DEMO': '350'}).status_code, status.HTTP_200_OK)
+        self.assertEqual(EarningsRate.objects.count(), before + 2)
+        # Any other amount above ₹10,000 is refused -- and so is the other tutor taking the global ₹12,000 as their own.
+        other = ('tutor-rates', (str(self.other_tutor.pk),))
+        for endpoint, amount in ((overall, '12500'), (own, '15000.01'), (other, '12000')):
+            with self.subTest(endpoint=endpoint, amount=amount):
+                res = post(endpoint, {'SESSION': amount})
+                self.assertEqual((res.status_code, res.data['code'], res.data['field'], res.data['error']),
+                                 (status.HTTP_400_BAD_REQUEST, 'INVALID_RATE', 'rates.SESSION',
+                                  'Normal Session: A rate can be at most ₹10,000.'))
+        self.assertEqual(EarningsRate.objects.count(), before + 2)
+        # Lowering it is a change like any other; what was set before the limit is kept as written.
+        self.assertEqual(post(overall, {'SESSION': '9000'}).status_code, status.HTTP_200_OK)
+        self.assertEqual(set(EarningsRate.objects.filter(amount__gt=MAX_RATE).values_list('tutor', 'amount')),
+                         {(None, Decimal('12000.00')), (self.tutor.pk, Decimal('15000.00'))})
+
+    def test_initial_rates_above_ten_thousand_rupees_are_refused_on_their_field(self):
+        good = {'DIAGNOSTIC': '300', 'DEMO': '300', 'SESSION': '400', 'DEMO_CONVERSION': '450'}
+        tutor = str(self.tutor.pk)
+        for data, field in (({'global': {**good, 'SESSION': '10000.01'}}, 'global.SESSION'),
+                            ({'global': good, 'tutors': [{'tutor': tutor, 'rates': {'SESSION': '10001'}}]},
+                             'tutors.0.rates.SESSION')):
+            with self.subTest(field=field):
+                res = self.call(self.admin, 'post', 'rates-initial', data={**data, 'confirm': True})
+                self.assertEqual((res.status_code, res.data['code'], res.data['field'], res.data['error']),
+                                 (status.HTTP_400_BAD_REQUEST, 'INVALID_RATE', field,
+                                  'Normal Session: A rate can be at most ₹10,000.'))
+        # Within it, only pricing having started (in this world) refuses them.
+        at_limit = {class_type: '10000' for class_type in ClassType.values}
+        res = self.call(self.admin, 'post', 'rates-initial', data={
+            'global': at_limit, 'tutors': [{'tutor': tutor, 'rates': {'SESSION': '10000'}}], 'confirm': True})
+        self.assertEqual((res.status_code, res.data['code']), (status.HTTP_409_CONFLICT, 'PRICING_STARTED'))
+
+    def test_the_rate_limit_and_the_adjustment_limit_are_each_their_own(self):
+        # Equal today -- ₹10,000 each -- but neither reads the other: moving one leaves the other where it is.
+        self.assertEqual((MAX_RATE, MAX_ADJUSTMENT), (Decimal('10000.00'), Decimal('10000.00')))
+        tutor = str(self.tutor.pk)
+
+        def adjust(amount):
+            return self.call(self.admin, 'post', 'tutor-adjustments', tutor, data={'amount': amount, 'reason': 'Bonus'})
+
+        def change_rate(amount):
+            return self.call(self.admin, 'post', 'rates', data={'rates': {'SESSION': amount}, 'reason': 'Revision'})
+
+        with mock.patch('earnings.rates.MAX_RATE', Decimal('500.00')):
+            self.assertEqual(adjust('10000').status_code, status.HTTP_201_CREATED)
+            res = adjust('10000.01')
+            self.assertEqual((res.status_code, res.data['error']), (status.HTTP_400_BAD_REQUEST, 'An adjustment can be at most ₹10,000.'))
+            res = change_rate('501')
+            self.assertEqual((res.status_code, res.data['error']), (status.HTTP_400_BAD_REQUEST, 'Normal Session: A rate can be at most ₹500.'))
+        with mock.patch('earnings.corrections.MAX_ADJUSTMENT', Decimal('500.00')):
+            self.assertEqual(change_rate('10000').status_code, status.HTTP_200_OK)
+            res = adjust('501')
+            self.assertEqual((res.status_code, res.data['code'], res.data['field']), (status.HTTP_400_BAD_REQUEST, 'INVALID_INPUT', 'amount'))
+
+    def test_an_adjustment_above_ten_thousand_rupees_is_refused_on_its_amount(self):
+        before = EarningEntry.objects.count()
+        for amount in ('10000.01', '-10000.01', '100000000', 100000000):
+            with self.subTest(amount=amount):
+                res = self.call(self.admin, 'post', 'tutor-adjustments', str(self.tutor.pk),
+                                data={'amount': amount, 'reason': 'Typo'})
+                self.assertEqual((res.status_code, res.data['code'], res.data['field'], res.data['error']),
+                                 (status.HTTP_400_BAD_REQUEST, 'INVALID_INPUT', 'amount', 'An adjustment can be at most ₹10,000.'))
+        self.assertEqual(EarningEntry.objects.count(), before)
+        for amount in ('10000', '-10000'):
+            with self.subTest(amount=amount):
+                res = self.call(self.admin, 'post', 'tutor-adjustments', str(self.tutor.pk),
+                                data={'amount': amount, 'reason': 'At the limit'})
+                self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.data)
+                self.assertEqual(res.data['entry']['amount'], f'{amount}.00')
+
+    def test_a_deduction_beyond_the_tutors_available_earnings_is_refused_on_its_amount(self):
+        # ₹675 earned (the tutor's own rate) and ₹100 paid: ₹575 available.
+        paid = self.call(self.admin, 'post', 'tutor-payments', str(self.tutor.pk), data=self.payment())
+        self.assertEqual(paid.status_code, status.HTTP_201_CREATED, paid.data)
+
+        def deduct(amount):
+            return self.call(self.admin, 'post', 'tutor-adjustments', str(self.tutor.pk), data={'amount': amount, 'reason': 'Deduction'})
+        res = deduct('-575.01')
+        self.assertEqual((res.status_code, res.data['code'], res.data['field'], res.data['available'], res.data['error']),
+                         (status.HTTP_409_CONFLICT, 'EXCEEDS_EARNINGS', 'amount', '575.00',
+                          "This deduction exceeds the tutor's available earnings."))
+        self.assertFalse(EarningEntry.objects.filter(kind=EntryKind.ADJUSTMENT).exists())
+        self.assertEqual(deduct('-575').status_code, status.HTTP_201_CREATED)
+        self.assertEqual(deduct('-0.01').status_code, status.HTTP_409_CONFLICT)
+        res = self.call(self.admin, 'post', 'tutor-adjustments', str(self.tutor.pk), data={'amount': '50', 'reason': 'Bonus'})
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.data)
+
     def test_an_earning_in_review_is_kept_as_earned_with_its_reason(self):
         res = self.call(self.admin, 'post', 'entry-keep', str(self.earning.pk), data={'reason': 'Ran as paid', 'seen': {}})
         self.assertEqual((res.status_code, res.data['code']), (status.HTTP_409_CONFLICT, 'NOT_IN_REVIEW'))
@@ -311,3 +451,77 @@ class TutorIdTests(EarningsApiWorld):
         row = next(row for row in self.call(self.admin, 'get', 'overview').data['tutors']
                    if row['id'] == str(self.other_tutor.pk))
         self.assertEqual((row['tutor_code'], row['active']), (code, False))
+
+
+class RateBreakdownTests(LedgerWorld):
+    """
+    The breakdown a class type: one total, and its earnings at each rate it was
+    paid at -- as each class's earning stored it when the class ended, never
+    at today's rate. The Admin's tutor page and the tutor's My Earnings add up
+    to the same figures; only the Admin's says whose rate each was.
+    """
+
+    call = EarningsApiWorld.call
+
+    def setUp(self):
+        super().setUp()
+        self.price(session='150')
+        now = timezone.now()
+
+        def rate(amount, days_ago, tutor=None):
+            EarningsRate.objects.create(class_type=ClassType.SESSION, tutor=tutor, amount=Decimal(amount),
+                                        effective_from=now - timedelta(days=days_ago), reason='Revision', created_by=self.admin)
+
+        self.completed(timedelta(days=6))  # ₹150 / hour, global: 1 h, ₹150
+        rate('300', 5)
+        self.completed(timedelta(days=4), hours=2)  # ₹300 / hour, global: 2 h, ₹600
+        rate('300', 3, tutor=self.tutor)
+        self.completed(timedelta(days=2))  # ₹300 / hour, the tutor's own: 1 h, ₹300
+        rate('400', 1, tutor=self.tutor)
+        self.completed(timedelta(hours=12))  # ₹400 / hour, the tutor's own: 1 h, ₹400
+        self.completed(timedelta(hours=6), hours=2)  # and 2 h more, ₹800
+        ledger.reconcile()
+
+    def pages(self):
+        return self.call(self.admin, 'get', 'tutor', str(self.tutor.pk)).data, self.call(self.tutor, 'get', 'me').data
+
+    @staticmethod
+    def sessions(data):
+        return next(row for row in data['breakdown'] if row['class_type'] == ClassType.SESSION)
+
+    @staticmethod
+    def totals(data):
+        return {row['class_type']: (row['classes'], str(row['units']), str(row['amount'])) for row in data['breakdown']}
+
+    def test_each_rate_a_class_type_was_paid_at_and_one_total_for_admin_and_tutor(self):
+        admin, mine = self.pages()
+        self.assertEqual(self.totals(admin), self.totals(mine))
+        self.assertEqual(self.totals(admin)[ClassType.SESSION], (5, '7.00', '2250.00'))
+        self.assertEqual((admin['summary']['earned'], mine['summary']['earned']), ('2250.00', '2250.00'))
+        # The Admin reads whose rate each was: ₹300 as the global rate and as the tutor's own are two lines.
+        self.assertEqual(sorted((line['rate'], line['classes'], str(line['units']), line['amount'], line['rate_source'])
+                                for line in self.sessions(admin)['lines']),
+                         [('150.00', 1, '1.00', '150.00', 'GLOBAL'), ('300.00', 1, '1.00', '300.00', 'TUTOR'),
+                          ('300.00', 1, '2.00', '600.00', 'GLOBAL'), ('400.00', 2, '3.00', '1200.00', 'TUTOR')])
+        # The tutor reads the same earnings a rate, with no source.
+        self.assertEqual(sorted((line['rate'], line['classes'], str(line['units']), line['amount'])
+                                for line in self.sessions(mine)['lines']),
+                         [('150.00', 1, '1.00', '150.00'), ('300.00', 2, '3.00', '900.00'), ('400.00', 2, '3.00', '1200.00')])
+        self.assertTrue(all('rate_source' not in line for line in self.sessions(mine)['lines']))
+        for data in (admin, mine):
+            for row in data['breakdown']:
+                with self.subTest(class_type=row['class_type'], admin='review' in data):
+                    self.assertEqual(sum(Decimal(line['amount']) for line in row['lines']), Decimal(row['amount']))
+                    self.assertEqual(sum(line['classes'] for line in row['lines']), row['classes'])
+
+    def test_a_new_rate_is_the_current_rate_and_leaves_what_was_earned_as_it_was(self):
+        before = self.pages()
+        self.assertEqual(next(r for r in before[1]['rates'] if r['class_type'] == ClassType.SESSION)['amount'], '400.00')
+        set_tutor_rates(self.admin, self.tutor, {'rates': {'SESSION': '500'}, 'reason': 'Promotion'})
+        ledger.reconcile()
+        after = self.pages()
+        for old, new in zip(before, after):
+            self.assertEqual(new['breakdown'], old['breakdown'])
+            self.assertEqual(new['summary']['earned'], old['summary']['earned'])
+            self.assertEqual(next(r for r in new['rates'] if r['class_type'] == ClassType.SESSION)['amount'], '500.00')
+        self.assertNotIn('500.00', {line['rate'] for line in self.sessions(after[1])['lines']})
