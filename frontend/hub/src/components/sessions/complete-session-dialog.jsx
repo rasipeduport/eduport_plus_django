@@ -83,6 +83,9 @@ export function CompleteSessionDialog({ session, onOpenChange, onCompleted }) {
 
   const studentName = current?.students?.full_name || current?.student?.full_name || '';
 
+  // The dialog lays its rows out in a grid, whose rows grow to their widest unbreakable content by default: a long
+  // file name (or title) would widen every row past the dialog and push the buttons out of view. `min-w-0` keeps each
+  // row to the dialog's width -- the file name then truncates -- and `break-words` wraps long words in the text rows.
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : close())}>
       <DialogContent className="sm:max-w-md">
@@ -92,18 +95,18 @@ export function CompleteSessionDialog({ session, onOpenChange, onCompleted }) {
         </DialogHeader>
 
         {current ? (
-          <p className="text-muted-foreground m-0 text-sm">
+          <p className="text-muted-foreground m-0 min-w-0 text-sm break-words">
             {[current.title, studentName].filter(Boolean).join(' · ')}
           </p>
         ) : null}
 
         {notesFailure ? (
-          <div role="status" className="bg-warning/10 text-warning flex items-start gap-2 rounded-lg px-3 py-2 text-sm">
+          <div role="status" className="bg-warning/10 text-warning flex min-w-0 items-start gap-2 rounded-lg px-3 py-2 text-sm">
             <CheckCircle2Icon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            <p className="m-0">{notesFailure}</p>
+            <p className="m-0 min-w-0 break-words">{notesFailure}</p>
           </div>
         ) : (
-          <div className="space-y-2">
+          <div className="min-w-0 space-y-2">
             {/* The notes field is the Sessions page's own input, themed through the legacy wrapper it is written for. */}
             <div className="legacy-ui">
               <ContentInput label="Session Notes" optional value={notes} onChange={setNotes} disabled={pending} />
@@ -114,7 +117,7 @@ export function CompleteSessionDialog({ session, onOpenChange, onCompleted }) {
           </div>
         )}
 
-        {error ? <p role="alert" className="text-destructive m-0 text-sm">{error}</p> : null}
+        {error ? <p role="alert" className="text-destructive m-0 min-w-0 text-sm break-words">{error}</p> : null}
 
         <DialogFooter>
           {notesFailure ? (
