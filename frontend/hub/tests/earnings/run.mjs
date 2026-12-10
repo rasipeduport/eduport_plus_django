@@ -875,6 +875,354 @@ test('Global rates: a Demo Conversion rate not set yet may stay blank, and is se
     [{ rates: { SESSION: '425', DEMO_CONVERSION: '350' }, reason: 'Annual revision' }]);
 });
 
+// ------------------------------------------------ the rate forms' own checks
+// Global Rates, a tutor's own rates and the initial pricing check a rate as the API does (earnings.rates: rupees to
+// the paisa, above ₹0, at most MAX_RATE -- ₹10,000 -- when newly set or changed; a Demo Conversion at least the Demo
+// it pairs with) before Save, under the field -- and put a refusal of the API under the field it names.
+const RATE_MAX_MESSAGE = 'A rate can be at most ₹10,000.';
+const RATE_LIMIT_HINT = 'Maximum rate: ₹10,000.';
+const byId = (id) => document.getElementById(id);
+const fieldError = (id) => byId(`${id}-error`)?.textContent.trim() ?? null;
+// The message sits right under its field: after the input, or after the row the input is in.
+const underField = (id) => [byId(id).nextElementSibling, byId(id).parentElement.nextElementSibling].includes(byId(`${id}-error`));
+const leave = async (el) => { await act(async () => el.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true }))); await settle(); };
+const globalRates = (extra = {}) => ({ ...STATUS, history: [], tutors: [],
+  rates: [['DIAGNOSTIC', 'CLASS', '300.00'], ['DEMO', 'CLASS', '300.00'], ['SESSION', 'HOUR', '400.00'], ['DEMO_CONVERSION', 'CONVERSION', '450.00']]
+    .map(([classType, unit, amount]) => ({ class_type: classType, unit, amount, effective_from: STATUS.activated_at })), ...extra });
+const openGlobalRates = async (ratesData, post = ratesData) => {
+  serve({ 'GET /api/earnings/overview/': OVERVIEW, 'GET /api/earnings/rates/': ratesData, 'POST /api/earnings/rates/': post });
+  await open('overview', { user: ADMIN });
+  await click(buttons('Global rates')[0]);
+};
+const openTutorRates = async (answer, post) => {
+  serve({ [`GET ${DETAIL_URL}`]: answer, [`GET ${DETAIL_URL}entries/`]: page(ENTRIES), [`POST ${DETAIL_URL}rates/`]: post });
+  await open('detail', { user: ADMIN, tutorId: TUTOR_ID });
+  await click(buttons('Edit tutor rates')[0]);
+};
+/** Choose `name` for the initial pricing's tutor row `index`, as the keyboard opens its dropdown. */
+const chooseTutor = async (index, name) => {
+  const trigger = byId(`initial-tutor-${index}`);
+  trigger.focus();
+  await act(async () => trigger.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  await settle();
+  await click([...document.querySelectorAll('[role="option"]')].find((el) => el.textContent.trim() === name));
+};
+
+test('Global rates: each rate checked as the API checks it -- its format, above ₹0, at most ₹10,000 -- under its field, Save off meanwhile', async () => {
+  await openGlobalRates(globalRates());
+  const save = () => buttons('Save new rates')[0];
+  // One line says the maximum, as the adjustment form says its own; each rate field points to it.
+  assert.equal(byId('global-rates-limit').textContent.trim(), RATE_LIMIT_HINT);
+  assert.equal(byId('global-SESSION').getAttribute('aria-describedby'), 'global-rates-limit');
+  await type(byId('global-reason'), 'Annual revision');
+  for (const [value, message] of [
+    ['10000.01', RATE_MAX_MESSAGE],
+    ['10001', RATE_MAX_MESSAGE],
+    ['100000000', RATE_MAX_MESSAGE],
+    ['10000.001', 'Rates go to the paisa at most (two decimals).'],
+    ['10,000', 'Enter the rate in rupees, such as 450 or 450.50.'],
+    ['0', 'Enter a rate above ₹0.'],
+    ['0.00', 'Enter a rate above ₹0.'],
+    ['-5', 'Enter a rate above ₹0.'],
+    ['12.345', 'Rates go to the paisa at most (two decimals).'],
+    ['1e3', 'Enter the rate in rupees, such as 450 or 450.50.'],
+    ['abc', 'Enter the rate in rupees, such as 450 or 450.50.'],
+  ]) {
+    await type(byId('global-SESSION'), value);
+    assert.equal(fieldError('global-SESSION'), message, value);
+    assert.ok(underField('global-SESSION'), `${value}: under the field`);
+    assert.equal(byId('global-SESSION').getAttribute('aria-invalid'), 'true', value);
+    assert.equal(byId('global-SESSION').getAttribute('aria-describedby'), 'global-SESSION-error global-rates-limit', value);
+    assert.ok(save().disabled, `${value}: not sent`);
+  }
+  for (const value of ['10000', '10000.00']) {
+    await type(byId('global-SESSION'), value);
+    assert.equal(fieldError('global-SESSION'), null, `${value}: the maximum itself is a rate`);
+    assert.ok(!save().disabled, value);
+  }
+  // A rate in effect cannot be removed: said once the field is left, Save off before that.
+  await type(byId('global-SESSION'), '');
+  assert.ok(save().disabled);
+  assert.equal(fieldError('global-SESSION'), null, 'not while still in the field');
+  await leave(byId('global-SESSION'));
+  assert.equal(fieldError('global-SESSION'), 'Enter a rate in rupees.');
+  await type(byId('global-SESSION'), '425');
+  assert.equal(fieldError('global-SESSION'), null);
+  assert.equal(document.querySelectorAll('[aria-invalid="true"]').length, 0);
+  await click(save());
+  assert.deepEqual(calls('POST', '/api/earnings/rates/').map((c) => c.data), [{ rates: { SESSION: '425' }, reason: 'Annual revision' }]);
+});
+
+test('Global rates: Demo Conversion at least Demo -- the global pair, and each current tutor whose own rate pairs with it', async () => {
+  await openGlobalRates(globalRates({ tutors: [
+    { id: TUTOR_ID, name: 'Tutor A', email: 'a@hub.test', active: true, own_rates: [{ class_type: 'DEMO', amount: '400.00' }] },
+    { id: 'tutor-b', name: 'Tutor B', email: 'b@hub.test', active: true, own_rates: [{ class_type: 'SESSION', amount: '500.00' }] },
+    { id: 'tutor-gone', name: 'Former Tutor', email: 'f@hub.test', active: false, own_rates: [{ class_type: 'DEMO', amount: '900.00' }] },
+  ] }));
+  const save = () => buttons('Save new rates')[0];
+  await type(byId('global-reason'), 'Revision');
+  await type(byId('global-DEMO_CONVERSION'), '250');
+  assert.equal(fieldError('global-DEMO_CONVERSION'), 'The Demo Conversion rate (₹250) must be at least the Demo rate (₹300).');
+  assert.ok(underField('global-DEMO_CONVERSION'));
+  assert.ok(save().disabled);
+  // A Demo raised above the Demo Conversion: the same rule, under Demo Conversion as the API names it.
+  await type(byId('global-DEMO_CONVERSION'), '450');
+  await type(byId('global-DEMO'), '500');
+  assert.equal(fieldError('global-DEMO_CONVERSION'), 'The Demo Conversion rate (₹450) must be at least the Demo rate (₹500).');
+  assert.equal(fieldError('global-DEMO'), null);
+  assert.ok(save().disabled);
+  await type(byId('global-DEMO'), '300');
+  // Tutor A's own Demo (₹400) pairs with the global Demo Conversion; Tutor B's own Normal Sessions rate pairs nothing.
+  await type(byId('global-DEMO_CONVERSION'), '350');
+  assert.equal(fieldError('global-DEMO_CONVERSION'), 'For Tutor A: the Demo Conversion rate (₹350) must be at least the Demo rate (₹400).');
+  assert.ok(save().disabled);
+  // Equal is enough; a former tutor's own rate no longer holds a change back (as in the API).
+  await type(byId('global-DEMO_CONVERSION'), '400');
+  assert.equal(fieldError('global-DEMO_CONVERSION'), null);
+  assert.ok(!save().disabled);
+  await click(save());
+  assert.deepEqual(calls('POST', '/api/earnings/rates/').map((c) => c.data), [{ rates: { DEMO_CONVERSION: '400' }, reason: 'Revision' }]);
+});
+
+test('Global rates: a refusal of the API goes under the field it names, focused, until that changes; any other shows above Save', async () => {
+  const conversion = 'For Tutor C: the Demo Conversion rate (₹460) must be at least the Demo rate (₹500).';
+  const answers = [
+    refusal(400, { error: conversion, code: 'INVALID_RATE', field: 'rates.DEMO_CONVERSION' }),
+    refusal(400, { error: 'Say why this is being done.', code: 'INVALID_INPUT', field: 'reason' }),
+    refusal(409, { error: 'Pricing has not started yet. Set the initial rates first.', code: 'PRICING_NOT_STARTED' }),
+  ];
+  await openGlobalRates(globalRates(), () => answers.shift());
+  const save = () => buttons('Save new rates')[0];
+  await type(byId('global-DEMO_CONVERSION'), '460');
+  await type(byId('global-reason'), 'Revision');
+  await click(save());
+  assert.equal(fieldError('global-DEMO_CONVERSION'), conversion);
+  assert.equal(byId('global-DEMO_CONVERSION').getAttribute('aria-invalid'), 'true');
+  assert.equal(document.activeElement, byId('global-DEMO_CONVERSION'), 'the field refused is focused, so in view');
+  assert.equal(text().split(conversion).length - 1, 1, 'said once, under the field');
+  await type(byId('global-DEMO_CONVERSION'), '500');
+  assert.equal(fieldError('global-DEMO_CONVERSION'), null, 'a change clears it');
+  await click(save());
+  assert.equal(fieldError('global-reason'), 'Say why this is being done.');
+  assert.equal(document.activeElement, byId('global-reason'));
+  await click(save());
+  assert.equal(fieldError('global-reason'), null);
+  assert.ok(text().includes('Pricing has not started yet. Set the initial rates first.'), 'a refusal of no field: above Save');
+  assert.equal(document.querySelectorAll('[aria-invalid="true"]').length, 0);
+});
+
+test("Tutor page: a tutor's own rates checked as the API checks them -- the maximum, blank, their pair as it resolves -- under each rate", async () => {
+  // Their own Normal Sessions ₹450; the global Diagnostic ₹300, Demo ₹300 and Demo Conversion ₹350.
+  await openTutorRates(conversionDetail(true), conversionDetail(true));
+  const save = () => buttons('Save tutor rates')[0];
+  assert.equal(byId('tutor-rates-limit').textContent.trim(), RATE_LIMIT_HINT);
+  assert.equal(byId('tutor-rate-SESSION').getAttribute('aria-describedby'), 'tutor-rates-limit');
+  await type(byId('tutor-rates-reason'), 'Senior tutor');
+  for (const [value, message] of [['10000.01', RATE_MAX_MESSAGE], ['100000000', RATE_MAX_MESSAGE], ['0', 'Enter a rate above ₹0.'],
+    ['12.345', 'Rates go to the paisa at most (two decimals).']]) {
+    await type(byId('tutor-rate-SESSION'), value);
+    assert.equal(fieldError('tutor-rate-SESSION'), message, value);
+    assert.ok(underField('tutor-rate-SESSION'), `${value}: under the rate`);
+    assert.equal(byId('tutor-rate-SESSION').getAttribute('aria-invalid'), 'true', value);
+    assert.ok(save().disabled, `${value}: not sent`);
+  }
+  await type(byId('tutor-rate-SESSION'), '10000');
+  assert.equal(fieldError('tutor-rate-SESSION'), null, 'the maximum itself is a rate');
+  assert.ok(!save().disabled);
+  await type(byId('tutor-rate-SESSION'), '450');
+  // Their own Demo Conversion below the global Demo (₹300) they are on.
+  await check([...document.querySelectorAll('input[name="rate-DEMO_CONVERSION"]')][1]);
+  await type(byId('tutor-rate-DEMO_CONVERSION'), '250');
+  assert.equal(fieldError('tutor-rate-DEMO_CONVERSION'), 'The Demo Conversion rate (₹250) must be at least the Demo rate (₹300).');
+  assert.ok(save().disabled);
+  await type(byId('tutor-rate-DEMO_CONVERSION'), '400');
+  assert.ok(!save().disabled);
+  // A Demo rate of their own: blank until entered, said once the field is left.
+  await check([...document.querySelectorAll('input[name="rate-DEMO"]')][1]);
+  assert.equal(fieldError('tutor-rate-DEMO'), null);
+  assert.ok(save().disabled);
+  await leave(byId('tutor-rate-DEMO'));
+  assert.equal(fieldError('tutor-rate-DEMO'), 'Enter a rate in rupees.');
+  // Their Demo above their Demo Conversion: under Demo Conversion, as the API puts it.
+  await type(byId('tutor-rate-DEMO'), '500');
+  assert.equal(fieldError('tutor-rate-DEMO'), null);
+  assert.equal(fieldError('tutor-rate-DEMO_CONVERSION'), 'The Demo Conversion rate (₹400) must be at least the Demo rate (₹500).');
+  assert.ok(save().disabled);
+  await type(byId('tutor-rate-DEMO'), '400');
+  assert.equal(fieldError('tutor-rate-DEMO_CONVERSION'), null);
+  assert.ok(!save().disabled);
+  await click(save());
+  assert.deepEqual(calls('POST', `${DETAIL_URL}rates/`).map((c) => c.data), [{ rates: { DEMO: '400', DEMO_CONVERSION: '400' }, reason: 'Senior tutor' }]);
+});
+
+test("Tutor page: a tutor's own Demo against the global Demo Conversion they are on -- said in its section, Save off", async () => {
+  await openTutorRates(conversionDetail(true), conversionDetail(true));
+  await type(byId('tutor-rates-reason'), 'Senior tutor');
+  await check([...document.querySelectorAll('input[name="rate-DEMO"]')][1]);
+  await type(byId('tutor-rate-DEMO'), '400');
+  assert.equal(fieldError('tutor-rate-DEMO_CONVERSION'), 'The Demo Conversion rate (₹350) must be at least the Demo rate (₹400).',
+    'on the global Demo Conversion, with no field of its own: said in its section');
+  assert.ok(byId('tutor-rate-DEMO_CONVERSION-error').closest('fieldset').textContent.includes('Demo Conversion'));
+  assert.ok(buttons('Save tutor rates')[0].disabled);
+  await type(byId('tutor-rate-DEMO'), '350');
+  assert.equal(fieldError('tutor-rate-DEMO_CONVERSION'), null);
+  assert.ok(!buttons('Save tutor rates')[0].disabled);
+});
+
+test('Tutor page: a refusal of the API on a tutor rate or the reason goes under that field, focused; a change clears it', async () => {
+  const answers = [
+    refusal(400, { error: 'Normal Session: That amount is too large.', code: 'INVALID_RATE', field: 'rates.SESSION' }),
+    refusal(400, { error: 'Say why this is being done.', code: 'INVALID_INPUT', field: 'reason' }),
+  ];
+  await openTutorRates(detail(true), () => answers.shift());
+  const save = () => buttons('Save tutor rates')[0];
+  await type(byId('tutor-rate-SESSION'), '500');
+  await type(byId('tutor-rates-reason'), 'Revision');
+  await click(save());
+  assert.equal(fieldError('tutor-rate-SESSION'), 'Normal Session: That amount is too large.');
+  assert.equal(document.activeElement, byId('tutor-rate-SESSION'), 'the rate refused is focused');
+  assert.equal(text().split('That amount is too large').length - 1, 1, 'said once, under the rate');
+  await type(byId('tutor-rate-SESSION'), '510');
+  assert.equal(fieldError('tutor-rate-SESSION'), null, 'a change clears it');
+  await click(save());
+  assert.equal(fieldError('tutor-rates-reason'), 'Say why this is being done.');
+  assert.equal(document.activeElement, byId('tutor-rates-reason'));
+  assert.ok(save(), 'the dialog stays open');
+});
+
+test('Initial pricing: every rate checked as the API checks it -- global and tutor rates, each pair -- and a refusal under its field', async () => {
+  const ratesData = { ...STATUS, pricing: null, rates: [], history: [], tutors: [
+    { id: TUTOR_ID, name: 'Tutor A', email: 'a@hub.test', active: true, own_rates: [] },
+    { id: 'tutor-b', name: 'Tutor B', email: 'b@hub.test', active: true, own_rates: [] },
+  ] };
+  const answers = [
+    refusal(400, { error: 'Normal Session: That amount is too large.', code: 'INVALID_RATE', field: 'tutors.0.rates.SESSION' }),
+    refusal(400, { error: 'Demo: That amount is too large.', code: 'INVALID_RATE', field: 'global.DEMO' }),
+  ];
+  serve({ 'GET /api/earnings/overview/': { ...OVERVIEW, pricing: null }, 'GET /api/earnings/rates/': ratesData,
+    'POST /api/earnings/rates/initial/': () => answers.shift() });
+  await open('overview', { user: ADMIN });
+  await click(buttons('Set initial rates')[0]);
+  const start = () => buttons('Start pricing')[0];
+  assert.equal(document.querySelectorAll('[aria-invalid="true"]').length, 0, 'nothing said before anything is entered');
+  assert.equal(byId('initial-rates-limit').textContent.trim(), RATE_LIMIT_HINT);
+  assert.equal(byId('initial-DEMO').getAttribute('aria-describedby'), 'initial-rates-limit');
+  await leave(byId('initial-DIAGNOSTIC'));
+  assert.equal(fieldError('initial-DIAGNOSTIC'), 'Enter a rate in rupees.', 'a global rate left blank');
+  assert.ok(underField('initial-DIAGNOSTIC'));
+  await type(byId('initial-DIAGNOSTIC'), '300');
+  await type(byId('initial-DEMO'), '300');
+  for (const value of ['10000.01', '100000000']) {
+    await type(byId('initial-SESSION'), value);
+    assert.equal(fieldError('initial-SESSION'), RATE_MAX_MESSAGE, value);
+  }
+  await type(byId('initial-SESSION'), '10000');
+  assert.equal(fieldError('initial-SESSION'), null, 'the maximum itself is a rate');
+  await type(byId('initial-SESSION'), '400');
+  await type(byId('initial-DEMO_CONVERSION'), '250');
+  assert.equal(fieldError('initial-DEMO_CONVERSION'), 'The Demo Conversion rate (₹250) must be at least the Demo rate (₹300).');
+  await type(byId('initial-DEMO_CONVERSION'), '450');
+  assert.equal(fieldError('initial-DEMO_CONVERSION'), null);
+  // Two tutors: Tutor A with no rate entered (so not sent), Tutor B with rates of their own.
+  await click(buttons('Add tutor rate')[0]);
+  await click(buttons('Add tutor rate')[0]);
+  await chooseTutor(0, 'Tutor A');
+  await chooseTutor(1, 'Tutor B');
+  await check([...document.querySelectorAll('input[type="checkbox"]')].at(-1));
+  assert.ok(!start().disabled);
+  await type(byId('initial-tutor-1-SESSION'), '10000.01');
+  assert.equal(fieldError('initial-tutor-1-SESSION'), RATE_MAX_MESSAGE);
+  assert.equal(byId('initial-tutor-1-SESSION').getAttribute('aria-describedby'), 'initial-tutor-1-SESSION-error initial-rates-limit');
+  assert.ok(underField('initial-tutor-1-SESSION'));
+  assert.ok(start().disabled);
+  await type(byId('initial-tutor-1-SESSION'), '450');
+  // Tutor B's own Demo above the global Demo Conversion (₹450): their pair, under their Demo Conversion.
+  await type(byId('initial-tutor-1-DEMO'), '500');
+  assert.equal(fieldError('initial-tutor-1-DEMO_CONVERSION'), 'The Demo Conversion rate (₹450) must be at least the Demo rate (₹500).');
+  assert.equal(fieldError('initial-DEMO_CONVERSION'), null, 'the global pair is fine');
+  assert.ok(start().disabled);
+  await type(byId('initial-tutor-1-DEMO_CONVERSION'), '500');
+  assert.equal(fieldError('initial-tutor-1-DEMO_CONVERSION'), null);
+  assert.ok(!start().disabled);
+  // The API counts only the tutors sent: its tutors.0 is Tutor B, on the second row.
+  await click(start());
+  assert.deepEqual(calls('POST', '/api/earnings/rates/initial/')[0].data.tutors,
+    [{ tutor: 'tutor-b', rates: { SESSION: '450', DEMO: '500', DEMO_CONVERSION: '500' } }]);
+  assert.equal(fieldError('initial-tutor-1-SESSION'), 'Normal Session: That amount is too large.');
+  assert.equal(fieldError('initial-tutor-0-SESSION'), null);
+  assert.equal(document.activeElement, byId('initial-tutor-1-SESSION'));
+  await click(start());
+  assert.equal(fieldError('initial-DEMO'), 'Demo: That amount is too large.');
+  assert.equal(document.activeElement, byId('initial-DEMO'));
+  assert.equal(fieldError('initial-tutor-1-SESSION'), null, 'the earlier refusal went with the new attempt');
+});
+
+test('Global rates: a rate in effect above ₹10,000 (set before the limit) stays as it is and holds nothing back; a change of it is held to ₹10,000', async () => {
+  const above = { SESSION: '12000.00', DEMO: '11000.00', DEMO_CONVERSION: '12000.00' };
+  const ratesData = globalRates();
+  ratesData.rates = ratesData.rates.map((row) => ({ ...row, amount: above[row.class_type] ?? row.amount }));
+  await openGlobalRates(ratesData);
+  const save = () => buttons('Save new rates')[0];
+  assert.equal(byId('global-SESSION').value, '12000');
+  assert.equal(document.querySelectorAll('[aria-invalid="true"]').length, 0, 'nothing said of the rates in effect');
+  await type(byId('global-reason'), 'Revision');
+  await type(byId('global-DIAGNOSTIC'), '350');
+  assert.ok(!save().disabled, 'another rate changes beside them');
+  // The same amount again is no change; any other amount above ₹10,000 is refused; lowering it is fine.
+  for (const value of ['12000', '12000.00']) {
+    await type(byId('global-SESSION'), value);
+    assert.equal(fieldError('global-SESSION'), null, value);
+  }
+  await type(byId('global-SESSION'), '12500');
+  assert.equal(fieldError('global-SESSION'), RATE_MAX_MESSAGE);
+  assert.ok(save().disabled);
+  await type(byId('global-SESSION'), '9000');
+  assert.equal(fieldError('global-SESSION'), null);
+  // A Demo above ₹10,000 still pairs: a Demo Conversion changed below it is refused.
+  await type(byId('global-DEMO_CONVERSION'), '10000');
+  assert.equal(fieldError('global-DEMO_CONVERSION'), 'The Demo Conversion rate (₹10,000) must be at least the Demo rate (₹11,000).');
+  assert.ok(save().disabled);
+  await type(byId('global-DEMO_CONVERSION'), '12000');
+  assert.equal(fieldError('global-DEMO_CONVERSION'), null, 'back as it is');
+  assert.ok(!save().disabled);
+  await click(save());
+  assert.deepEqual(calls('POST', '/api/earnings/rates/').map((c) => c.data), [{ rates: { DIAGNOSTIC: '350', SESSION: '9000' }, reason: 'Revision' }]);
+});
+
+test("Tutor page: a tutor's own rate above ₹10,000 stays as it is; a change of it, or a global rate above ₹10,000 taken as their own, is refused", async () => {
+  // Their own Normal Sessions ₹12,000; the global Demo Conversion ₹12,000 they are on -- both set before the limit.
+  const answer = detail(true, { rates: [
+    { class_type: 'DIAGNOSTIC', unit: 'CLASS', amount: '300.00', source: 'GLOBAL', global_amount: '300.00', effective_from: STATUS.activated_at },
+    { class_type: 'DEMO', unit: 'CLASS', amount: '300.00', source: 'GLOBAL', global_amount: '300.00', effective_from: STATUS.activated_at },
+    { class_type: 'SESSION', unit: 'HOUR', amount: '12000.00', source: 'TUTOR', global_amount: '400.00', effective_from: STATUS.activated_at },
+    { class_type: 'DEMO_CONVERSION', unit: 'CONVERSION', amount: '12000.00', source: 'GLOBAL', global_amount: '12000.00', effective_from: STATUS.activated_at },
+  ] });
+  await openTutorRates(answer, answer);
+  const save = () => buttons('Save tutor rates')[0];
+  assert.equal(byId('tutor-rate-SESSION').value, '12000');
+  assert.equal(fieldError('tutor-rate-SESSION'), null);
+  assert.equal(document.querySelectorAll('[aria-invalid="true"]').length, 0, 'nothing said of the rates in effect');
+  await type(byId('tutor-rates-reason'), 'Senior tutor');
+  await check([...document.querySelectorAll('input[name="rate-DEMO"]')][1]);
+  await type(byId('tutor-rate-DEMO'), '350');
+  assert.ok(!save().disabled, 'another rate changes beside theirs');
+  await type(byId('tutor-rate-SESSION'), '12001');
+  assert.equal(fieldError('tutor-rate-SESSION'), RATE_MAX_MESSAGE);
+  assert.ok(save().disabled);
+  await type(byId('tutor-rate-SESSION'), '12000');
+  assert.equal(fieldError('tutor-rate-SESSION'), null, 'the same amount again is no change');
+  // The global ₹12,000 taken as a rate of their own is a new rate: held to ₹10,000.
+  await check([...document.querySelectorAll('input[name="rate-DEMO_CONVERSION"]')][1]);
+  await type(byId('tutor-rate-DEMO_CONVERSION'), '12000');
+  assert.equal(fieldError('tutor-rate-DEMO_CONVERSION'), RATE_MAX_MESSAGE);
+  assert.ok(save().disabled);
+  await check([...document.querySelectorAll('input[name="rate-DEMO_CONVERSION"]')][0]);
+  assert.equal(fieldError('tutor-rate-DEMO_CONVERSION'), null, 'back on the global rate');
+  assert.ok(!save().disabled);
+  await click(save());
+  assert.deepEqual(calls('POST', `${DETAIL_URL}rates/`).map((c) => c.data), [{ rates: { DEMO: '350' }, reason: 'Senior tutor' }]);
+});
+
 test('My Earnings: a tutor reads their conversions and how a conversion counts', async () => {
   serve({ 'GET /api/earnings/me/': conversionDetail(false),
     'GET /api/earnings/me/entries/': page([CONVERSION_ENTRY, CONVERTED_DEMO].map(asTutor)) });

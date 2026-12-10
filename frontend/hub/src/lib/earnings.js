@@ -13,6 +13,10 @@ export const EARNINGS_API = '/api/earnings';
 // The most one adjustment adds or deducts, in rupees: the API refuses more (earnings.values.MAX_ADJUSTMENT).
 export const ADJUSTMENT_MAX = 10000;
 
+// The most a rate newly set or changed may be, in rupees, a unit: the API refuses more (earnings.values.MAX_RATE). A
+// rate already in effect above it (set before the limit) stays as it is. Apart from ADJUSTMENT_MAX on purpose.
+export const RATE_MAX = 10000;
+
 /** "₹27,625", "₹675.50", "−₹400": rupees with Indian grouping; paise only when there are some. */
 export function formatInr(value, { signed = false } = {}) {
   if (value === null || value === undefined || value === '') return '—';
@@ -51,6 +55,49 @@ const CLASS_TYPE_SINGULAR = {
   SESSION: 'Normal Session',
   DEMO_CONVERSION: 'Demo conversion',
 };
+
+// A rate as typed: digits, and at most two decimals.
+const RATE_RE = /^\d+(\.\d{1,2})?$/;
+
+/** The one line each rate form shows of the maximum, as the adjustment form shows its own. */
+export const RATE_LIMIT_HINT = `Maximum rate: ${formatInr(RATE_MAX)}.`;
+
+/**
+ * Why `value`, a rate as typed, cannot be saved -- the API's rule for a rate (earnings.rates, values.rupees, then
+ * MAX_RATE as an adjustment's MAX_ADJUSTMENT): rupees to the paisa, above ₹0, at most RATE_MAX -- or '' when it can.
+ * Blank is a problem only when `required`; written as digits only, as every rate form has always asked. `current`, the
+ * rate in effect for this field: the same amount again is no change, so it is not held to the maximum (it may have been
+ * set before the limit); any other amount is.
+ */
+export function rateProblem(value, { required = true, current } = {}) {
+  const typed = String(value ?? '').trim();
+  if (!typed) return required ? 'Enter a rate in rupees.' : '';
+  if (!/^\d+(\.\d+)?$/.test(typed)) {
+    return typed.startsWith('-') ? 'Enter a rate above ₹0.' : 'Enter the rate in rupees, such as 450 or 450.50.';
+  }
+  const amount = Number(typed);
+  if (!(amount > 0)) return 'Enter a rate above ₹0.';
+  if (!RATE_RE.test(typed)) return 'Rates go to the paisa at most (two decimals).';
+  const unchanged = current !== null && current !== undefined && String(current).trim() !== '' && amount === Number(current);
+  if (amount > RATE_MAX && !unchanged) return `A rate can be at most ${formatInr(RATE_MAX)}.`;
+  return '';
+}
+
+/** Whether `value` reads as a rate to compare -- in rupees, above ₹0 -- whatever the maximum (one in effect may be above it). */
+const isRate = (value) => RATE_RE.test(String(value ?? '').trim()) && Number(value) > 0;
+
+/**
+ * The API's Demo Conversion floor (earnings.rates.check_conversion_floor): a Demo Conversion rate is the total a
+ * converted Demo earns, so it is at least the Demo rate it pairs with. `demo` and `conversion` are what the pair
+ * resolves to -- a tutor's own rate, else the global one: rates in effect as they are (above RATE_MAX or not), and
+ * typed ones only once they pass rateProblem (the forms pass null otherwise, its own problem being shown). '' when the
+ * pair is fine, or either is not a rate to compare. `tutorName` names whose pair it is, as the API does.
+ */
+export function conversionFloorProblem(demo, conversion, tutorName = '') {
+  if (!isRate(demo) || !isRate(conversion) || Number(conversion) >= Number(demo)) return '';
+  const rule = `Demo Conversion rate (${formatInr(conversion)}) must be at least the Demo rate (${formatInr(demo)})`;
+  return tutorName ? `For ${tutorName}: the ${rule}.` : `The ${rule}.`;
+}
 
 /** "per class hour", "per converted Demo", "per class". */
 export function unitPhrase(unit) {

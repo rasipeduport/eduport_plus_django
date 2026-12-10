@@ -115,7 +115,7 @@ class PricingTests(LedgerWorld):
         ):
             with self.subTest(data=data):
                 self.assertEqual(self.refusal(lambda: rates.start_pricing(self.admin, data)).code, code)
-        for bad in ('0', '-1', '12.345', 'abc', True, None, '100000000'):
+        for bad in ('0', '-1', '12.345', 'abc', True, None, '10000.01', '100000000'):
             with self.subTest(rate=bad):
                 exc = self.refusal(lambda: self.price(session=bad))
                 self.assertEqual(exc.code, rates.INVALID_RATE)
@@ -126,6 +126,25 @@ class PricingTests(LedgerWorld):
         log = ActivityLog.objects.get(action='earnings.start_pricing')
         self.assertEqual(log.context['global'], {'DIAGNOSTIC': '300.00', 'DEMO': '300.00', 'SESSION': '400.00',
                                                   'DEMO_CONVERSION': '450.00'})
+
+    def test_initial_rates_are_at_most_ten_thousand_rupees_each(self):
+        # Every initial rate is newly set: the global ones and the tutors' own, each within MAX_RATE (₹10,000).
+        at_limit = {'DIAGNOSTIC': '10000', 'DEMO': '10000', 'SESSION': '10000', 'DEMO_CONVERSION': '10000'}
+        tutor = str(self.tutor.pk)
+        for data, field, label in (
+            ({'global': {**at_limit, 'DEMO_CONVERSION': '10000.01'}}, 'global.DEMO_CONVERSION', 'Demo Conversion'),
+            ({'global': at_limit, 'tutors': [{'tutor': tutor, 'rates': {'DEMO': '10001'}}]}, 'tutors.0.rates.DEMO', 'Demo'),
+        ):
+            with self.subTest(field=field):
+                exc = self.refusal(lambda: rates.start_pricing(self.admin, {**data, 'confirm': True}))
+                self.assertEqual((exc.code, exc.extra['field'], exc.message),
+                                 (rates.INVALID_RATE, field, f'{label}: A rate can be at most ₹10,000.'))
+        self.assertFalse(EarningsRate.objects.exists())
+        # At the limit -- the Demo Conversion equal to the Demo -- pricing starts.
+        rates.start_pricing(self.admin, {'global': at_limit, 'tutors': [{'tutor': tutor, 'rates': {'SESSION': '10000'}}],
+                                         'confirm': True})
+        self.assertEqual(set(EarningsRate.objects.values_list('amount', flat=True)), {Decimal('10000.00')})
+        self.assertEqual(EarningsRate.objects.count(), 5)
 
     def test_pricing_needs_the_activation(self):
         TutorEarningsActivation.objects.all().delete()

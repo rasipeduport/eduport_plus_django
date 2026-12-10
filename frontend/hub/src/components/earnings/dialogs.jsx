@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangleIcon,
   BookOpenIcon,
@@ -10,7 +10,6 @@ import {
   InfoIcon,
   MessageSquareTextIcon,
   RepeatIcon,
-  ShieldAlertIcon,
   UserIcon,
   XIcon,
 } from 'lucide-react';
@@ -23,20 +22,23 @@ import {
   CONVERSION_NOTE,
   EARNINGS_API,
   PAYMENT_METHODS,
+  RATE_LIMIT_HINT,
   classSubject,
   classTypeLabel,
+  conversionFloorProblem,
   dayLabel,
   earningsError,
   formatInr,
   indiaToday,
   monthLabel,
   rateLabel,
+  rateProblem,
   requestKey,
   reviewDetail,
   stampLabel,
   unitPhrase,
 } from '@/lib/earnings';
-import { RateSourceBadge } from '@/components/earnings/parts';
+import { RateFieldError, RateSourceBadge } from '@/components/earnings/parts';
 import { FormDialog } from '@/components/form-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -71,14 +73,26 @@ function FieldError({ message }) {
   return message ? <p className="text-destructive text-sm">{message}</p> : null;
 }
 
-function ReasonField({ id, value, onChange, disabled, label = 'Reason', hint }) {
+// `error`: what the API refused the reason for, under it (the tutor rates dialog).
+function ReasonField({ id, value, onChange, disabled, label = 'Reason', hint, error }) {
   return (
     <div className="grid gap-2">
       <Label htmlFor={id} required>
         {label}
       </Label>
-      <Textarea id={id} value={value} onChange={(event) => onChange(event.target.value)} rows={3} maxLength={500} disabled={disabled} aria-required="true" />
+      <Textarea
+        id={id}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        rows={3}
+        maxLength={500}
+        disabled={disabled}
+        aria-required="true"
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? `${id}-error` : undefined}
+      />
       {hint ? <p className="text-muted-foreground text-xs">{hint}</p> : null}
+      <RateFieldError id={`${id}-error`} message={error} />
     </div>
   );
 }
@@ -722,42 +736,85 @@ export function TutorRatesDialog({ tutor, rates, open, onOpenChange, onSaved }) 
     );
   const [form, setForm] = useState(fromRates);
   const [reason, setReason] = useState('');
+  // A tutor rate left blank: said so once the field is left.
+  const [touched, setTouched] = useState({});
+  // An API refusal of one field ('rates.DEMO', 'reason'), under it; `target` the element to focus. Any change clears
+  // it; a refusal of no field here shows above the buttons instead.
+  const [refusal, setRefusal] = useState(null);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
   useOnOpen(open, () => {
     setForm(fromRates());
     setReason('');
+    setTouched({});
+    setRefusal(null);
     setError('');
   });
+  useEffect(() => {
+    if (refusal?.target) document.getElementById(refusal.target)?.focus();
+  }, [refusal]);
 
+  // The API's rules, before sending: each tutor rate a valid rate, within RATE_MAX unless it is their own rate in effect
+  // left as it is (it may predate the limit; a global rate above it taken as their own is a change); and when Demo or
+  // Demo Conversion changes, this tutor's pair as it resolves -- their own rate, else the global one -- keeps the Demo
+  // Conversion at least the Demo.
   const changes = {};
-  let invalid = false;
+  const problems = {};
   for (const row of rates || []) {
     const choice = form[row.class_type] || { mode: 'global', amount: '' };
     if (choice.mode === 'tutor') {
-      if (!AMOUNT_RE.test(choice.amount) || !(Number(choice.amount) > 0)) invalid = true;
-      else if (row.source !== 'TUTOR' || Number(choice.amount) !== Number(row.amount)) changes[row.class_type] = choice.amount.trim();
+      problems[row.class_type] = rateProblem(choice.amount, { current: row.source === 'TUTOR' ? row.amount : null });
+      if (!problems[row.class_type] && (row.source !== 'TUTOR' || Number(choice.amount) !== Number(row.amount))) {
+        changes[row.class_type] = choice.amount.trim();
+      }
     } else if (row.source === 'TUTOR') {
       changes[row.class_type] = null;
     }
   }
+  const resolved = (type) => {
+    const row = (rates || []).find((item) => item.class_type === type);
+    if (!row) return null;
+    if (form[type]?.mode !== 'tutor') return row.global_amount;
+    return problems[type] ? null : form[type].amount;
+  };
+  const floor = 'DEMO' in changes || CONVERSION in changes ? conversionFloorProblem(resolved('DEMO'), resolved(CONVERSION)) : '';
+  const invalid = Object.values(problems).some(Boolean) || Boolean(floor);
   const changed = Object.keys(changes).length > 0;
+
+  const refused = (key) => (refusal?.key === key ? refusal.message : '');
+  const messageFor = (type) => {
+    const choice = form[type];
+    const own = choice?.mode === 'tutor' && ((choice.amount || '').trim() || touched[type]) ? problems[type] : '';
+    return own || (type === CONVERSION ? floor : '') || refused(`rates.${type}`);
+  };
 
   const save = async () => {
     setPending(true);
     setError('');
+    setRefusal(null);
     try {
       const response = await api.post(`${EARNINGS_API}/tutors/${tutor.id}/rates/`, { rates: changes, reason: reason.trim() });
       onOpenChange(false);
       onSaved?.(response.data);
     } catch (err) {
-      setError(earningsError(err, 'Could not save the rates.').message);
+      const answer = earningsError(err, 'Could not save the rates.');
+      const type = /^rates\.(\w+)$/.exec(answer.field || '')?.[1];
+      if (type && CLASS_TYPES.some((item) => item.value === type)) {
+        setRefusal({ key: answer.field, message: answer.message, target: `tutor-rate-${type}` });
+      } else if (answer.field === 'reason') {
+        setRefusal({ key: 'reason', message: answer.message, target: 'tutor-rates-reason' });
+      } else {
+        setError(answer.message);
+      }
     } finally {
       setPending(false);
     }
   };
 
-  const setChoice = (type, patch) => setForm((current) => ({ ...current, [type]: { ...current[type], ...patch } }));
+  const setChoice = (type, patch) => {
+    setRefusal(null);
+    setForm((current) => ({ ...current, [type]: { ...current[type], ...patch } }));
+  };
 
   return (
     <FormDialog
@@ -772,9 +829,13 @@ export function TutorRatesDialog({ tutor, rates, open, onOpenChange, onSaved }) 
       pending={pending}
       size="lg"
     >
+      <p id="tutor-rates-limit" className="text-muted-foreground text-xs">
+        {RATE_LIMIT_HINT}
+      </p>
       {CLASS_TYPES.map((type) => {
         const row = (rates || []).find((item) => item.class_type === type.value);
         const choice = form[type.value] || { mode: 'global', amount: '' };
+        const message = messageFor(type.value);
         return (
           <fieldset key={type.value} className="grid gap-2 rounded-lg border p-3 text-sm" disabled={pending}>
             <legend className="px-1 font-medium">
@@ -806,24 +867,32 @@ export function TutorRatesDialog({ tutor, rates, open, onOpenChange, onSaved }) 
               </label>
               {choice.mode === 'tutor' ? (
                 <Input
+                  id={`tutor-rate-${type.value}`}
                   aria-label={`${type.label} tutor rate in rupees`}
                   inputMode="decimal"
                   className="w-28"
                   value={choice.amount}
                   onChange={(event) => setChoice(type.value, { amount: event.target.value })}
+                  onBlur={() => setTouched((current) => ({ ...current, [type.value]: true }))}
+                  aria-invalid={message ? true : undefined}
+                  aria-describedby={message ? `tutor-rate-${type.value}-error tutor-rates-limit` : 'tutor-rates-limit'}
                 />
               ) : null}
             </div>
+            <RateFieldError id={`tutor-rate-${type.value}-error`} message={message} />
           </fieldset>
         );
       })}
-      <ReasonField id="tutor-rates-reason" value={reason} onChange={setReason} disabled={pending} />
-      {invalid ? (
-        <p className="text-destructive flex items-center gap-2 text-sm">
-          <ShieldAlertIcon className="size-4" aria-hidden="true" />
-          Enter each tutor rate in rupees, above ₹0.
-        </p>
-      ) : null}
+      <ReasonField
+        id="tutor-rates-reason"
+        value={reason}
+        onChange={(value) => {
+          setRefusal(null);
+          setReason(value);
+        }}
+        disabled={pending}
+        error={refused('reason')}
+      />
     </FormDialog>
   );
 }

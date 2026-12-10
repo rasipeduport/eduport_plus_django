@@ -53,6 +53,15 @@ export function RateSourceBadge({ source }) {
   return null;
 }
 
+/** Under a rate field (`id` its aria-describedby): why it cannot be saved, or what the API refused it for. */
+export function RateFieldError({ id, message }) {
+  return message ? (
+    <p id={id} className="text-destructive text-xs">
+      {message}
+    </p>
+  ) : null;
+}
+
 /** What a tutor is owed: the amount pending, paid in full, overpaid, or nothing yet. */
 export function BalanceBadge({ state, outstanding }) {
   const variant = { pending: 'warning', paid: 'success', overpaid: 'destructive' }[state] || 'outline';
