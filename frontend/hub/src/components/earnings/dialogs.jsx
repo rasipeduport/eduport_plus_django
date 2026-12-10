@@ -73,8 +73,8 @@ function FieldError({ message }) {
   return message ? <p className="text-destructive text-sm">{message}</p> : null;
 }
 
-// `error`: what the API refused the reason for, under it (the tutor rates dialog).
-function ReasonField({ id, value, onChange, disabled, label = 'Reason', hint, error }) {
+// `error`: under the reason -- left empty (`onBlur` says when it is left), or refused by the API.
+function ReasonField({ id, value, onChange, onBlur, disabled, label = 'Reason', hint, error }) {
   return (
     <div className="grid gap-2">
       <Label htmlFor={id} required>
@@ -84,6 +84,7 @@ function ReasonField({ id, value, onChange, disabled, label = 'Reason', hint, er
         id={id}
         value={value}
         onChange={(event) => onChange(event.target.value)}
+        onBlur={onBlur}
         rows={3}
         maxLength={500}
         disabled={disabled}
@@ -490,6 +491,8 @@ export function AdjustmentDialog({ tutor, available, months, entries, open, onOp
   const [step, setStep] = useState('form');
   // What the API said of the amount, shown under it until the amount or the direction changes.
   const [amountRefusal, setAmountRefusal] = useState('');
+  // The reason left empty: said under it once the field is left, until one is entered.
+  const [reasonLeft, setReasonLeft] = useState(false);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
   useOnOpen(open, () => {
@@ -500,11 +503,13 @@ export function AdjustmentDialog({ tutor, available, months, entries, open, onOp
     setReason('');
     setStep('form');
     setAmountRefusal('');
+    setReasonLeft(false);
     setError('');
   });
 
   const deduct = direction === 'deduct';
   const amountProblem = adjustmentAmountProblem(amount, { deduct, available }) || amountRefusal;
+  const reasonProblem = reasonLeft && !reason.trim() ? 'Enter a reason.' : '';
   // A deduction's hint names the most that can be deducted: the unpaid earnings, never below ₹0 or above one adjustment's maximum.
   const amountHint =
     deduct && available != null && Number.isFinite(Number(available))
@@ -566,7 +571,8 @@ export function AdjustmentDialog({ tutor, available, months, entries, open, onOp
         {step === 'form' ? (
           <AdjustmentForm
             {...{ direction, setDirection: changeDirection, amount, setAmount: changeAmount, amountProblem, amountHint, month, setMonth, months }}
-            {...{ about, setAbout, classes, reason, setReason, pending }}
+            {...{ about, setAbout, classes, reason, setReason, reasonProblem, pending }}
+            leaveReason={() => setReasonLeft(true)}
           />
         ) : (
           <dl className="grid grid-cols-[8rem_minmax(0,1fr)] gap-y-2 rounded-lg border px-3 py-3 text-sm">
@@ -581,6 +587,8 @@ export function AdjustmentDialog({ tutor, available, months, entries, open, onOp
           </dl>
         )}
 
+        {/* As Record Payment does: each field to correct is highlighted, with its message under it, and said so here. */}
+        {step === 'form' && (amountProblem || reasonProblem) ? <p className="text-destructive text-sm">Check the highlighted fields.</p> : null}
         {error ? <p className="text-destructive text-sm">{error}</p> : null}
 
         <DialogFooter>
@@ -640,6 +648,8 @@ function AdjustmentForm({
   classes,
   reason,
   setReason,
+  reasonProblem,
+  leaveReason,
   pending,
 }) {
   return (
@@ -716,7 +726,15 @@ function AdjustmentForm({
           </Select>
         </div>
       ) : null}
-      <ReasonField id="adjustment-reason" value={reason} onChange={setReason} disabled={pending} hint="The tutor sees this reason." />
+      <ReasonField
+        id="adjustment-reason"
+        value={reason}
+        onChange={setReason}
+        onBlur={leaveReason}
+        disabled={pending}
+        hint="The tutor sees this reason."
+        error={reasonProblem}
+      />
     </div>
   );
 }
@@ -739,7 +757,7 @@ export function TutorRatesDialog({ tutor, rates, open, onOpenChange, onSaved }) 
     );
   const [form, setForm] = useState(fromRates);
   const [reason, setReason] = useState('');
-  // A tutor rate left blank: said so once the field is left.
+  // A tutor rate (by class type) or the reason ('reason') left blank: said so once the field is left.
   const [touched, setTouched] = useState({});
   // An API refusal of one field ('rates.DEMO', 'reason'), under it; `target` the element to focus. Any change clears
   // it; a refusal of no field here shows above the buttons instead.
@@ -808,6 +826,8 @@ export function TutorRatesDialog({ tutor, rates, open, onOpenChange, onSaved }) 
     const own = choice?.mode === 'tutor' && ((choice.amount || '').trim() || touched[type]) ? problems[type] : '';
     return own || (type === CONVERSION ? floor : '') || refused(`rates.${type}`);
   };
+  const reasonProblem = refused('reason') || (touched.reason && !reason.trim() ? 'Enter a reason.' : '');
+  const flagged = CLASS_TYPES.some((type) => messageFor(type.value)) || Boolean(reasonProblem);
 
   const ready = changed && !invalid && Boolean(reason.trim());
 
@@ -899,7 +919,7 @@ export function TutorRatesDialog({ tutor, rates, open, onOpenChange, onSaved }) 
         {step === 'form' ? (
           <form id="tutor-rates-form" onSubmit={review} className="grid gap-4" noValidate>
             <TutorRatesFields
-              {...{ rates, form, setChoice, setTouched, messageFor, reason, setReason, setRefusal, refused, pending }}
+              {...{ rates, form, setChoice, setTouched, messageFor, reason, setReason, setRefusal, reasonProblem, pending }}
             />
           </form>
         ) : (
@@ -924,6 +944,8 @@ export function TutorRatesDialog({ tutor, rates, open, onOpenChange, onSaved }) 
           </div>
         )}
 
+        {/* As Record Payment does: each field to correct is highlighted, with its message under it, and said so here. */}
+        {step === 'form' && flagged ? <p className="text-destructive text-sm">Check the highlighted fields.</p> : null}
         {error ? (
           <p role="alert" className="text-destructive text-sm">
             {error}
@@ -963,7 +985,7 @@ export function TutorRatesDialog({ tutor, rates, open, onOpenChange, onSaved }) 
 }
 
 /** The tutor rates dialog's form: a choice per class type -- the global rate or one of their own -- and the reason. */
-function TutorRatesFields({ rates, form, setChoice, setTouched, messageFor, reason, setReason, setRefusal, refused, pending }) {
+function TutorRatesFields({ rates, form, setChoice, setTouched, messageFor, reason, setReason, setRefusal, reasonProblem, pending }) {
   return (
     <>
       <p id="tutor-rates-limit" className="text-muted-foreground text-xs">
@@ -1027,8 +1049,9 @@ function TutorRatesFields({ rates, form, setChoice, setTouched, messageFor, reas
           setRefusal(null);
           setReason(value);
         }}
+        onBlur={() => setTouched((current) => ({ ...current, reason: true }))}
         disabled={pending}
-        error={refused('reason')}
+        error={reasonProblem}
       />
     </>
   );

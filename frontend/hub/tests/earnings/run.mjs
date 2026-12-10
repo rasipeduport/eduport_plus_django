@@ -408,6 +408,8 @@ test('Needs review: a class changed since it was shown is not kept, and the tuto
 // The tutor as the API names them on their page, with their Tutor ID.
 const withTutorId = (extra = {}) => detail(true, { tutor: { ...detail(true).tutor, tutor_code: 'EPT0007' }, ...extra });
 const dialogText = () => (document.querySelector('[role="dialog"]')?.textContent || '').replace(/\s+/g, ' ');
+// Record Payment's line above the buttons while a field is highlighted.
+const flaggedLine = () => dialogText().includes('Check the highlighted fields.');
 
 test('Tutor page: an adjustment is confirmed -- tutor, type and amount -- before it deducts with its sign, month and reason', async () => {
   serve({
@@ -454,19 +456,59 @@ test('Tutor page: an adjustment above ₹10,000, of ₹0 or with a sign is refus
     ['-500', 'Enter the amount without a minus sign.'],
     ['10,000', 'Enter the amount in rupees, such as 2500 or 2500.50.'],
     ['12.345', 'Enter the amount in rupees, such as 2500 or 2500.50.'],
+    ['abc', 'Enter the amount in rupees, such as 2500 or 2500.50.'],
   ]) {
     await type(amount(), typed);
-    assert.ok(text().includes(message), `${typed}: ${text()}`);
+    assert.ok(byId('adjustment-amount-message').textContent.startsWith(message), `${typed}: under the amount: ${text()}`);
     assert.equal(amount().getAttribute('aria-invalid'), 'true', typed);
+    assert.ok(flaggedLine(), `${typed}: said above the buttons`);
     assert.equal(buttons('Review adjustment')[0].disabled, true, typed);
   }
   await type(amount(), '10000');
   assert.ok(text().includes('Maximum adjustment: ₹10,000.'), text());
   assert.equal(amount().getAttribute('aria-invalid'), null);
+  assert.ok(!flaggedLine(), 'corrected: no longer said');
   await click(buttons('Review adjustment')[0]);
   for (const words of ['Add to earnings', '+₹10,000', 'EPT0007']) assert.ok(dialogText().includes(words), `${words}: ${dialogText()}`);
   await click(buttons('Back')[0]);
   assert.equal(calls('POST', `${DETAIL_URL}adjustments/`).length, 0);
+});
+
+test('Tutor page: an adjustment reason left empty is said under it once the field is left, until one is entered', async () => {
+  serve({ [`GET ${DETAIL_URL}`]: withTutorId(), [`GET ${DETAIL_URL}entries/`]: page(ENTRIES) });
+  await open('detail', { user: ADMIN, tutorId: TUTOR_ID });
+  await click(buttons('Add adjustment')[0]);
+  const reason = () => byId('adjustment-reason');
+  const review = () => buttons('Review adjustment')[0];
+  await type(byId('adjustment-amount'), '500');
+  assert.equal(fieldError('adjustment-reason'), null, 'not before the field is left');
+  assert.ok(!flaggedLine());
+  assert.ok(review().disabled);
+  await leave(reason());
+  assert.equal(fieldError('adjustment-reason'), 'Enter a reason.');
+  assert.ok(reason().parentElement.contains(byId('adjustment-reason-error')), 'under the reason, after its hint');
+  assert.equal(reason().getAttribute('aria-invalid'), 'true');
+  assert.equal(reason().getAttribute('aria-describedby'), 'adjustment-reason-error');
+  assert.ok(flaggedLine(), 'said above the buttons');
+  assert.ok(review().disabled);
+  // The amount to correct as well: both highlighted, said once.
+  await type(byId('adjustment-amount'), '0');
+  assert.equal(document.querySelectorAll('[aria-invalid="true"]').length, 2);
+  assert.equal(dialogText().split('Check the highlighted fields.').length - 1, 1);
+  await type(byId('adjustment-amount'), '500');
+  await type(reason(), 'Bonus');
+  assert.equal(fieldError('adjustment-reason'), null, 'cleared as soon as a reason is entered');
+  assert.equal(document.querySelectorAll('[aria-invalid="true"]').length, 0);
+  assert.ok(!flaggedLine());
+  assert.ok(!review().disabled);
+  // Emptied again once left: said at once.
+  await type(reason(), '   ');
+  assert.equal(fieldError('adjustment-reason'), 'Enter a reason.');
+  // Opened afresh: nothing said until the field is left again.
+  await click(buttons('Cancel')[0]);
+  await click(buttons('Add adjustment')[0]);
+  assert.equal(fieldError('adjustment-reason'), null);
+  assert.ok(!flaggedLine());
 });
 
 test('Tutor page: the click or key press that opens the confirmation never saves the adjustment', async () => {
@@ -1074,15 +1116,18 @@ test("Tutor page: a tutor's own rates checked as the API checks them -- the maxi
   assert.equal(byId('tutor-rate-SESSION').getAttribute('aria-describedby'), 'tutor-rates-limit');
   await type(byId('tutor-rates-reason'), 'Senior tutor');
   for (const [value, message] of [['10000.01', RATE_MAX_MESSAGE], ['100000000', RATE_MAX_MESSAGE], ['0', 'Enter a rate above ₹0.'],
-    ['12.345', 'Rates go to the paisa at most (two decimals).']]) {
+    ['12.345', 'Rates go to the paisa at most (two decimals).'], ['-5', 'Enter a rate above ₹0.'],
+    ['abc', 'Enter the rate in rupees, such as 450 or 450.50.']]) {
     await type(byId('tutor-rate-SESSION'), value);
     assert.equal(fieldError('tutor-rate-SESSION'), message, value);
     assert.ok(underField('tutor-rate-SESSION'), `${value}: under the rate`);
     assert.equal(byId('tutor-rate-SESSION').getAttribute('aria-invalid'), 'true', value);
+    assert.ok(flaggedLine(), `${value}: said above the buttons`);
     assert.ok(review().disabled, `${value}: not sent`);
   }
   await type(byId('tutor-rate-SESSION'), '10000');
   assert.equal(fieldError('tutor-rate-SESSION'), null, 'the maximum itself is a rate');
+  assert.ok(!flaggedLine(), 'corrected: no longer said');
   assert.ok(!review().disabled);
   await type(byId('tutor-rate-SESSION'), '450');
   // Their own Demo Conversion below the global Demo (₹300) they are on.
@@ -1110,6 +1155,37 @@ test("Tutor page: a tutor's own rates checked as the API checks them -- the maxi
   assert.equal(calls('POST', `${DETAIL_URL}rates/`).length, 0, 'the review sends nothing');
   await confirmRates('Confirm tutor rates');
   assert.deepEqual(calls('POST', `${DETAIL_URL}rates/`).map((c) => c.data), [{ rates: { DEMO: '400', DEMO_CONVERSION: '400' }, reason: 'Senior tutor' }]);
+});
+
+test('Tutor page: a tutor rates reason left empty is said under it once the field is left, until one is entered', async () => {
+  await openTutorRates(detail(true), detail(true));
+  const reason = () => byId('tutor-rates-reason');
+  const review = () => buttons('Review changes')[0];
+  await type(byId('tutor-rate-SESSION'), '500');
+  assert.equal(fieldError('tutor-rates-reason'), null, 'not before the field is left');
+  assert.ok(!flaggedLine());
+  assert.ok(review().disabled);
+  await leave(reason());
+  assert.equal(fieldError('tutor-rates-reason'), 'Enter a reason.');
+  assert.ok(underField('tutor-rates-reason'));
+  assert.equal(reason().getAttribute('aria-invalid'), 'true');
+  assert.ok(flaggedLine(), 'said above the buttons');
+  assert.ok(review().disabled);
+  // A rate to correct as well: both highlighted, said once.
+  await type(byId('tutor-rate-SESSION'), '0');
+  assert.equal(document.querySelectorAll('[aria-invalid="true"]').length, 2);
+  assert.equal(dialogText().split('Check the highlighted fields.').length - 1, 1);
+  await type(byId('tutor-rate-SESSION'), '500');
+  await type(reason(), 'Revision');
+  assert.equal(fieldError('tutor-rates-reason'), null, 'cleared as soon as a reason is entered');
+  assert.equal(document.querySelectorAll('[aria-invalid="true"]').length, 0);
+  assert.ok(!flaggedLine());
+  // The review and its confirmation as before: nothing sent until Confirm.
+  await click(review());
+  assert.ok(!flaggedLine(), 'not on the review');
+  assert.equal(calls('POST', `${DETAIL_URL}rates/`).length, 0);
+  await confirmRates('Confirm tutor rates');
+  assert.deepEqual(calls('POST', `${DETAIL_URL}rates/`).map((c) => c.data), [{ rates: { SESSION: '500' }, reason: 'Revision' }]);
 });
 
 test("Tutor page: a tutor's own Demo against the global Demo Conversion they are on -- said in its section, Review changes off", async () => {
