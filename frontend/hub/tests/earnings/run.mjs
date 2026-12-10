@@ -410,6 +410,13 @@ const withTutorId = (extra = {}) => detail(true, { tutor: { ...detail(true).tuto
 const dialogText = () => (document.querySelector('[role="dialog"]')?.textContent || '').replace(/\s+/g, ' ');
 // Record Payment's line above the buttons while a field is highlighted.
 const flaggedLine = () => dialogText().includes('Check the highlighted fields.');
+const dialogButton = (label) => [...document.querySelectorAll('[role="dialog"] button')].find((el) => el.textContent.trim() === label);
+// Whether a mouse press on `el` keeps the focus where it is (the press's default prevented).
+const keepsFocus = (el) => {
+  const press = new window.MouseEvent('mousedown', { bubbles: true, cancelable: true });
+  el.dispatchEvent(press);
+  return press.defaultPrevented;
+};
 
 test('Tutor page: an adjustment is confirmed -- tutor, type and amount -- before it deducts with its sign, month and reason', async () => {
   serve({
@@ -484,6 +491,9 @@ test('Tutor page: an adjustment reason left empty is said under it once the fiel
   assert.equal(fieldError('adjustment-reason'), null, 'not before the field is left');
   assert.ok(!flaggedLine());
   assert.ok(review().disabled);
+  // Pressing Cancel or Close keeps the focus in the field: nothing is said that would move the button before the click.
+  assert.ok(keepsFocus(dialogButton('Cancel')) && keepsFocus(dialogButton('Close')));
+  assert.ok(!keepsFocus(byId('adjustment-amount')) && !keepsFocus(review()), 'any other press as before');
   await leave(reason());
   assert.equal(fieldError('adjustment-reason'), 'Enter a reason.');
   assert.ok(reason().parentElement.contains(byId('adjustment-reason-error')), 'under the reason, after its hint');
@@ -1165,6 +1175,9 @@ test('Tutor page: a tutor rates reason left empty is said under it once the fiel
   assert.equal(fieldError('tutor-rates-reason'), null, 'not before the field is left');
   assert.ok(!flaggedLine());
   assert.ok(review().disabled);
+  // Pressing Cancel or Close keeps the focus in the field: nothing is said that would move the button before the click.
+  assert.ok(keepsFocus(dialogButton('Cancel')) && keepsFocus(dialogButton('Close')));
+  assert.ok(!keepsFocus(byId('tutor-rate-SESSION')) && !keepsFocus(review()), 'any other press as before');
   await leave(reason());
   assert.equal(fieldError('tutor-rates-reason'), 'Enter a reason.');
   assert.ok(underField('tutor-rates-reason'));

@@ -98,6 +98,15 @@ function ReasonField({ id, value, onChange, onBlur, disabled, label = 'Reason', 
   );
 }
 
+/**
+ * A press on Cancel (marked data-close) or the dialog's Close keeps the focus in the field it is in. A field left
+ * empty is said so once it is left: said as Cancel or Close is pressed, the message would grow the dialog and move
+ * the button from under the pointer before the click, and the dialog would stay open.
+ */
+function keepFocusOnClose(event) {
+  if (event.target.closest('[data-slot="dialog-close"], [data-close]')) event.preventDefault();
+}
+
 const nameOf = (tutor) => tutor?.name || tutor?.email || 'this tutor';
 
 /**
@@ -558,7 +567,7 @@ export function AdjustmentDialog({ tutor, available, months, entries, open, onOp
 
   return (
     <Dialog open={open} onOpenChange={(next) => !pending && onOpenChange(next)}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-md" onMouseDown={keepFocusOnClose}>
         <DialogHeader>
           <DialogTitle>{step === 'form' ? `Adjustment for ${nameOf(tutor)}` : 'Confirm adjustment'}</DialogTitle>
           <DialogDescription>
@@ -594,7 +603,7 @@ export function AdjustmentDialog({ tutor, available, months, entries, open, onOp
         <DialogFooter>
           {step === 'form' ? (
             <>
-              <Button key="cancel" type="button" variant="outline" onClick={() => onOpenChange(false)}>
+              <Button key="cancel" type="button" variant="outline" data-close onClick={() => onOpenChange(false)}>
                 Cancel
               </Button>
               <Button key="review" type="button" onClick={review} disabled={!valid}>
@@ -904,6 +913,7 @@ export function TutorRatesDialog({ tutor, rates, open, onOpenChange, onSaved }) 
         onInteractOutside={(event) => {
           if (step === 'review') event.preventDefault();
         }}
+        onMouseDown={keepFocusOnClose}
       >
         <DialogHeader>
           <DialogTitle>
@@ -955,7 +965,7 @@ export function TutorRatesDialog({ tutor, rates, open, onOpenChange, onSaved }) 
         <DialogFooter>
           {step === 'form' ? (
             <>
-              <Button key="cancel" type="button" variant="outline" onClick={() => onOpenChange(false)}>
+              <Button key="cancel" type="button" variant="outline" data-close onClick={() => onOpenChange(false)}>
                 Cancel
               </Button>
               <Button key="review" ref={reviewButton} type="submit" form="tutor-rates-form" disabled={!ready || pending}>
