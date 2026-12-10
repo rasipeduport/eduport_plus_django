@@ -7,6 +7,13 @@ import { isUpcoming, sessionState } from '../../lib/session-state';
 // ended -- attended, awaiting its notes or an update, missed or not held.
 const tabs = ['Upcoming', 'Past'];
 
+// The API sends classes newest first. Upcoming reads soonest first (start,
+// then end, then id, as in the Hub); Past keeps the API's order.
+const upcomingOrder = (a, b) =>
+  new Date(a.start_time) - new Date(b.start_time) ||
+  new Date(a.end_time) - new Date(b.end_time) ||
+  String(a.id).localeCompare(String(b.id));
+
 export function SessionsList({ sessions }) {
   const [activeTab, setActiveTab] = useState('Upcoming');
   const [expandedSessionId, setExpandedSessionId] = useState(null);
@@ -17,7 +24,7 @@ export function SessionsList({ sessions }) {
     if (activeTab === 'Past') {
       return sessions.filter((s) => sessionState(s, now) !== 'cancelled' && !isUpcoming(s, now));
     }
-    return sessions.filter((s) => isUpcoming(s, now));
+    return sessions.filter((s) => isUpcoming(s, now)).sort(upcomingOrder);
   }, [sessions, activeTab]);
 
   return (
