@@ -232,8 +232,11 @@ class SyncTests(LedgerWorld):
         self.assertEqual(set(self.earnings().values_list('source_id', flat=True)), {counted.pk})
         # A completion and attendance days later still count: the next run earns the class.
         self.taught(notes_due)
-        # Attended without its tutor's completion, it counts once its tutor completes it.
+        # Attended without its tutor's completion, it counts once its tutor completes it -- and its notes are in.
         self.assertTrue(self.complete(self.tutor, staff_attended).data['completed'])
+        ledger.reconcile()
+        self.assertEqual(set(self.earnings().values_list('source_id', flat=True)), {counted.pk, notes_due.pk})
+        self.notes(self.tutor, staff_attended)
         ledger.reconcile()
         self.assertEqual(set(self.earnings().values_list('source_id', flat=True)), {counted.pk, notes_due.pk, staff_attended.pk})
         self.assertFalse(self.earnings(source_id=not_started.pk).exists())
@@ -549,7 +552,7 @@ class ConcurrentSyncTests(TransactionTestCase):
             Session.objects.create(student=student, tutor=self.tutor, title='Algebra', start_time=start,
                                    end_time=start + timedelta(hours=1), status=SessionStatusChoices.ATTENDED,
                                    started_at=start, started_by=self.tutor, completed_at=start + timedelta(hours=2),
-                                   completed_by=self.tutor)
+                                   completed_by=self.tutor, notes_link='https://example.com/notes')
         rates.start_pricing(self.admin, {'global': {'DIAGNOSTIC': '300', 'DEMO': '300', 'SESSION': '400', 'DEMO_CONVERSION': '450'}, 'confirm': True})
 
     def test_two_syncs_at_once_earn_each_class_once(self):

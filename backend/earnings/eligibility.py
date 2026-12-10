@@ -10,6 +10,8 @@ A normal session counts when all of these hold:
   after: there is no deadline;
 - it is marked attended (an administrator or the student's mentor);
   attendance without its tutor's completion never counts;
+- its notes are in (notes_link: a link, or a file uploaded as its notes);
+  a class without notes never counts until they are;
 - it was scheduled to end at or after the moment Tutor Earnings was
   activated (TutorEarningsActivation).
 
@@ -61,8 +63,9 @@ def eligible_sessions(queryset=None):
         started_at__isnull=False,
         completed_at__isnull=False,
         completed_by=F('tutor'),
+        notes_link__isnull=False,
         end_time__gte=since,
-    )
+    ).exclude(notes_link='')
 
 
 def is_eligible(session):
@@ -75,6 +78,7 @@ def is_eligible(session):
         and session.completed_at is not None
         and session.completed_by_id is not None
         and session.completed_by_id == session.tutor_id
+        and bool(session.notes_link)
         and session.end_time >= since
     )
 
