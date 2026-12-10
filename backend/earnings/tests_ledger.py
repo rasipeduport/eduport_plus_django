@@ -21,7 +21,7 @@ from activity.models import ActivityLog
 from sessions.models import Session, SessionStatusChoices
 from students.models import StatusChoices, Student
 
-from . import corrections, ledger, rates, summaries
+from . import corrections, ledger, payments, rates, summaries
 from .models import (
     ClassType,
     EarningEntry,
@@ -115,7 +115,7 @@ class PricingTests(LedgerWorld):
         ):
             with self.subTest(data=data):
                 self.assertEqual(self.refusal(lambda: rates.start_pricing(self.admin, data)).code, code)
-        for bad in ('0', '-1', '12.345', 'abc', True, None, '100000000'):
+        for bad in ('0', '-1', '12.345', 'abc', True, None, '10000.01', '100000000'):
             with self.subTest(rate=bad):
                 exc = self.refusal(lambda: self.price(session=bad))
                 self.assertEqual(exc.code, rates.INVALID_RATE)
@@ -126,6 +126,25 @@ class PricingTests(LedgerWorld):
         log = ActivityLog.objects.get(action='earnings.start_pricing')
         self.assertEqual(log.context['global'], {'DIAGNOSTIC': '300.00', 'DEMO': '300.00', 'SESSION': '400.00',
                                                   'DEMO_CONVERSION': '450.00'})
+
+    def test_initial_rates_are_at_most_ten_thousand_rupees_each(self):
+        # Every initial rate is newly set: the global ones and the tutors' own, each within MAX_RATE (₹10,000).
+        at_limit = {'DIAGNOSTIC': '10000', 'DEMO': '10000', 'SESSION': '10000', 'DEMO_CONVERSION': '10000'}
+        tutor = str(self.tutor.pk)
+        for data, field, label in (
+            ({'global': {**at_limit, 'DEMO_CONVERSION': '10000.01'}}, 'global.DEMO_CONVERSION', 'Demo Conversion'),
+            ({'global': at_limit, 'tutors': [{'tutor': tutor, 'rates': {'DEMO': '10001'}}]}, 'tutors.0.rates.DEMO', 'Demo'),
+        ):
+            with self.subTest(field=field):
+                exc = self.refusal(lambda: rates.start_pricing(self.admin, {**data, 'confirm': True}))
+                self.assertEqual((exc.code, exc.extra['field'], exc.message),
+                                 (rates.INVALID_RATE, field, f'{label}: A rate can be at most ₹10,000.'))
+        self.assertFalse(EarningsRate.objects.exists())
+        # At the limit -- the Demo Conversion equal to the Demo -- pricing starts.
+        rates.start_pricing(self.admin, {'global': at_limit, 'tutors': [{'tutor': tutor, 'rates': {'SESSION': '10000'}}],
+                                         'confirm': True})
+        self.assertEqual(set(EarningsRate.objects.values_list('amount', flat=True)), {Decimal('10000.00')})
+        self.assertEqual(EarningsRate.objects.count(), 5)
 
     def test_pricing_needs_the_activation(self):
         TutorEarningsActivation.objects.all().delete()
@@ -213,8 +232,11 @@ class SyncTests(LedgerWorld):
         self.assertEqual(set(self.earnings().values_list('source_id', flat=True)), {counted.pk})
         # A completion and attendance days later still count: the next run earns the class.
         self.taught(notes_due)
-        # Attended without its tutor's completion, it counts once its tutor completes it.
+        # Attended without its tutor's completion, it counts once its tutor completes it -- and its notes are in.
         self.assertTrue(self.complete(self.tutor, staff_attended).data['completed'])
+        ledger.reconcile()
+        self.assertEqual(set(self.earnings().values_list('source_id', flat=True)), {counted.pk, notes_due.pk})
+        self.notes(self.tutor, staff_attended)
         ledger.reconcile()
         self.assertEqual(set(self.earnings().values_list('source_id', flat=True)), {counted.pk, notes_due.pk, staff_attended.pk})
         self.assertFalse(self.earnings(source_id=not_started.pk).exists())
@@ -264,6 +286,10 @@ class CorrectionTests(LedgerWorld):
         ledger.reconcile()
         self.earning = self.earnings().get()
 
+    def available(self):
+        """What may be deducted from the tutor: all-time earned less all-time paid (nothing is paid here)."""
+        return payments.outstanding(self.tutor.pk)
+
     def test_a_reversal_takes_an_earning_back_whole_and_its_class_is_never_earned_again(self):
         self.assertEqual(self.refusal(lambda: corrections.reverse_entry(self.admin, self.earning.pk, {})).code, 'INVALID_INPUT')
         reversal = corrections.reverse_entry(self.admin, self.earning.pk, {'reason': 'Taught by someone else'})
@@ -298,6 +324,58 @@ class CorrectionTests(LedgerWorld):
         self.assertEqual((given_back.amount, given_back.month), (Decimal('150.50'), deduction.month))
         self.assertEqual(self.refusal(lambda: corrections.reverse_entry(self.admin, deduction.pk, {'reason': 'Again'})).code,
                          corrections.ALREADY_REVERSED)
+
+    def test_an_adjustment_is_at_most_ten_thousand_rupees_either_way_and_reverses_in_full(self):
+        added = corrections.add_adjustment(self.admin, self.tutor, {'amount': '10000', 'reason': 'Most allowed'})
+        deducted = corrections.add_adjustment(self.admin, self.tutor, {'amount': '-10000.00', 'reason': 'Most allowed'})
+        self.assertEqual((added.amount, deducted.amount), (Decimal('10000.00'), Decimal('-10000.00')))
+        before = (EarningEntry.objects.count(), ActivityLog.objects.filter(action='earnings.add_adjustment').count())
+        for amount in ('10000.01', '-10000.01', '100000000', '-100000000', '0', '0.00'):
+            with self.subTest(amount=amount):
+                refused = self.refusal(lambda: corrections.add_adjustment(self.admin, self.tutor, {'amount': amount, 'reason': 'x'}))
+                self.assertEqual((refused.code, refused.extra), ('INVALID_INPUT', {'field': 'amount'}))
+        self.assertEqual((EarningEntry.objects.count(), ActivityLog.objects.filter(action='earnings.add_adjustment').count()), before)
+        # Reversing is never capped: an adjustment at the limit is taken back whole.
+        self.assertEqual(corrections.reverse_entry(self.admin, added.pk, {'reason': 'Entered by mistake'}).amount, Decimal('-10000.00'))
+        self.assertEqual(corrections.reverse_entry(self.admin, deducted.pk, {'reason': 'Entered by mistake'}).amount, Decimal('10000.00'))
+
+    def test_a_deduction_is_at_most_the_tutors_available_earnings_and_an_addition_is_never_limited(self):
+        self.assertEqual(self.available(), Decimal('600.00'))
+        # Within the available earnings.
+        self.assertEqual(corrections.add_adjustment(self.admin, self.tutor, {'amount': '-200', 'reason': 'Within'}).amount,
+                         Decimal('-200.00'))
+        # More than the ₹400 left: refused on its amount, and nothing written or logged.
+        before = (EarningEntry.objects.count(), ActivityLog.objects.filter(action='earnings.add_adjustment').count())
+        refused = self.refusal(lambda: corrections.add_adjustment(self.admin, self.tutor, {'amount': '-400.01', 'reason': 'Too much'}))
+        self.assertEqual((refused.code, refused.status, refused.message, refused.extra),
+                         (corrections.EXCEEDS_EARNINGS, 409, "This deduction exceeds the tutor's available earnings.",
+                          {'field': 'amount', 'available': '400.00'}))
+        self.assertEqual((EarningEntry.objects.count(), ActivityLog.objects.filter(action='earnings.add_adjustment').count()), before)
+        # Exactly the ₹400 left: allowed, down to zero -- and then not a paisa more.
+        corrections.add_adjustment(self.admin, self.tutor, {'amount': '-400', 'reason': 'Exactly what is left'})
+        self.assertEqual(self.available(), Decimal('0.00'))
+        self.assertEqual(self.refusal(lambda: corrections.add_adjustment(self.admin, self.tutor, {'amount': '-0.01', 'reason': 'x'})).code,
+                         corrections.EXCEEDS_EARNINGS)
+        # An addition is never limited by the earnings.
+        corrections.add_adjustment(self.admin, self.tutor, {'amount': '10000', 'reason': 'Bonus'})
+        self.assertEqual(self.available(), Decimal('10000.00'))
+
+    def test_a_tutor_whose_balance_is_already_negative_has_nothing_deducted_but_can_be_added_to(self):
+        deduction = corrections.add_adjustment(self.admin, self.tutor, {'amount': '-600', 'reason': 'All of it'})
+        # Reversals are never limited: the earning reversed after the deduction leaves the earnings at -600.
+        corrections.reverse_entry(self.admin, self.earning.pk, {'reason': 'Not taught'})
+        self.assertEqual(self.available(), Decimal('-600.00'))
+        refused = self.refusal(lambda: corrections.add_adjustment(self.admin, self.tutor, {'amount': '-1', 'reason': 'x'}))
+        self.assertEqual((refused.code, refused.extra['available']), (corrections.EXCEEDS_EARNINGS, '-600.00'))
+        corrections.add_adjustment(self.admin, self.tutor, {'amount': '100', 'reason': 'Bonus'})
+        self.assertEqual(self.available(), Decimal('-500.00'))
+        self.assertEqual(self.refusal(lambda: corrections.add_adjustment(self.admin, self.tutor, {'amount': '-1', 'reason': 'x'})).code,
+                         corrections.EXCEEDS_EARNINGS)
+        # Reversing the deduction gives it back, as ever: ₹100 available, and exactly that may be deducted.
+        corrections.reverse_entry(self.admin, deduction.pk, {'reason': 'Deducted by mistake'})
+        self.assertEqual(self.available(), Decimal('100.00'))
+        corrections.add_adjustment(self.admin, self.tutor, {'amount': '-100', 'reason': 'Exactly what is left'})
+        self.assertEqual(self.available(), Decimal('0.00'))
 
     def test_only_a_reversal_written_meanwhile_is_already_reversed(self):
         with mock.patch.object(EarningEntry.objects, 'create', side_effect=IntegrityError('check violated')):
@@ -474,7 +552,7 @@ class ConcurrentSyncTests(TransactionTestCase):
             Session.objects.create(student=student, tutor=self.tutor, title='Algebra', start_time=start,
                                    end_time=start + timedelta(hours=1), status=SessionStatusChoices.ATTENDED,
                                    started_at=start, started_by=self.tutor, completed_at=start + timedelta(hours=2),
-                                   completed_by=self.tutor)
+                                   completed_by=self.tutor, notes_link='https://example.com/notes')
         rates.start_pricing(self.admin, {'global': {'DIAGNOSTIC': '300', 'DEMO': '300', 'SESSION': '400', 'DEMO_CONVERSION': '450'}, 'confirm': True})
 
     def test_two_syncs_at_once_earn_each_class_once(self):
