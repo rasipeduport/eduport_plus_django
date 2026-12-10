@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangleIcon,
   BookOpenIcon,
@@ -38,7 +38,7 @@ import {
   stampLabel,
   unitPhrase,
 } from '@/lib/earnings';
-import { RateFieldError, RateSourceBadge } from '@/components/earnings/parts';
+import { RateChangeList, RateFieldError, RateSourceBadge } from '@/components/earnings/parts';
 import { FormDialog } from '@/components/form-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -725,6 +725,9 @@ function AdjustmentForm({
  * A tutor's own rates (POST /api/earnings/tutors/<id>/rates/): per class type
  * the global rate or one of their own, with the reason. In effect from the
  * save, for the classes ending from then on; earned classes keep their rate.
+ * Nothing is sent from the form: Review changes shows the tutor and each
+ * changed rate, old → new (Global or Tutor rate on each side), and only
+ * Confirm tutor rates saves.
  */
 export function TutorRatesDialog({ tutor, rates, open, onOpenChange, onSaved }) {
   const fromRates = () =>
@@ -743,16 +746,34 @@ export function TutorRatesDialog({ tutor, rates, open, onOpenChange, onSaved }) 
   const [refusal, setRefusal] = useState(null);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
+  // 'form', or 'review': the changes as they would be saved, before anything is sent.
+  const [step, setStep] = useState('form');
+  const content = useRef(null);
+  const reviewButton = useRef(null);
+  // Back from the review gives the focus to Review changes; a refusal of a field gives it to that field instead.
+  const returning = useRef(false);
+  // A save under way: a second Confirm sends nothing, however quickly it comes.
+  const sending = useRef(false);
   useOnOpen(open, () => {
     setForm(fromRates());
     setReason('');
     setTouched({});
     setRefusal(null);
     setError('');
+    setStep('form');
   });
   useEffect(() => {
     if (refusal?.target) document.getElementById(refusal.target)?.focus();
   }, [refusal]);
+  useEffect(() => {
+    if (step === 'review') {
+      // The review from its title, however far down the dialog Review changes was.
+      if (content.current) content.current.scrollTop = 0;
+    } else if (returning.current) {
+      returning.current = false;
+      reviewButton.current?.focus();
+    }
+  }, [step]);
 
   // The API's rules, before sending: each tutor rate a valid rate, within RATE_MAX unless it is their own rate in effect
   // left as it is (it may predate the limit; a global rate above it taken as their own is a change); and when Demo or
@@ -788,7 +809,25 @@ export function TutorRatesDialog({ tutor, rates, open, onOpenChange, onSaved }) 
     return own || (type === CONVERSION ? floor : '') || refused(`rates.${type}`);
   };
 
-  const save = async () => {
+  const ready = changed && !invalid && Boolean(reason.trim());
+
+  // Review changes -- or Enter in a field -- opens the review; it sends nothing.
+  const review = (event) => {
+    event.preventDefault();
+    if (!ready || pending) return;
+    setError('');
+    setStep('review');
+  };
+
+  const back = () => {
+    returning.current = true;
+    setError('');
+    setStep('form');
+  };
+
+  const confirm = async () => {
+    if (sending.current) return;
+    sending.current = true;
     setPending(true);
     setError('');
     setRefusal(null);
@@ -799,14 +838,18 @@ export function TutorRatesDialog({ tutor, rates, open, onOpenChange, onSaved }) 
     } catch (err) {
       const answer = earningsError(err, 'Could not save the rates.');
       const type = /^rates\.(\w+)$/.exec(answer.field || '')?.[1];
+      // A refusal of a field goes back to the form, under that field and focused; any other stays on the review.
       if (type && CLASS_TYPES.some((item) => item.value === type)) {
+        setStep('form');
         setRefusal({ key: answer.field, message: answer.message, target: `tutor-rate-${type}` });
       } else if (answer.field === 'reason') {
+        setStep('form');
         setRefusal({ key: 'reason', message: answer.message, target: 'tutor-rates-reason' });
       } else {
         setError(answer.message);
       }
     } finally {
+      sending.current = false;
       setPending(false);
     }
   };
@@ -816,19 +859,113 @@ export function TutorRatesDialog({ tutor, rates, open, onOpenChange, onSaved }) 
     setForm((current) => ({ ...current, [type]: { ...current[type], ...patch } }));
   };
 
+  // Each changed rate as the review shows it: Global or Tutor rate on each side -- a switch is a change even at one amount.
+  const changeRows = (rates || [])
+    .filter((row) => row.class_type in changes)
+    .map((row) => ({
+      classType: row.class_type,
+      unit: row.unit,
+      before: row.source === 'TUTOR' ? { source: 'TUTOR', amount: row.amount } : { source: 'GLOBAL', amount: row.global_amount },
+      after:
+        changes[row.class_type] === null
+          ? { source: 'GLOBAL', amount: row.global_amount }
+          : { source: 'TUTOR', amount: changes[row.class_type] },
+    }));
+  const count = changeRows.length;
+
   return (
-    <FormDialog
-      open={open}
-      onOpenChange={(next) => !pending && onOpenChange(next)}
-      title={`Rates for ${nameOf(tutor)}`}
-      description="Each rate uses the global rate unless a tutor rate is set. A change applies to classes that end, and students who enroll, after it is saved; earned classes and conversions keep their rate."
-      error={error}
-      onConfirm={save}
-      confirmLabel="Save tutor rates"
-      confirmDisabled={!changed || invalid || !reason.trim()}
-      pending={pending}
-      size="lg"
-    >
+    <Dialog open={open} onOpenChange={(next) => !pending && onOpenChange(next)}>
+      {/* The review is a confirmation: a click outside it does not close it (Escape and Close still do). The review is
+          shorter than the form, so the dialog shrinks: the second click of a double-click on Review changes may land
+          outside it, and must not throw away what was entered. */}
+      <DialogContent
+        ref={content}
+        className="sm:max-w-lg"
+        onInteractOutside={(event) => {
+          if (step === 'review') event.preventDefault();
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>
+            {step === 'form' ? `Rates for ${nameOf(tutor)}` : `Change ${count} ${count === 1 ? 'rate' : 'rates'} for ${nameOf(tutor)}?`}
+          </DialogTitle>
+          <DialogDescription>
+            {step === 'form'
+              ? 'Each rate uses the global rate unless a tutor rate is set. A change applies to classes that end, and students who enroll, after it is saved; earned classes and conversions keep their rate.'
+              : 'Check the tutor and each change. Nothing is saved until you confirm.'}
+          </DialogDescription>
+        </DialogHeader>
+
+        {step === 'form' ? (
+          <form id="tutor-rates-form" onSubmit={review} className="grid gap-4" noValidate>
+            <TutorRatesFields
+              {...{ rates, form, setChoice, setTouched, messageFor, reason, setReason, setRefusal, refused, pending }}
+            />
+          </form>
+        ) : (
+          <div className="grid gap-4">
+            <dl className="grid grid-cols-[5rem_minmax(0,1fr)] gap-x-2 gap-y-2 rounded-lg border px-3 py-3 text-sm">
+              <dt className="text-muted-foreground">Tutor</dt>
+              <dd className="font-medium break-words">{nameOf(tutor)}</dd>
+              <dt className="text-muted-foreground">Tutor ID</dt>
+              <dd className="font-mono text-xs leading-5">{tutor?.tutor_code || '—'}</dd>
+              <dt className="text-muted-foreground">Email</dt>
+              <dd className="break-all">{tutor?.email || '—'}</dd>
+            </dl>
+            <RateChangeList changes={changeRows} />
+            <dl className="grid grid-cols-[5rem_minmax(0,1fr)] gap-x-2 rounded-lg border px-3 py-2.5 text-sm">
+              <dt className="text-muted-foreground">Reason</dt>
+              <dd className="break-words whitespace-pre-line">{reason.trim()}</dd>
+            </dl>
+            <p className="text-muted-foreground text-xs">
+              Applies to classes that end, and students who enroll, after you confirm. Classes and conversions already
+              earned keep their rate; every rate version is kept in the rate history.
+            </p>
+          </div>
+        )}
+
+        {error ? (
+          <p role="alert" className="text-destructive text-sm">
+            {error}
+          </p>
+        ) : null}
+
+        <DialogFooter>
+          {step === 'form' ? (
+            <>
+              <Button key="cancel" type="button" variant="outline" onClick={() => onOpenChange(false)}>
+                Cancel
+              </Button>
+              <Button key="review" ref={reviewButton} type="submit" form="tutor-rates-form" disabled={!ready || pending}>
+                Review changes
+              </Button>
+            </>
+          ) : (
+            <>
+              {/* Back is focused, and Confirm deaf to the second click of a double-click: what opened the review never saves. */}
+              <Button key="back" type="button" variant="outline" onClick={back} disabled={pending} autoFocus>
+                Back
+              </Button>
+              <Button
+                key="confirm"
+                type="button"
+                onClick={(event) => event.detail < 2 && confirm()}
+                disabled={pending || !ready}
+              >
+                {pending ? 'Saving…' : 'Confirm tutor rates'}
+              </Button>
+            </>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** The tutor rates dialog's form: a choice per class type -- the global rate or one of their own -- and the reason. */
+function TutorRatesFields({ rates, form, setChoice, setTouched, messageFor, reason, setReason, setRefusal, refused, pending }) {
+  return (
+    <>
       <p id="tutor-rates-limit" className="text-muted-foreground text-xs">
         {RATE_LIMIT_HINT}
       </p>
@@ -893,7 +1030,7 @@ export function TutorRatesDialog({ tutor, rates, open, onOpenChange, onSaved }) 
         disabled={pending}
         error={refused('reason')}
       />
-    </FormDialog>
+    </>
   );
 }
 

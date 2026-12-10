@@ -31,10 +31,12 @@ import {
   dayLabel,
   formatInr,
   monthLabel,
+  rateDifference,
   rateLabel,
   stampLabel,
   timeLabel,
   trimUnits,
+  unitPhrase,
   unitsLabel,
   whyItCounts,
 } from '@/lib/earnings';
@@ -60,6 +62,49 @@ export function RateFieldError({ id, message }) {
       {message}
     </p>
   ) : null;
+}
+
+// One side of a rate change: the amount ("Not set" when there is none), named Global or Tutor rate when `source` is given.
+function RateSide({ amount, source, emphasis = false }) {
+  const set = amount !== null && amount !== undefined && String(amount).trim() !== '';
+  const name = { GLOBAL: 'Global', TUTOR: 'Tutor rate' }[source];
+  let label = set ? formatInr(amount) : 'Not set';
+  if (name) label = set ? `${name} ${label}` : `${name} (not set)`;
+  return <span className={emphasis ? 'font-semibold' : undefined}>{label}</span>;
+}
+
+/**
+ * A rate review's changes, a row a class type that changes: the rate now → the rate once confirmed, and the difference
+ * when both are amounts. `changes`: [{ classType, unit, before, after, note }], each side `{ amount, source }` --
+ * `source` ('GLOBAL' or 'TUTOR') given for a tutor's rates, where switching between them is a change of its own.
+ */
+export function RateChangeList({ changes }) {
+  return (
+    <ul className="divide-y rounded-lg border text-sm" aria-label="Rate changes">
+      {changes.map(({ classType, unit, before, after, note }) => {
+        const difference = rateDifference(before.amount, after.amount);
+        return (
+          <li key={classType} className="grid gap-1 px-3 py-2.5">
+            <p className="font-medium">
+              {classTypeLabel(classType)} <span className="text-muted-foreground font-normal">· {unitPhrase(unit)}</span>
+            </p>
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+              {/* Read as "From ₹400 to ₹425": the arrow is for the eye only. */}
+              <p className="min-w-0 break-words">
+                <span className="sr-only">From </span>
+                <RateSide {...before} />
+                <span aria-hidden="true"> → </span>
+                <span className="sr-only"> to </span>
+                <RateSide {...after} emphasis />
+              </p>
+              {difference ? <p className="text-muted-foreground tabular-nums">{difference}</p> : null}
+            </div>
+            {note ? <p className="text-muted-foreground text-xs">{note}</p> : null}
+          </li>
+        );
+      })}
+    </ul>
+  );
 }
 
 /** What a tutor is owed: the amount pending, paid in full, overpaid, or nothing yet. */

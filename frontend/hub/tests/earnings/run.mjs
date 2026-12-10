@@ -592,6 +592,37 @@ test('Tutor page: a deduction the API refuses on its amount goes back to the for
   assert.equal(buttons('Review adjustment')[0].disabled, false);
 });
 
+// ------------------------------------------------------- the rate reviews
+// Global Rates and a tutor's own rates are saved only from their review: Review changes (or Enter in the form) sends
+// nothing; Confirm new rates / Confirm tutor rates sends the changes.
+const reviewRates = () => click(buttons('Review changes')[0]);
+const confirmRates = (label) => click(buttons(label)[0]);
+// The review's changes, a row a class type: its label, old → new as a screen reader reads it, the difference, who it reaches.
+const reviewRows = () => [...(document.querySelector('ul[aria-label="Rate changes"]')?.children || [])]
+  .map((row) => [...row.querySelectorAll('p')].map((p) => p.textContent.replace(/\s+/g, ' ').trim()));
+// Enter in a field: the form submitted as the browser submits it.
+const pressEnterIn = async (field) => { await act(async () => field.form.requestSubmit()); await settle(); };
+// A tap on the overlay, outside an open dialog or sheet.
+const tapOutside = async (slot) => {
+  const overlay = document.querySelector(`[data-slot="${slot}"]`);
+  for (const kind of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+    await act(async () => overlay.dispatchEvent(new window.MouseEvent(kind, { bubbles: true, cancelable: true, button: 0 })));
+  }
+  await settle();
+};
+const pressEscape = async () => {
+  await act(async () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  await settle();
+};
+/** Hold every POST from now on until the returned `release` is called: a save under way. */
+const holdPosts = () => {
+  let open;
+  const gate = new Promise((resolve) => { open = resolve; });
+  const answer = globalThis.__earningsApi.handler;
+  globalThis.__earningsApi.handler = async (entry) => { if (entry.method === 'POST') await gate; return answer(entry); };
+  return async () => { await act(async () => open()); await settle(); };
+};
+
 test('Global rates: only a changed rate is sent, with its reason', async () => {
   const ratesData = { ...STATUS, history: [], tutors: [],
     rates: [['DIAGNOSTIC', 'CLASS', '300.00'], ['DEMO', 'CLASS', '300.00'], ['SESSION', 'HOUR', '400.00']]
@@ -601,7 +632,9 @@ test('Global rates: only a changed rate is sent, with its reason', async () => {
   await click(buttons('Global rates')[0]);
   await type(document.querySelector('#global-SESSION'), '425');
   await type(document.querySelector('#global-reason'), 'Annual revision');
-  await click(buttons('Save new rates')[0]);
+  await reviewRates();
+  assert.equal(calls('POST', '/api/earnings/rates/').length, 0, 'the review sends nothing');
+  await confirmRates('Confirm new rates');
   assert.deepEqual(calls('POST', '/api/earnings/rates/').map((c) => c.data), [{ rates: { SESSION: '425' }, reason: 'Annual revision' }]);
 });
 
@@ -613,14 +646,16 @@ test("Tutor page: a tutor's own rates -- only what changed is sent, None for bac
   });
   await open('detail', { user: ADMIN, tutorId: TUTOR_ID });
   await click(buttons('Edit tutor rates')[0]);
-  const save = () => buttons('Save tutor rates')[0];
-  assert.ok(save().disabled, 'nothing changed yet');
+  const review = () => buttons('Review changes')[0];
+  assert.ok(review().disabled, 'nothing changed yet');
   await check(document.querySelector('input[name="rate-SESSION"]'));  // Global for Normal Sessions
   await check([...document.querySelectorAll('input[name="rate-DEMO"]')][1]);  // a Demo rate of their own
   await type(document.querySelector('input[aria-label="Demo tutor rate in rupees"]'), '350');
-  assert.ok(save().disabled, 'a reason first');
+  assert.ok(review().disabled, 'a reason first');
   await type(document.querySelector('#tutor-rates-reason'), 'Senior tutor');
-  await click(save());
+  await click(review());
+  assert.equal(calls('POST', `${DETAIL_URL}rates/`).length, 0, 'the review sends nothing');
+  await confirmRates('Confirm tutor rates');
   assert.deepEqual(calls('POST', `${DETAIL_URL}rates/`).map((c) => c.data), [{ rates: { DEMO: '350', SESSION: null }, reason: 'Senior tutor' }]);
 });
 
@@ -853,7 +888,9 @@ test("Tutor page: a tutor's own Demo Conversion rate -- global, or their own amo
   await check([...document.querySelectorAll('input[name="rate-DEMO_CONVERSION"]')][1]);
   await type(document.querySelector('input[aria-label="Demo Conversion tutor rate in rupees"]'), '400');
   await type(document.querySelector('#tutor-rates-reason'), 'Strong converter');
-  await click(buttons('Save tutor rates')[0]);
+  await reviewRates();
+  assert.equal(calls('POST', `${DETAIL_URL}rates/`).length, 0, 'the review sends nothing');
+  await confirmRates('Confirm tutor rates');
   assert.deepEqual(calls('POST', `${DETAIL_URL}rates/`).map((c) => c.data), [{ rates: { DEMO_CONVERSION: '400' }, reason: 'Strong converter' }]);
 });
 
@@ -868,9 +905,11 @@ test('Global rates: a Demo Conversion rate not set yet may stay blank, and is se
   assert.equal(document.querySelector('#global-DEMO_CONVERSION').getAttribute('aria-invalid'), null, 'blank is fine while it is not set');
   await type(document.querySelector('#global-SESSION'), '425');
   await type(document.querySelector('#global-reason'), 'Annual revision');
-  assert.ok(!buttons('Save new rates')[0].disabled, 'another rate changes without it');
+  assert.ok(!buttons('Review changes')[0].disabled, 'another rate changes without it');
   await type(document.querySelector('#global-DEMO_CONVERSION'), '350');
-  await click(buttons('Save new rates')[0]);
+  await reviewRates();
+  assert.equal(calls('POST', '/api/earnings/rates/').length, 0, 'the review sends nothing');
+  await confirmRates('Confirm new rates');
   assert.deepEqual(calls('POST', '/api/earnings/rates/').map((c) => c.data),
     [{ rates: { SESSION: '425', DEMO_CONVERSION: '350' }, reason: 'Annual revision' }]);
 });
@@ -908,9 +947,9 @@ const chooseTutor = async (index, name) => {
   await click([...document.querySelectorAll('[role="option"]')].find((el) => el.textContent.trim() === name));
 };
 
-test('Global rates: each rate checked as the API checks it -- its format, above ₹0, at most ₹10,000 -- under its field, Save off meanwhile', async () => {
+test('Global rates: each rate checked as the API checks it -- its format, above ₹0, at most ₹10,000 -- under its field, Review changes off meanwhile', async () => {
   await openGlobalRates(globalRates());
-  const save = () => buttons('Save new rates')[0];
+  const review = () => buttons('Review changes')[0];
   // One line says the maximum, as the adjustment form says its own; each rate field points to it.
   assert.equal(byId('global-rates-limit').textContent.trim(), RATE_LIMIT_HINT);
   assert.equal(byId('global-SESSION').getAttribute('aria-describedby'), 'global-rates-limit');
@@ -933,23 +972,25 @@ test('Global rates: each rate checked as the API checks it -- its format, above 
     assert.ok(underField('global-SESSION'), `${value}: under the field`);
     assert.equal(byId('global-SESSION').getAttribute('aria-invalid'), 'true', value);
     assert.equal(byId('global-SESSION').getAttribute('aria-describedby'), 'global-SESSION-error global-rates-limit', value);
-    assert.ok(save().disabled, `${value}: not sent`);
+    assert.ok(review().disabled, `${value}: not sent`);
   }
   for (const value of ['10000', '10000.00']) {
     await type(byId('global-SESSION'), value);
     assert.equal(fieldError('global-SESSION'), null, `${value}: the maximum itself is a rate`);
-    assert.ok(!save().disabled, value);
+    assert.ok(!review().disabled, value);
   }
-  // A rate in effect cannot be removed: said once the field is left, Save off before that.
+  // A rate in effect cannot be removed: said once the field is left, Review changes off before that.
   await type(byId('global-SESSION'), '');
-  assert.ok(save().disabled);
+  assert.ok(review().disabled);
   assert.equal(fieldError('global-SESSION'), null, 'not while still in the field');
   await leave(byId('global-SESSION'));
   assert.equal(fieldError('global-SESSION'), 'Enter a rate in rupees.');
   await type(byId('global-SESSION'), '425');
   assert.equal(fieldError('global-SESSION'), null);
   assert.equal(document.querySelectorAll('[aria-invalid="true"]').length, 0);
-  await click(save());
+  await click(review());
+  assert.equal(calls('POST', '/api/earnings/rates/').length, 0, 'the review sends nothing');
+  await confirmRates('Confirm new rates');
   assert.deepEqual(calls('POST', '/api/earnings/rates/').map((c) => c.data), [{ rates: { SESSION: '425' }, reason: 'Annual revision' }]);
 });
 
@@ -959,62 +1000,76 @@ test('Global rates: Demo Conversion at least Demo -- the global pair, and each c
     { id: 'tutor-b', name: 'Tutor B', email: 'b@hub.test', active: true, own_rates: [{ class_type: 'SESSION', amount: '500.00' }] },
     { id: 'tutor-gone', name: 'Former Tutor', email: 'f@hub.test', active: false, own_rates: [{ class_type: 'DEMO', amount: '900.00' }] },
   ] }));
-  const save = () => buttons('Save new rates')[0];
+  const review = () => buttons('Review changes')[0];
   await type(byId('global-reason'), 'Revision');
   await type(byId('global-DEMO_CONVERSION'), '250');
   assert.equal(fieldError('global-DEMO_CONVERSION'), 'The Demo Conversion rate (₹250) must be at least the Demo rate (₹300).');
   assert.ok(underField('global-DEMO_CONVERSION'));
-  assert.ok(save().disabled);
+  assert.ok(review().disabled);
   // A Demo raised above the Demo Conversion: the same rule, under Demo Conversion as the API names it.
   await type(byId('global-DEMO_CONVERSION'), '450');
   await type(byId('global-DEMO'), '500');
   assert.equal(fieldError('global-DEMO_CONVERSION'), 'The Demo Conversion rate (₹450) must be at least the Demo rate (₹500).');
   assert.equal(fieldError('global-DEMO'), null);
-  assert.ok(save().disabled);
+  assert.ok(review().disabled);
   await type(byId('global-DEMO'), '300');
   // Tutor A's own Demo (₹400) pairs with the global Demo Conversion; Tutor B's own Normal Sessions rate pairs nothing.
   await type(byId('global-DEMO_CONVERSION'), '350');
   assert.equal(fieldError('global-DEMO_CONVERSION'), 'For Tutor A: the Demo Conversion rate (₹350) must be at least the Demo rate (₹400).');
-  assert.ok(save().disabled);
+  assert.ok(review().disabled);
   // Equal is enough; a former tutor's own rate no longer holds a change back (as in the API).
   await type(byId('global-DEMO_CONVERSION'), '400');
   assert.equal(fieldError('global-DEMO_CONVERSION'), null);
-  assert.ok(!save().disabled);
-  await click(save());
+  assert.ok(!review().disabled);
+  await click(review());
+  assert.equal(calls('POST', '/api/earnings/rates/').length, 0, 'the review sends nothing');
+  await confirmRates('Confirm new rates');
   assert.deepEqual(calls('POST', '/api/earnings/rates/').map((c) => c.data), [{ rates: { DEMO_CONVERSION: '400' }, reason: 'Revision' }]);
 });
 
-test('Global rates: a refusal of the API goes under the field it names, focused, until that changes; any other shows above Save', async () => {
+test('Global rates: a refusal of the API at Confirm -- a field it names back on the form, under it and focused, until that changes; any other stays on the review, and Confirm tries again', async () => {
   const conversion = 'For Tutor C: the Demo Conversion rate (₹460) must be at least the Demo rate (₹500).';
   const answers = [
     refusal(400, { error: conversion, code: 'INVALID_RATE', field: 'rates.DEMO_CONVERSION' }),
     refusal(400, { error: 'Say why this is being done.', code: 'INVALID_INPUT', field: 'reason' }),
     refusal(409, { error: 'Pricing has not started yet. Set the initial rates first.', code: 'PRICING_NOT_STARTED' }),
+    globalRates(),
   ];
   await openGlobalRates(globalRates(), () => answers.shift());
-  const save = () => buttons('Save new rates')[0];
+  const review = () => buttons('Review changes')[0];
+  const confirm = () => buttons('Confirm new rates')[0];
   await type(byId('global-DEMO_CONVERSION'), '460');
   await type(byId('global-reason'), 'Revision');
-  await click(save());
+  await click(review());
+  await click(confirm());
+  assert.equal(confirm(), undefined, 'back on the form');
   assert.equal(fieldError('global-DEMO_CONVERSION'), conversion);
   assert.equal(byId('global-DEMO_CONVERSION').getAttribute('aria-invalid'), 'true');
   assert.equal(document.activeElement, byId('global-DEMO_CONVERSION'), 'the field refused is focused, so in view');
   assert.equal(text().split(conversion).length - 1, 1, 'said once, under the field');
+  assert.equal(byId('global-reason').value, 'Revision', 'the form as it was');
   await type(byId('global-DEMO_CONVERSION'), '500');
   assert.equal(fieldError('global-DEMO_CONVERSION'), null, 'a change clears it');
-  await click(save());
+  await click(review());
+  await click(confirm());
   assert.equal(fieldError('global-reason'), 'Say why this is being done.');
   assert.equal(document.activeElement, byId('global-reason'));
-  await click(save());
-  assert.equal(fieldError('global-reason'), null);
-  assert.ok(text().includes('Pricing has not started yet. Set the initial rates first.'), 'a refusal of no field: above Save');
+  await click(review());
+  await click(confirm());
+  // A refusal of no field: said on the review, which stays, and Confirm tries again.
+  assert.ok(byId('global-review-title'), 'still on the review');
+  assert.ok(text().includes('Pricing has not started yet. Set the initial rates first.'), text());
+  assert.ok(!confirm().disabled);
   assert.equal(document.querySelectorAll('[aria-invalid="true"]').length, 0);
+  await click(confirm());
+  assert.equal(calls('POST', '/api/earnings/rates/').length, 4);
+  assert.deepEqual(calls('POST', '/api/earnings/rates/').at(-1).data, { rates: { DEMO_CONVERSION: '500' }, reason: 'Revision' });
+  assert.ok(!text().includes('Pricing has not started yet'), 'saved: the message goes with the review');
 });
-
 test("Tutor page: a tutor's own rates checked as the API checks them -- the maximum, blank, their pair as it resolves -- under each rate", async () => {
   // Their own Normal Sessions ₹450; the global Diagnostic ₹300, Demo ₹300 and Demo Conversion ₹350.
   await openTutorRates(conversionDetail(true), conversionDetail(true));
-  const save = () => buttons('Save tutor rates')[0];
+  const review = () => buttons('Review changes')[0];
   assert.equal(byId('tutor-rates-limit').textContent.trim(), RATE_LIMIT_HINT);
   assert.equal(byId('tutor-rate-SESSION').getAttribute('aria-describedby'), 'tutor-rates-limit');
   await type(byId('tutor-rates-reason'), 'Senior tutor');
@@ -1024,38 +1079,40 @@ test("Tutor page: a tutor's own rates checked as the API checks them -- the maxi
     assert.equal(fieldError('tutor-rate-SESSION'), message, value);
     assert.ok(underField('tutor-rate-SESSION'), `${value}: under the rate`);
     assert.equal(byId('tutor-rate-SESSION').getAttribute('aria-invalid'), 'true', value);
-    assert.ok(save().disabled, `${value}: not sent`);
+    assert.ok(review().disabled, `${value}: not sent`);
   }
   await type(byId('tutor-rate-SESSION'), '10000');
   assert.equal(fieldError('tutor-rate-SESSION'), null, 'the maximum itself is a rate');
-  assert.ok(!save().disabled);
+  assert.ok(!review().disabled);
   await type(byId('tutor-rate-SESSION'), '450');
   // Their own Demo Conversion below the global Demo (₹300) they are on.
   await check([...document.querySelectorAll('input[name="rate-DEMO_CONVERSION"]')][1]);
   await type(byId('tutor-rate-DEMO_CONVERSION'), '250');
   assert.equal(fieldError('tutor-rate-DEMO_CONVERSION'), 'The Demo Conversion rate (₹250) must be at least the Demo rate (₹300).');
-  assert.ok(save().disabled);
+  assert.ok(review().disabled);
   await type(byId('tutor-rate-DEMO_CONVERSION'), '400');
-  assert.ok(!save().disabled);
+  assert.ok(!review().disabled);
   // A Demo rate of their own: blank until entered, said once the field is left.
   await check([...document.querySelectorAll('input[name="rate-DEMO"]')][1]);
   assert.equal(fieldError('tutor-rate-DEMO'), null);
-  assert.ok(save().disabled);
+  assert.ok(review().disabled);
   await leave(byId('tutor-rate-DEMO'));
   assert.equal(fieldError('tutor-rate-DEMO'), 'Enter a rate in rupees.');
   // Their Demo above their Demo Conversion: under Demo Conversion, as the API puts it.
   await type(byId('tutor-rate-DEMO'), '500');
   assert.equal(fieldError('tutor-rate-DEMO'), null);
   assert.equal(fieldError('tutor-rate-DEMO_CONVERSION'), 'The Demo Conversion rate (₹400) must be at least the Demo rate (₹500).');
-  assert.ok(save().disabled);
+  assert.ok(review().disabled);
   await type(byId('tutor-rate-DEMO'), '400');
   assert.equal(fieldError('tutor-rate-DEMO_CONVERSION'), null);
-  assert.ok(!save().disabled);
-  await click(save());
+  assert.ok(!review().disabled);
+  await click(review());
+  assert.equal(calls('POST', `${DETAIL_URL}rates/`).length, 0, 'the review sends nothing');
+  await confirmRates('Confirm tutor rates');
   assert.deepEqual(calls('POST', `${DETAIL_URL}rates/`).map((c) => c.data), [{ rates: { DEMO: '400', DEMO_CONVERSION: '400' }, reason: 'Senior tutor' }]);
 });
 
-test("Tutor page: a tutor's own Demo against the global Demo Conversion they are on -- said in its section, Save off", async () => {
+test("Tutor page: a tutor's own Demo against the global Demo Conversion they are on -- said in its section, Review changes off", async () => {
   await openTutorRates(conversionDetail(true), conversionDetail(true));
   await type(byId('tutor-rates-reason'), 'Senior tutor');
   await check([...document.querySelectorAll('input[name="rate-DEMO"]')][1]);
@@ -1063,33 +1120,37 @@ test("Tutor page: a tutor's own Demo against the global Demo Conversion they are
   assert.equal(fieldError('tutor-rate-DEMO_CONVERSION'), 'The Demo Conversion rate (₹350) must be at least the Demo rate (₹400).',
     'on the global Demo Conversion, with no field of its own: said in its section');
   assert.ok(byId('tutor-rate-DEMO_CONVERSION-error').closest('fieldset').textContent.includes('Demo Conversion'));
-  assert.ok(buttons('Save tutor rates')[0].disabled);
+  assert.ok(buttons('Review changes')[0].disabled);
   await type(byId('tutor-rate-DEMO'), '350');
   assert.equal(fieldError('tutor-rate-DEMO_CONVERSION'), null);
-  assert.ok(!buttons('Save tutor rates')[0].disabled);
+  assert.ok(!buttons('Review changes')[0].disabled);
 });
 
-test('Tutor page: a refusal of the API on a tutor rate or the reason goes under that field, focused; a change clears it', async () => {
+test('Tutor page: a refusal of the API at Confirm on a tutor rate or the reason goes back to the form, under that field, focused; a change clears it', async () => {
   const answers = [
     refusal(400, { error: 'Normal Session: That amount is too large.', code: 'INVALID_RATE', field: 'rates.SESSION' }),
     refusal(400, { error: 'Say why this is being done.', code: 'INVALID_INPUT', field: 'reason' }),
   ];
   await openTutorRates(detail(true), () => answers.shift());
-  const save = () => buttons('Save tutor rates')[0];
+  const review = () => buttons('Review changes')[0];
+  const confirm = () => buttons('Confirm tutor rates')[0];
   await type(byId('tutor-rate-SESSION'), '500');
   await type(byId('tutor-rates-reason'), 'Revision');
-  await click(save());
+  await click(review());
+  await click(confirm());
+  assert.equal(confirm(), undefined, 'back on the form');
   assert.equal(fieldError('tutor-rate-SESSION'), 'Normal Session: That amount is too large.');
   assert.equal(document.activeElement, byId('tutor-rate-SESSION'), 'the rate refused is focused');
   assert.equal(text().split('That amount is too large').length - 1, 1, 'said once, under the rate');
+  assert.equal(byId('tutor-rates-reason').value, 'Revision', 'the form as it was');
   await type(byId('tutor-rate-SESSION'), '510');
   assert.equal(fieldError('tutor-rate-SESSION'), null, 'a change clears it');
-  await click(save());
+  await click(review());
+  await click(confirm());
   assert.equal(fieldError('tutor-rates-reason'), 'Say why this is being done.');
   assert.equal(document.activeElement, byId('tutor-rates-reason'));
-  assert.ok(save(), 'the dialog stays open');
+  assert.ok(review(), 'the dialog stays open');
 });
-
 test('Initial pricing: every rate checked as the API checks it -- global and tutor rates, each pair -- and a refusal under its field', async () => {
   const ratesData = { ...STATUS, pricing: null, rates: [], history: [], tutors: [
     { id: TUTOR_ID, name: 'Tutor A', email: 'a@hub.test', active: true, own_rates: [] },
@@ -1162,12 +1223,12 @@ test('Global rates: a rate in effect above ₹10,000 (set before the limit) stay
   const ratesData = globalRates();
   ratesData.rates = ratesData.rates.map((row) => ({ ...row, amount: above[row.class_type] ?? row.amount }));
   await openGlobalRates(ratesData);
-  const save = () => buttons('Save new rates')[0];
+  const review = () => buttons('Review changes')[0];
   assert.equal(byId('global-SESSION').value, '12000');
   assert.equal(document.querySelectorAll('[aria-invalid="true"]').length, 0, 'nothing said of the rates in effect');
   await type(byId('global-reason'), 'Revision');
   await type(byId('global-DIAGNOSTIC'), '350');
-  assert.ok(!save().disabled, 'another rate changes beside them');
+  assert.ok(!review().disabled, 'another rate changes beside them');
   // The same amount again is no change; any other amount above ₹10,000 is refused; lowering it is fine.
   for (const value of ['12000', '12000.00']) {
     await type(byId('global-SESSION'), value);
@@ -1175,17 +1236,19 @@ test('Global rates: a rate in effect above ₹10,000 (set before the limit) stay
   }
   await type(byId('global-SESSION'), '12500');
   assert.equal(fieldError('global-SESSION'), RATE_MAX_MESSAGE);
-  assert.ok(save().disabled);
+  assert.ok(review().disabled);
   await type(byId('global-SESSION'), '9000');
   assert.equal(fieldError('global-SESSION'), null);
   // A Demo above ₹10,000 still pairs: a Demo Conversion changed below it is refused.
   await type(byId('global-DEMO_CONVERSION'), '10000');
   assert.equal(fieldError('global-DEMO_CONVERSION'), 'The Demo Conversion rate (₹10,000) must be at least the Demo rate (₹11,000).');
-  assert.ok(save().disabled);
+  assert.ok(review().disabled);
   await type(byId('global-DEMO_CONVERSION'), '12000');
   assert.equal(fieldError('global-DEMO_CONVERSION'), null, 'back as it is');
-  assert.ok(!save().disabled);
-  await click(save());
+  assert.ok(!review().disabled);
+  await click(review());
+  assert.equal(calls('POST', '/api/earnings/rates/').length, 0, 'the review sends nothing');
+  await confirmRates('Confirm new rates');
   assert.deepEqual(calls('POST', '/api/earnings/rates/').map((c) => c.data), [{ rates: { DIAGNOSTIC: '350', SESSION: '9000' }, reason: 'Revision' }]);
 });
 
@@ -1198,29 +1261,192 @@ test("Tutor page: a tutor's own rate above ₹10,000 stays as it is; a change of
     { class_type: 'DEMO_CONVERSION', unit: 'CONVERSION', amount: '12000.00', source: 'GLOBAL', global_amount: '12000.00', effective_from: STATUS.activated_at },
   ] });
   await openTutorRates(answer, answer);
-  const save = () => buttons('Save tutor rates')[0];
+  const review = () => buttons('Review changes')[0];
   assert.equal(byId('tutor-rate-SESSION').value, '12000');
   assert.equal(fieldError('tutor-rate-SESSION'), null);
   assert.equal(document.querySelectorAll('[aria-invalid="true"]').length, 0, 'nothing said of the rates in effect');
   await type(byId('tutor-rates-reason'), 'Senior tutor');
   await check([...document.querySelectorAll('input[name="rate-DEMO"]')][1]);
   await type(byId('tutor-rate-DEMO'), '350');
-  assert.ok(!save().disabled, 'another rate changes beside theirs');
+  assert.ok(!review().disabled, 'another rate changes beside theirs');
   await type(byId('tutor-rate-SESSION'), '12001');
   assert.equal(fieldError('tutor-rate-SESSION'), RATE_MAX_MESSAGE);
-  assert.ok(save().disabled);
+  assert.ok(review().disabled);
   await type(byId('tutor-rate-SESSION'), '12000');
   assert.equal(fieldError('tutor-rate-SESSION'), null, 'the same amount again is no change');
   // The global ₹12,000 taken as a rate of their own is a new rate: held to ₹10,000.
   await check([...document.querySelectorAll('input[name="rate-DEMO_CONVERSION"]')][1]);
   await type(byId('tutor-rate-DEMO_CONVERSION'), '12000');
   assert.equal(fieldError('tutor-rate-DEMO_CONVERSION'), RATE_MAX_MESSAGE);
-  assert.ok(save().disabled);
+  assert.ok(review().disabled);
   await check([...document.querySelectorAll('input[name="rate-DEMO_CONVERSION"]')][0]);
   assert.equal(fieldError('tutor-rate-DEMO_CONVERSION'), null, 'back on the global rate');
-  assert.ok(!save().disabled);
-  await click(save());
+  assert.ok(!review().disabled);
+  await click(review());
+  assert.equal(calls('POST', `${DETAIL_URL}rates/`).length, 0, 'the review sends nothing');
+  await confirmRates('Confirm tutor rates');
   assert.deepEqual(calls('POST', `${DETAIL_URL}rates/`).map((c) => c.data), [{ rates: { DEMO: '350' }, reason: 'Senior tutor' }]);
+});
+
+test('Global rates: Review changes sends nothing -- only the rates that change, old → new with the difference, who each reaches, the reason -- and Back keeps everything', async () => {
+  const url = '/api/earnings/rates/';
+  await openGlobalRates(globalRates({
+    // Demo Conversion not set yet: its review reads "Not set".
+    rates: globalRates().rates.map((row) => (row.class_type === 'DEMO_CONVERSION' ? { ...row, amount: null, effective_from: null } : row)),
+    tutors: [
+      { id: TUTOR_ID, name: 'Tutor A', email: 'a@hub.test', active: true, own_rates: [{ class_type: 'DEMO', amount: '400.00' }] },
+      { id: 'tutor-b', name: 'Tutor B', email: 'b@hub.test', active: true, own_rates: [{ class_type: 'SESSION', amount: '500.00' }] },
+      { id: 'tutor-c', name: 'Tutor C', email: 'c@hub.test', active: true, own_rates: [] },
+      { id: 'tutor-gone', name: 'Former Tutor', email: 'f@hub.test', active: false, own_rates: [{ class_type: 'SESSION', amount: '900.00' }] },
+    ],
+  }));
+  await type(byId('global-SESSION'), '425');
+  await type(byId('global-DEMO_CONVERSION'), '450');
+  await type(byId('global-reason'), 'Annual revision');
+  // Enter in a field opens the review, as Review changes does.
+  await pressEnterIn(byId('global-SESSION'));
+  assert.equal(calls('POST', url).length, 0, 'the review sends nothing');
+  assert.equal(byId('global-review-title').textContent, 'Change 2 global rates?');
+  assert.equal(byId('global-SESSION'), null, 'the form gives way to the review');
+  const shown = byId('global-review-title').closest('section').textContent.replace(/\s+/g, ' ');
+  assert.ok(shown.includes('These changes affect every tutor using the global rate'), shown);
+  assert.ok(shown.includes('Tutors with their own rate for a class type keep it.'), shown);
+  assert.ok(shown.includes('Annual revision'), 'the reason');
+  // Only what changes -- not Diagnostic or Demo -- and who it reaches among the current tutors (not the former one).
+  assert.deepEqual(reviewRows(), [
+    ['Normal Sessions · per class hour', 'From ₹400 → to ₹425', '+₹25', '2 tutors use the global rate · 1 keeps their own rate'],
+    ['Demo Conversion · per converted Demo', 'From Not set → to ₹450', '3 tutors use the global rate · 0 keep their own rate'],
+  ]);
+  assert.equal(document.activeElement, buttons('Back')[0], 'Back is focused');
+  await click(buttons('Back')[0]);
+  assert.equal(byId('global-SESSION').value, '425');
+  assert.equal(byId('global-DEMO_CONVERSION').value, '450');
+  assert.equal(byId('global-reason').value, 'Annual revision');
+  assert.equal(document.activeElement, buttons('Review changes')[0], 'the focus back on Review changes');
+  assert.equal(calls('POST', url).length, 0);
+  // A rate lowered: its difference with a minus.
+  await type(byId('global-SESSION'), '380');
+  await reviewRates();
+  assert.deepEqual(reviewRows()[0].slice(1, 3), ['From ₹400 → to ₹380', '−₹20']);
+  assert.equal(calls('POST', url).length, 0);
+  await confirmRates('Confirm new rates');
+  assert.deepEqual(calls('POST', url).map((c) => c.data), [{ rates: { SESSION: '380', DEMO_CONVERSION: '450' }, reason: 'Annual revision' }]);
+});
+
+test('Global rates: the click that opens the review never saves; while saving, Back and closing wait; saved, the sheet shows the new rate', async () => {
+  const url = '/api/earnings/rates/';
+  const saved = globalRates({ history: [rateVersion('g-9', 'SESSION', 'HOUR', '425.00', '2026-12-10T05:00:00+00:00', { reason: 'Annual revision' })] });
+  saved.rates = saved.rates.map((row) => (row.class_type === 'SESSION' ? { ...row, amount: '425.00' } : row));
+  await openGlobalRates(globalRates(), saved);
+  await type(byId('global-SESSION'), '425');
+  await type(byId('global-reason'), 'Annual revision');
+  const review = buttons('Review changes')[0];
+  await click(review);
+  const confirm = buttons('Confirm new rates')[0];
+  assert.notEqual(confirm, review, 'Confirm is a button of its own, not Review changes relabelled');
+  // The second click of a double-click sends nothing.
+  await act(async () => confirm.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 2 })));
+  await settle();
+  assert.equal(calls('POST', url).length, 0);
+  assert.ok(byId('global-review-title'), 'still on the review');
+  const release = holdPosts();
+  await click(confirm);
+  assert.equal(calls('POST', url).length, 1);
+  assert.equal(confirm.textContent.trim(), 'Saving…');
+  assert.ok(confirm.disabled, 'Confirm once');
+  assert.ok(buttons('Back')[0].disabled, 'no Back while saving');
+  await click(confirm);
+  await pressEscape();
+  await click(buttons('Close').at(-1));
+  assert.ok(byId('global-review-title'), 'the sheet stays open while saving');
+  assert.equal(calls('POST', url).length, 1, 'sent once');
+  await release();
+  assert.equal(calls('POST', url).length, 1);
+  assert.equal(byId('global-review-title'), null, 'saved: the review closes');
+  assert.ok(text().includes('Now ₹425 / hour'), text());
+  assert.equal(byId('global-reason').value, '', 'a fresh form');
+});
+
+test('Tutor page: Review changes sends nothing -- the tutor (name, Tutor ID, email), only the rates that change, Global or Tutor rate on each side with the difference, the reason -- and Back keeps everything', async () => {
+  const url = `${DETAIL_URL}rates/`;
+  await openTutorRates(withTutorId(), withTutorId());
+  // Diagnostic: their own at the global amount; Demo: their own ₹350; Normal Sessions (their own ₹450): back to the global ₹400.
+  await check([...document.querySelectorAll('input[name="rate-DIAGNOSTIC"]')][1]);
+  await type(byId('tutor-rate-DIAGNOSTIC'), '300');
+  await check([...document.querySelectorAll('input[name="rate-DEMO"]')][1]);
+  await type(byId('tutor-rate-DEMO'), '350');
+  await check(document.querySelector('input[name="rate-SESSION"]'));
+  await type(byId('tutor-rates-reason'), 'Senior tutor');
+  await pressEnterIn(byId('tutor-rate-DEMO'));
+  assert.equal(calls('POST', url).length, 0, 'the review sends nothing');
+  assert.ok(dialogText().includes('Change 3 rates for Tutor A?'), dialogText());
+  assert.equal(byId('tutor-rate-DEMO'), null, 'the form gives way to the review');
+  const dialog = document.querySelector('[role="dialog"]');
+  const read = (selector) => [...dialog.querySelectorAll(selector)].map((el) => el.textContent.trim());
+  assert.deepEqual(read('dt'), ['Tutor', 'Tutor ID', 'Email', 'Reason']);
+  assert.deepEqual(read('dd'), ['Tutor A', 'EPT0007', 'a@hub.test', 'Senior tutor']);
+  assert.deepEqual(reviewRows(), [
+    ['Diagnostic · per class', 'From Global ₹300 → to Tutor rate ₹300', 'Same amount'],
+    ['Demo · per class', 'From Global ₹300 → to Tutor rate ₹350', '+₹50'],
+    ['Normal Sessions · per class hour', 'From Tutor rate ₹450 → to Global ₹400', '−₹50'],
+  ]);
+  assert.equal(document.activeElement, buttons('Back')[0], 'Back is focused');
+  await click(buttons('Back')[0]);
+  assert.ok([...document.querySelectorAll('input[name="rate-DIAGNOSTIC"]')][1].checked);
+  assert.equal(byId('tutor-rate-DIAGNOSTIC').value, '300');
+  assert.equal(byId('tutor-rate-DEMO').value, '350');
+  assert.ok(document.querySelector('input[name="rate-SESSION"]').checked, 'still back to the global rate');
+  assert.equal(byId('tutor-rates-reason').value, 'Senior tutor');
+  assert.equal(document.activeElement, buttons('Review changes')[0], 'the focus back on Review changes');
+  assert.equal(calls('POST', url).length, 0);
+  await reviewRates();
+  await confirmRates('Confirm tutor rates');
+  assert.deepEqual(calls('POST', url).map((c) => c.data), [{ rates: { DIAGNOSTIC: '300', DEMO: '350', SESSION: null }, reason: 'Senior tutor' }]);
+  assert.equal(document.querySelector('[role="dialog"]'), null, 'saved: the dialog closes');
+  // The form, as before, closes with a tap outside.
+  await click(buttons('Edit tutor rates')[0]);
+  await tapOutside('dialog-overlay');
+  assert.equal(document.querySelector('[role="dialog"]'), null, 'the form closes with a tap outside');
+});
+
+test('Tutor page: the click that opens the rate review never saves; while saving, Back and closing wait; any other refusal stays on the review, and Confirm tries again', async () => {
+  const url = `${DETAIL_URL}rates/`;
+  const answers = [refusal(409, { error: "These are the tutor's rates already in effect.", code: 'NO_CHANGE' }), withTutorId()];
+  await openTutorRates(withTutorId(), () => answers.shift());
+  await type(byId('tutor-rate-SESSION'), '500');
+  await type(byId('tutor-rates-reason'), 'Revision');
+  const review = buttons('Review changes')[0];
+  await click(review);
+  const confirm = buttons('Confirm tutor rates')[0];
+  assert.notEqual(confirm, review, 'Confirm is a button of its own, not Review changes relabelled');
+  assert.equal(document.activeElement, buttons('Back')[0]);
+  await act(async () => confirm.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 2 })));
+  await settle();
+  assert.equal(calls('POST', url).length, 0, 'the second click of a double-click sends nothing');
+  // The review is shorter than the form: a second click may land outside the dialog, and leaves the review open.
+  await tapOutside('dialog-overlay');
+  assert.ok(dialogText().includes('Change 1 rate for Tutor A?'), 'a click outside the review leaves it open');
+  assert.deepEqual(reviewRows(), [['Normal Sessions · per class hour', 'From Tutor rate ₹450 → to Tutor rate ₹500', '+₹50']]);
+  const release = holdPosts();
+  await click(confirm);
+  assert.equal(calls('POST', url).length, 1);
+  assert.equal(confirm.textContent.trim(), 'Saving…');
+  assert.ok(confirm.disabled, 'Confirm once');
+  assert.ok(buttons('Back')[0].disabled, 'no Back while saving');
+  await click(confirm);
+  await pressEscape();
+  await click(buttons('Close').at(-1));
+  assert.ok(dialogText().includes('Change 1 rate for Tutor A?'), 'the dialog stays open while saving');
+  assert.equal(calls('POST', url).length, 1, 'sent once');
+  await release();
+  // A refusal of no field: said on the review, which stays, with Confirm ready to try again.
+  assert.ok(dialogText().includes("These are the tutor's rates already in effect."), dialogText());
+  assert.ok(dialogText().includes('Change 1 rate for Tutor A?'));
+  assert.ok(!buttons('Confirm tutor rates')[0].disabled);
+  assert.ok(!buttons('Back')[0].disabled);
+  await confirmRates('Confirm tutor rates');
+  assert.deepEqual(calls('POST', url).map((c) => c.data), [1, 2].map(() => ({ rates: { SESSION: '500' }, reason: 'Revision' })));
+  assert.equal(document.querySelector('[role="dialog"]'), null, 'saved: the dialog closes');
 });
 
 test('My Earnings: a tutor reads their conversions and how a conversion counts', async () => {

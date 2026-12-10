@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { HistoryIcon, PlusIcon, Trash2Icon } from 'lucide-react';
 
 import api from '@/lib/api';
@@ -11,12 +11,13 @@ import {
   conversionFloorProblem,
   earningsError,
   formatInr,
+  globalRateReach,
   rateLabel,
   rateProblem,
   stampLabel,
   unitPhrase,
 } from '@/lib/earnings';
-import { RateFieldError } from '@/components/earnings/parts';
+import { RateChangeList, RateFieldError } from '@/components/earnings/parts';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -318,23 +319,47 @@ function InitialPricingForm({ data, onSaved }) {
   );
 }
 
+// Under a changed global rate in its review: who the change reaches among the current tutors.
+const reachNote = ({ global, own }) =>
+  `${global} ${global === 1 ? 'tutor uses' : 'tutors use'} the global rate · ${own} ${own === 1 ? 'keeps' : 'keep'} their own rate`;
+
 /**
  * A change of the global rates, from now on, with its reason; only the rates
  * that differ become new versions. A rate with no version yet (Demo
  * Conversion, where pricing started before it existed) may stay blank.
+ * Nothing is sent from the form: Review changes shows each changed rate, old
+ * → new, and who it reaches, and only Confirm new rates saves. `onPending`
+ * hears when a save is under way, for the sheet to stay open meanwhile.
  */
-function GlobalRatesForm({ data, onSaved }) {
+function GlobalRatesForm({ data, onSaved, onPending }) {
   const current = Object.fromEntries(data.rates.map((row) => [row.class_type, trimAmount(row.amount)]));
   const [rates, setRates] = useState(current);
   const [reason, setReason] = useState('');
   // A rate cleared and left: one in effect cannot be removed, so said so once the field is left.
   const [touched, setTouched] = useState({});
   // An API refusal of one field: `key` the field ('rates.DEMO_CONVERSION', 'reason'), `target` the element to focus.
-  // Any change clears it; a refusal of no field here shows above the button instead.
+  // Any change clears it; a refusal of no field here shows on the review instead.
   const [refusal, setRefusal] = useState(null);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
+  // 'form', or 'review': the changes as they would be saved, before anything is sent.
+  const [step, setStep] = useState('form');
+  const reviewPanel = useRef(null);
+  const reviewButton = useRef(null);
+  // Back from the review gives the focus to Review changes; a refusal of a field gives it to that field instead.
+  const returning = useRef(false);
+  // A save under way: a second Confirm sends nothing, however quickly it comes.
+  const sending = useRef(false);
   useFocusRefused(refusal);
+  useEffect(() => {
+    if (step === 'review') {
+      // The review from its heading, however far down the sheet Review changes was.
+      reviewPanel.current?.scrollIntoView?.({ block: 'start' });
+    } else if (returning.current) {
+      returning.current = false;
+      reviewButton.current?.focus();
+    }
+  }, [step]);
 
   // The API's rules, before sending. A rate with no version yet (Demo Conversion) may stay blank; one in effect may not.
   // A rate changed is held to RATE_MAX; the rate in effect, left as it is, is not (it may predate the limit).
@@ -370,32 +395,101 @@ function GlobalRatesForm({ data, onSaved }) {
     apply();
   };
 
-  const save = async (event) => {
+  // Review changes -- or Enter in a field -- opens the review; it sends nothing.
+  const review = (event) => {
     event.preventDefault();
+    if (!ready || pending) return;
+    setError('');
+    setStep('review');
+  };
+
+  const back = () => {
+    returning.current = true;
+    setError('');
+    setStep('form');
+  };
+
+  const confirm = async () => {
+    if (sending.current) return;
+    sending.current = true;
     setPending(true);
+    onPending?.(true);
     setError('');
     setRefusal(null);
     try {
       const response = await api.post(`${EARNINGS_API}/rates/`, { rates: changes, reason: reason.trim() });
       setReason('');
+      setStep('form');
       onSaved(response.data);
     } catch (err) {
       const answer = earningsError(err, 'Could not save the rates.');
       const type = /^rates\.(\w+)$/.exec(answer.field || '')?.[1];
+      // A refusal of a field goes back to the form, under that field and focused; any other stays on the review.
       if (type && type in problems) {
+        setStep('form');
         setRefusal({ key: answer.field, message: answer.message, target: `global-${type}` });
       } else if (answer.field === 'reason') {
+        setStep('form');
         setRefusal({ key: 'reason', message: answer.message, target: 'global-reason' });
       } else {
         setError(answer.message);
       }
     } finally {
+      sending.current = false;
       setPending(false);
+      onPending?.(false);
     }
   };
 
+  if (step === 'review') {
+    const count = Object.keys(changes).length;
+    const rows = data.rates
+      .filter((row) => row.class_type in changes)
+      .map((row) => ({
+        classType: row.class_type,
+        unit: row.unit,
+        before: { amount: current[row.class_type] },
+        after: { amount: changes[row.class_type] },
+        note: reachNote(globalRateReach(data.tutors, row.class_type)),
+      }));
+    return (
+      <section ref={reviewPanel} aria-labelledby="global-review-title" className="grid scroll-mt-4 gap-4">
+        <h3 id="global-review-title" className="font-semibold">
+          Change {count} global {count === 1 ? 'rate' : 'rates'}?
+        </h3>
+        <p className="bg-muted/50 rounded-lg px-3 py-2 text-sm">
+          <strong>These changes affect every tutor using the global rate</strong>, for classes that end (and, for Demo
+          Conversion, students who enroll) after you confirm. Tutors with their own rate for a class type keep it.
+        </p>
+        <RateChangeList changes={rows} />
+        <dl className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-2 rounded-lg border px-3 py-2.5 text-sm">
+          <dt className="text-muted-foreground">Reason</dt>
+          <dd className="break-words whitespace-pre-line">{reason.trim()}</dd>
+        </dl>
+        <p className="text-muted-foreground text-xs">
+          Classes and conversions already earned keep their rate. Every rate version is kept in the rate history; none
+          is edited.
+        </p>
+        {error ? (
+          <p role="alert" className="text-destructive text-sm">
+            {error}
+          </p>
+        ) : null}
+        <div className="grid grid-cols-2 gap-2">
+          {/* Back is focused, and Confirm deaf to the second click of a double-click: what opened the review never saves. */}
+          <Button key="back" type="button" variant="outline" onClick={back} disabled={pending} autoFocus>
+            Back
+          </Button>
+          <Button key="confirm" type="button" onClick={(event) => event.detail < 2 && confirm()} disabled={pending}>
+            {pending ? 'Saving…' : 'Confirm new rates'}
+          </Button>
+        </div>
+      </section>
+    );
+  }
+
   return (
-    <form onSubmit={save} className="grid gap-4" noValidate>
+    <form onSubmit={review} className="grid gap-4" noValidate>
       <fieldset className="grid gap-3 rounded-lg border p-3" disabled={pending}>
         <legend className="px-1 text-sm font-medium">Global rates</legend>
         <p id="global-rates-limit" className="text-muted-foreground text-xs">
@@ -460,9 +554,8 @@ function GlobalRatesForm({ data, onSaved }) {
         then on, for every tutor on the global rate. Classes and conversions already earned keep their rate; tutors with
         their own rate are not affected.
       </p>
-      {error ? <p className="text-destructive text-sm">{error}</p> : null}
-      <Button type="submit" disabled={!ready || pending}>
-        {pending ? 'Saving…' : 'Save new rates'}
+      <Button ref={reviewButton} type="submit" disabled={!ready || pending}>
+        Review changes
       </Button>
     </form>
   );
@@ -480,6 +573,8 @@ export function RatesSheet({ open, onOpenChange, canManage, onSaved }) {
   const [reloadKey, setReloadKey] = useState(0);
   // A read under way: Try again turns and waits for it.
   const [loading, setLoading] = useState(false);
+  // A change of the global rates being saved: the sheet stays open until it is.
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -528,7 +623,7 @@ export function RatesSheet({ open, onOpenChange, canManage, onSaved }) {
           Pricing started {stampLabel(data.pricing.started_at)} by {data.pricing.started_by?.name}. Global rates now:{' '}
           {data.rates.map((row) => `${CLASS_TYPES.find((type) => type.value === row.class_type)?.label} ${formatInr(row.amount)}`).join(' · ')}.
         </p>
-        {canManage ? <GlobalRatesForm key={data.history.length} data={data} onSaved={saved} /> : null}
+        {canManage ? <GlobalRatesForm key={data.history.length} data={data} onSaved={saved} onPending={setSaving} /> : null}
         <section className="grid gap-2">
           <h3 className="flex items-center gap-2 text-sm font-semibold">
             <HistoryIcon className="size-4" aria-hidden="true" />
@@ -541,7 +636,7 @@ export function RatesSheet({ open, onOpenChange, canManage, onSaved }) {
   }
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <Sheet open={open} onOpenChange={(next) => (next || !saving) && onOpenChange(next)}>
       <SheetContent className="w-full overflow-y-auto sm:max-w-lg">
         <SheetHeader>
           <SheetTitle>{data && !data.pricing ? 'Start pricing Tutor Earnings' : 'Global rates'}</SheetTitle>

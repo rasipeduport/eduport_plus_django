@@ -99,6 +99,29 @@ export function conversionFloorProblem(demo, conversion, tutorName = '') {
   return tutorName ? `For ${tutorName}: the ${rule}.` : `The ${rule}.`;
 }
 
+/**
+ * Who a change of `classType`'s global rate reaches, among the current tutors (`tutors`: the rates page's, with
+ * `active` and `own_rates`): `global` the tutors paid the global rate, `own` those with a rate of their own, who keep it.
+ */
+export function globalRateReach(tutors, classType) {
+  let global = 0;
+  let own = 0;
+  for (const tutor of tutors || []) {
+    if (!tutor.active) continue;
+    if ((tutor.own_rates || []).some((rate) => rate.class_type === classType)) own += 1;
+    else global += 1;
+  }
+  return { global, own };
+}
+
+/** What a rate review says of a change: the difference between two amounts ("+₹25", "−₹30", "Same amount"), or '' unless both are set. */
+export function rateDifference(before, after) {
+  const set = (value) => value !== null && value !== undefined && String(value).trim() !== '' && Number.isFinite(Number(value));
+  if (!set(before) || !set(after)) return '';
+  const delta = Math.round((Number(after) - Number(before)) * 100) / 100;
+  return delta === 0 ? 'Same amount' : formatInr(delta, { signed: true });
+}
+
 /** "per class hour", "per converted Demo", "per class". */
 export function unitPhrase(unit) {
   if (unit === 'HOUR') return 'per class hour';
