@@ -314,7 +314,11 @@ function OutstandingBalance({ overview, onCollect }) {
   </Card>;
 }
 
+/** A purchase whose AutoPay was cancelled with part of it unpaid: nothing on this page collects that (its can_collect stays false). */
+const unpaidAfterCancelledAutopay = (row) => row.autopay_status === 'CANCELLED' && Number(row.outstanding_amount) > 0;
+
 function QuickActions({ overview, onAdd, onCollect, onDirect, onAutopay }) {
+  const unpaid = overview.purchases.filter(unpaidAfterCancelledAutopay);
   return <WorkspaceCard icon={ZapIcon} title="Quick actions">
     <div className="flex flex-col gap-2">
       <Button onClick={onCollect} disabled={!overview.can_collect}><WalletIcon />Collect pending balance</Button>
@@ -322,7 +326,9 @@ function QuickActions({ overview, onAdd, onCollect, onDirect, onAutopay }) {
       <Button variant="outline" onClick={onDirect} disabled={!overview.can_collect}><BanknoteIcon />Add direct payment</Button>
       <Button variant="outline" onClick={onAutopay}><RepeatIcon />View AutoPay agreements</Button>
     </div>
-    {!overview.can_collect ? <p className="text-muted-foreground text-xs">Nothing can be collected now: every purchase is paid, on AutoPay or awaiting its payment link.</p> : null}
+    {unpaid.length
+      ? <p className="text-muted-foreground text-xs">Still unpaid after AutoPay was cancelled: {unpaid.map((row) => `${row.quote_reference} (${wholeAed(row.outstanding_amount)})`).join(', ')}. This balance can’t be collected here yet; see AutoPay agreements for its unpaid EMIs.</p>
+      : !overview.can_collect ? <p className="text-muted-foreground text-xs">Nothing can be collected now: every purchase is paid, on AutoPay or awaiting its payment link.</p> : null}
   </WorkspaceCard>;
 }
 

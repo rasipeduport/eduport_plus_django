@@ -3157,9 +3157,14 @@ test('Only an administrator sees identity correction and Cancel Autopay, and bot
     account: saleAccount({ student: enrolled, identity_locked: true, can_correct_identity: true, corrections: [] }) });
   studentApi({ [`GET ${SALE_URL}`]: () => ok(admin),
     [`POST /api/sales/accounts/account-1/identity-correction/`]: ({ data }) => { corrected = data; return ok(admin.account); },
-    [`POST /api/sales/autopay/agreement/cancel/`]: ({ data }) => { cancelled = data; return ok(saleState({ ...base,
-      account: admin.account, autopay: { ...agreement, status: 'CANCELLED', cancelled_at: '2026-11-13T06:00:00Z',
-        cancellation_source: data.source, cancellation_reason: data.reason, cancelled_by: 'Admin' } })); } });
+    [`GET ${CANCEL_URL}`]: cancelPreview({ unpaid_installments: [unpaidRow(1, { amount: '400', classes: '8', due_at: '2027-01-10T06:00:00Z' })],
+      unpaid_count: 1, stripe: { ...cancelPreview().stripe, open_invoices: [], draft_invoices: [] } }),
+    [`POST ${CANCEL_URL}`]: ({ data }) => { cancelled = data; return ok(saleState({ ...base,
+      account: admin.account, autopay: { ...agreement, status: 'CANCELLED', cancelled_at: '2026-11-13T06:00:00Z', next_collection_at: null,
+        cancellation_source: data.source, cancellation_reason: data.reason, cancelled_by: 'Admin', manual_payment: true,
+        unpaid_installments: 1, unpaid_amount: '400', cancellation: changeOf({ source: data.source, reason: data.reason, requested_by: 'Admin',
+          void_invoice_ids: [], voided_invoices: [], left_open_invoices: [], paused_draft_invoices: [] }),
+        installments: agreement.installments.map((row) => ({ ...row, awaiting_manual_payment: row.position > 0 })) } })); } });
   await open(paymentPath, PAYMENT_BDE);
   await click(button('Correct identity'));
   assert.equal(button('Correct identity', topDialog()).disabled, true, 'a reason is required');
@@ -3172,9 +3177,284 @@ test('Only an administrator sees identity correction and Cancel Autopay, and bot
   await click(radio('Parent’s request'));
   await typeText(input('cancel-reason'), 'Parent asked to stop after this term.');
   await click(button('Cancel Autopay', topDialog()));
-  assert.deepEqual(cancelled, { reason: 'Parent asked to stop after this term.', source: 'PARENT_REQUEST' });
-  assert.match(bodyText(), /Cancelled .* at the parent’s request \(Admin\): Parent asked to stop after this term/);
+  const { request_id: requestId, ...sent } = cancelled;
+  assert.match(requestId, UUID);
+  assert.deepEqual(sent, { reason: 'Parent asked to stop after this term.', source: 'PARENT_REQUEST', void_invoice_ids: [] });
+  assert.match(bodyText(), /AutoPay cancelled.*Cancelled byAdminSourceParent’s request.*ReasonParent asked to stop after this term/);
   assert.equal(Boolean(button('Cancel Autopay')), false);
+});
+
+// ------------------------------------------------------------------ cancel AutoPay (backend sales.billing cancel_preview / cancel_agreement)
+const CANCEL_URL = '/api/sales/autopay/agreement/cancel/';
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const CANCEL_REASON = 'Parent asked to stop AutoPay after this term.';
+const NOT_CONFIRMED = 'Stripe has not confirmed the cancellation yet. It stays in progress and is retried automatically; you can also try again.';
+const unpaidRow = (position, extra = {}) => ({ id: `emi-${position}`, position, amount: '150', classes: '3',
+  due_at: `2027-0${position}-10T06:00:00+00:00`, status: 'SCHEDULED', stripe_invoice_status: null, ...extra });
+const openInvoice = (position, extra = {}) => ({ id: `in_${position}`, number: `EDP-${position}`, status: 'open', amount: '150', position,
+  hosted_invoice_url: `https://invoice.stripe.com/i/${position}`, processing: false, ...extra });
+// EMI 1 and 2 failed with their invoices open, EMI 3 has a draft: as the preview reads them from Django and Stripe.
+const cancelPreview = (extra = {}) => ({ agreement_id: 'agreement', status: 'ACTIVE', collection_engine: 'STRIPE_BILLING',
+  billing_timezone: 'Asia/Dubai', unpaid_installments: [unpaidRow(1, { status: 'FAILED', stripe_invoice_status: 'open' }),
+    unpaidRow(2, { status: 'FAILED', stripe_invoice_status: 'open' }), unpaidRow(3, { amount: '100', classes: '2' })],
+  unpaid_count: 3, outstanding_amount: '400', can_cancel: true, refusal: null, in_progress: null,
+  stripe: { schedules: [{ id: 'sub_sched_test', status: 'active' }], subscriptions: [{ id: 'sub_test', status: 'active' }],
+    open_invoices: [openInvoice(1), openInvoice(2)],
+    draft_invoices: [{ id: 'in_3', number: null, status: 'draft', amount: '100', position: 3, hosted_invoice_url: 'https://invoice.stripe.com/i/3' }] },
+  ...extra });
+// A recorded cancellation (autopay.change_data): no invoice page in it, since the Finance tab shows it.
+const changeOf = (extra = {}) => ({ request_id: 'b0a1c2d3-0000-4000-8000-000000000001', status: 'APPLIED', source: 'PARENT_REQUEST',
+  reason: CANCEL_REASON, requested_by: 'Asha Admin', requested_at: '2026-11-13T06:00:00+00:00', completed_at: '2026-11-13T06:00:04+00:00',
+  message: null, void_invoice_ids: ['in_1'], voided_invoices: [{ id: 'in_1', number: 'EDP-1', status: 'void', amount: '150', position: 1 }],
+  left_open_invoices: [{ id: 'in_2', number: 'EDP-2', status: 'open', amount: '150', position: 2 }],
+  paused_draft_invoices: [{ id: 'in_3', number: null, status: 'draft', amount: '100', position: 3 }], already_paid_invoices: [], ...extra });
+const installmentOf = (position, extra = {}) => ({ id: `emi-${position}`, position, classes: '3', amount: '150', status: 'SCHEDULED',
+  due_at: `2027-0${position}-10T06:00:00+00:00`, paid_at: null, attempts: [], stripe_invoice_id: null, stripe_invoice_number: null,
+  stripe_invoice_status: '', stripe_invoice_url: null, next_payment_attempt: null, awaiting_manual_payment: false, ...extra });
+// The enquiry's agreement (autopay.agreement_data), before and after the cancellation above.
+const enquiryAgreement = (extra = {}) => ({ id: 'agreement', status: 'ACTIVE', setup_status: 'READY', setup_message: '', billing_timezone: 'Asia/Dubai',
+  collection_engine: 'STRIPE_BILLING', billing_status: 'PROVISIONED', billing_message: '', stripe_subscription_id: 'sub_test',
+  stripe_subscription_status: 'active', stripe_schedule_id: 'sub_sched_test', stripe_schedule_status: 'active', next_retry_at: null,
+  creator: { name: 'Bala', role: 'BDE' }, source: 'BDE_INITIAL', package_amount: '500', remaining_amount: '400',
+  next_collection_at: '2027-03-10T06:00:00+00:00', card_brand: 'visa', card_last4: '4242', stripe_customer_id: 'cus_test',
+  stripe_payment_method_id: 'pm_test', attention_status: 'FAILED', manual_payment: false, unpaid_installments: 3, unpaid_amount: '400',
+  cancellation: null, cancelled_at: null, cancelled_by: null, cancellation_source: null, cancellation_reason: null,
+  installments: [installmentOf(0, { classes: '2', amount: '100', status: 'PAID', due_at: null, paid_at: '2026-11-01T06:00:00+00:00' }),
+    installmentOf(1, { status: 'FAILED', stripe_invoice_id: 'in_1', stripe_invoice_number: 'EDP-1', stripe_invoice_status: 'open', stripe_invoice_url: 'https://invoice.stripe.com/i/1' }),
+    installmentOf(2, { status: 'FAILED', stripe_invoice_id: 'in_2', stripe_invoice_number: 'EDP-2', stripe_invoice_status: 'open', stripe_invoice_url: 'https://invoice.stripe.com/i/2' }),
+    installmentOf(3, { classes: '2', amount: '100' })], ...extra });
+const cancelledAgreement = (extra = {}) => enquiryAgreement({ status: 'CANCELLED', attention_status: null, next_collection_at: null,
+  cancelled_at: '2026-11-13T06:00:04+00:00', cancelled_by: 'Asha Admin', cancellation_source: 'PARENT_REQUEST', cancellation_reason: CANCEL_REASON,
+  manual_payment: true, cancellation: changeOf(), stripe_schedule_status: 'canceled', stripe_subscription_status: 'canceled',
+  installments: enquiryAgreement().installments.map((row) => (row.position === 1 ? { ...row, status: 'VOID', stripe_invoice_status: 'void', awaiting_manual_payment: true }
+    : row.position === 3 ? { ...row, awaiting_manual_payment: true } : row)), ...extra });
+const adminSale = (autopay, extra = {}) => saleState({ sale: startedSale({ student: { id: 'enrolled-student', student_code: 'EDP00018' } }), can_collect: false,
+  account: saleAccount({ student: { id: 'enrolled-student', student_code: 'EDP00018' }, identity_locked: true, can_correct_identity: true, corrections: [] }),
+  autopay, can_cancel_autopay: !autopay.cancelled_at && autopay.cancellation?.status !== 'SUBMITTING', ...extra });
+const dialogText = () => clean(topDialog()?.textContent);
+/** Each installment on the enquiry's AutoPay card, with the pages it links to. */
+const invoicePages = () => [...document.querySelectorAll('ol[aria-label="Autopay installments"] > li')]
+  .map((li) => [...li.querySelectorAll('a')].map((a) => a.getAttribute('href')));
+
+test('Cancel Autopay: the dialog shows what cancelling would do, voids only the invoices chosen and confirmed, and sends one request', async () => {
+  let posted = null;
+  studentApi({ [`GET ${SALE_URL}`]: adminSale(enquiryAgreement()), [`GET ${CANCEL_URL}`]: cancelPreview(),
+    [`POST ${CANCEL_URL}`]: ({ data }) => { posted = data; return ok(adminSale(cancelledAgreement())); } });
+  await open(paymentPath, PAYMENT_BDE);
+  assert.match(bodyText(), /Next scheduled collection.*2027/);
+  assert.deepEqual(invoicePages(), [[], ['https://invoice.stripe.com/i/1'], ['https://invoice.stripe.com/i/2'], []], 'both open invoices link their payment page');
+  await click(button('Cancel Autopay'));
+  assert.equal(calls('GET', CANCEL_URL).length, 1, 'opening reads what cancelling would do');
+  assert.equal(calls('POST', CANCEL_URL).length, 0, 'reading changes nothing');
+  // The unpaid EMIs, each with its due date (billing timezone), classes, amount and status, and their total.
+  assert.deepEqual([...topDialog().querySelectorAll('ul[aria-label="Unpaid EMIs"] li')].map((li) => clean(li.textContent)), [
+    'EMI 1 · due Jan 10, 2027 · 3 classesStripe invoice openAED 150Failed',
+    'EMI 2 · due Feb 10, 2027 · 3 classesStripe invoice openAED 150Failed',
+    'EMI 3 · due Mar 10, 2027 · 2 classesAED 100Pending',
+  ]);
+  assert.match(dialogText(), /Total outstanding · 3 EMIsAED 400/);
+  assert.match(dialogText(), /Stripe collection to stopSubscription schedule sub_sched_testactiveSubscription sub_testactive/);
+  assert.match(dialogText(), /Invoices left unselected stay open and payable\./);
+  assert.deepEqual([...topDialog().querySelectorAll('ul[aria-label="Open invoices"] li')].map((li) => clean(li.textContent)),
+    ['Void Invoice EDP-1 · EMI 1 · AED 150 · openView invoice', 'Void Invoice EDP-2 · EMI 2 · AED 150 · openView invoice']);
+  const page = topDialog().querySelector('a[href="https://invoice.stripe.com/i/1"]');
+  assert.deepEqual([page.target, page.rel, page.getAttribute('aria-label')], ['_blank', 'noopener noreferrer', 'Open invoice EDP-1 in a new tab']);
+  assert.match(dialogText(), /Draft invoicesPaused when AutoPay is cancelled, so Stripe never finalizes or charges them\.Invoice in_3 · EMI 3 · AED 100/);
+  // Who asked for it: a visible heading names the choice, and the administrator's own decision starts selected.
+  const sourceGroup = topDialog().querySelector('[role="radiogroup"]');
+  assert.equal(clean(topDialog().querySelector(`[id="${sourceGroup.getAttribute('aria-labelledby')}"]`)?.textContent ?? ''), 'Requested by');
+  assert.deepEqual([...sourceGroup.querySelectorAll('input[type="radio"]')].map((input) => [clean(input.parentElement.textContent), input.checked]),
+    [['Administrator decision', true], ['Parent’s request', false]]);
+  assert.equal(button('Keep AutoPay', topDialog()).disabled, false);
+
+  const confirm = () => button('Cancel Autopay', topDialog());
+  assert.equal(confirm().disabled, true, 'a reason is required');
+  await click(radio('Parent’s request'));
+  await typeText(input('cancel-reason'), '  too   short ');
+  assert.equal(confirm().disabled, true, 'at least 10 characters once spaces are collapsed');
+  await typeText(input('cancel-reason'), CANCEL_REASON);
+  assert.equal(confirm().disabled, false);
+  // Voiding is chosen per invoice and confirmed separately; choosing another asks again.
+  await click(checkbox('Void Invoice EDP-1'));
+  assert.equal(confirm().disabled, true, 'voiding needs its own confirmation');
+  assert.match(dialogText(), /I confirm that invoice EDP-1 is voided permanently\. The parent can no longer pay it, and its EMI needs a manual payment instead\./);
+  await click(checkbox('I confirm that'));
+  assert.equal(confirm().disabled, false);
+  await click(checkbox('Void Invoice EDP-2'));
+  assert.equal(checkbox('I confirm that').checked, false, 'a different choice is confirmed again');
+  assert.match(dialogText(), /I confirm that invoices EDP-1, EDP-2 are voided permanently\. The parent can no longer pay them, and their EMIs need/);
+  await click(checkbox('Void Invoice EDP-2'));
+  assert.equal(confirm().disabled, true);
+  await click(checkbox('I confirm that'));
+  await click(confirm());
+
+  assert.equal(calls('POST', CANCEL_URL).length, 1);
+  const { request_id: requestId, ...rest } = posted;
+  assert.match(requestId, UUID);
+  assert.deepEqual(rest, { reason: CANCEL_REASON, source: 'PARENT_REQUEST', void_invoice_ids: ['in_1'] }, 'EDP-2 was not chosen: it stays payable');
+  assert.equal(Boolean(topDialog()), false, 'the dialog closes once Stripe confirmed');
+  // The card: who cancelled it, when and why; the EMIs left, and how each is paid now; no next collection.
+  const card = clean(document.querySelector('section[aria-label="AutoPay cancellation"]').textContent);
+  assert.equal(card, 'AutoPay cancelledNo further automatic collectionsCancelled onNov 13, 2026, 10:00 AM GMT+4Cancelled byAsha Admin'
+    + 'SourceParent’s requestUnpaid EMIs3 · AED 400Reason' + CANCEL_REASON
+    + 'Needs manual payment: EMI 1 (AED 150), EMI 3 (AED 100)Still payable on its open Stripe invoice: EMI 2 (AED 150)'
+    + 'At Stripe: EDP-1 (EMI 1) voided · EDP-2 (EMI 2) left open, still payable · in_3 (EMI 3) draft paused');
+  assert.match(bodyText(), /Next scheduled collectionNone, AutoPay cancelled/);
+  const badges = [...document.querySelectorAll('ol[aria-label="Autopay installments"] li')].map((li) => clean(li.querySelector('[data-slot="badge"]').textContent));
+  assert.deepEqual(badges, ['PAID', 'Manual payment', 'Open invoice', 'Manual payment']);
+  assert.deepEqual(invoicePages(), [[], [], ['https://invoice.stripe.com/i/2'], []], 'EDP-1, voided, no longer links its payment page; EDP-2 still does');
+  assert.equal(Boolean(button('Cancel Autopay')), false);
+});
+
+test('Cancel Autopay: while Stripe has not confirmed, Try again sends exactly the same request until it is done', async () => {
+  const posts = [];
+  const answers = [() => fail(503, { error: 'STRIPE_UNAVAILABLE', message: NOT_CONFIRMED }),
+    () => Promise.reject(new Error('Network Error')), () => ok(adminSale(cancelledAgreement()))];
+  studentApi({ [`GET ${SALE_URL}`]: adminSale(enquiryAgreement()), [`GET ${CANCEL_URL}`]: cancelPreview(),
+    [`POST ${CANCEL_URL}`]: ({ data }) => { posts.push(data); return answers[posts.length - 1](); } });
+  await open(paymentPath, PAYMENT_BDE);
+  await click(button('Cancel Autopay'));
+  await click(checkbox('Void Invoice EDP-1'));
+  await click(checkbox('I confirm that'));
+  await typeText(input('cancel-reason'), CANCEL_REASON);
+  await click(button('Cancel Autopay', topDialog()));
+  const waiting = () => clean(topDialog().querySelector('[role="status"]')?.textContent);
+  assert.match(waiting(), new RegExp(`Not confirmed yet${NOT_CONFIRMED.replace(/[.;]/g, '.')}AutoPay is shown as cancelled only once Stripe confirms`));
+  // The request stays exactly as sent: nothing in it can change before it is sent again.
+  assert.equal(input('cancel-reason').disabled, true);
+  assert.equal(checkbox('Void Invoice EDP-2').disabled, true);
+  assert.equal(radio('Parent’s request').disabled, true);
+  assert.equal(button('Close', topDialog()).disabled, false);
+  await click(button('Try again', topDialog()));
+  assert.match(waiting(), /Not confirmed yetCould not reach the server\. Check your connection and try again\./);
+  await click(button('Try again', topDialog()));
+  assert.equal(posts.length, 3);
+  assert.match(posts[0].request_id, UUID);
+  assert.deepEqual(posts[1], posts[0], 'the same request');
+  assert.deepEqual(posts[2], posts[0], 'the same request');
+  assert.equal(Boolean(topDialog()), false);
+  assert.match(bodyText(), /AutoPay cancelledNo further automatic collections/);
+});
+
+test('Cancel Autopay: closed while Stripe has not confirmed, the page shows the cancellation waiting and offers nothing else', async () => {
+  let current = adminSale(enquiryAgreement());
+  studentApi({ [`GET ${SALE_URL}`]: () => ok(current), [`GET ${CANCEL_URL}`]: cancelPreview(),
+    [`POST ${CANCEL_URL}`]: ({ data }) => {
+      current = adminSale(enquiryAgreement({ cancellation: changeOf({ status: 'SUBMITTING', request_id: data.request_id, source: data.source,
+        reason: data.reason, completed_at: null, message: 'Stripe did not respond; the cancellation will be retried.', void_invoice_ids: [],
+        voided_invoices: [], left_open_invoices: [], paused_draft_invoices: [] }) }));
+      return fail(503, { error: 'STRIPE_UNAVAILABLE', message: NOT_CONFIRMED });
+    } });
+  await open(paymentPath, PAYMENT_BDE);
+  const reads = calls('GET', SALE_URL).length;
+  await click(button('Cancel Autopay'));
+  await typeText(input('cancel-reason'), CANCEL_REASON);
+  await click(button('Cancel Autopay', topDialog()));
+  await click(button('Close', topDialog()));
+  assert.equal(Boolean(topDialog()), false);
+  assert.equal(calls('GET', SALE_URL).length, reads + 1, 'closing reads the sale again');
+  assert.match(bodyText(), /Cancellation waiting for Stripe to confirmRequested by Asha Admin on Nov 13, 2026, 10:00 AM GMT\+4 · Administrator decision/);
+  assert.match(bodyText(), /AutoPay stays as it is until Stripe confirms the cancellation; it is retried automatically\. Last attempt: Stripe did not respond/);
+  assert.match(bodyText(), /Next scheduled collection10 Mar 2027, 10:00/, 'not cancelled until Stripe confirms');
+  assert.equal(Boolean(button('Cancel Autopay')), false, 'can_cancel_autopay is false while it waits');
+});
+
+test('Cancel Autopay: a refusal, changed invoices and a cancellation already waiting are each explained; nothing is sent blindly', async () => {
+  // Stripe is still processing an invoice payment: nothing to choose or send, and closing reads the page again.
+  studentApi({ [`GET ${SALE_URL}`]: adminSale(enquiryAgreement()), [`GET ${CANCEL_URL}`]: cancelPreview({ can_cancel: false,
+    refusal: { error: 'PAYMENT_PROCESSING', message: 'Stripe is still processing a payment of an open invoice. Wait for its result, then cancel AutoPay.' },
+    stripe: { ...cancelPreview().stripe, open_invoices: [openInvoice(1, { processing: true }), openInvoice(2)] } }) });
+  await open(paymentPath, PAYMENT_BDE);
+  await click(button('Cancel Autopay'));
+  assert.match(clean(topDialog().querySelector('[role="alert"]').textContent),
+    /AutoPay cannot be cancelled nowStripe is still processing a payment of an open invoice\. Wait for its result, then cancel AutoPay\./);
+  assert.deepEqual([...topDialog().querySelectorAll('ul[aria-label="Open invoices"] li')].map((li) => clean(li.textContent)),
+    ['Invoice EDP-1 · EMI 1 · AED 150 · openPayment processingView invoice', 'Invoice EDP-2 · EMI 2 · AED 150 · openView invoice']);
+  assert.equal(topDialog().querySelectorAll('input').length, 0, 'no choice to make');
+  assert.equal(button('Cancel Autopay', topDialog()).disabled, true);
+  const reads = calls('GET', SALE_URL).length;
+  await click(button('Close', topDialog()));
+  assert.equal(calls('GET', SALE_URL).length, reads + 1);
+  await mounted.pop().unmount();
+
+  // The invoices changed since they were read: read again, a choice no longer open dropped, voiding confirmed again.
+  let previews = 0, posted = [];
+  const postAnswers = [() => fail(409, { error: 'OPEN_INVOICES_CHANGED', message: 'The open invoices changed since you reviewed them. Review them again before cancelling.',
+    open_invoices: [{ ...openInvoice(2), processing: undefined }] }), () => ok(adminSale(cancelledAgreement()))];
+  studentApi({ [`GET ${SALE_URL}`]: adminSale(enquiryAgreement()),
+    [`GET ${CANCEL_URL}`]: () => { previews += 1; return ok(previews === 1 ? cancelPreview() : cancelPreview({ stripe: { ...cancelPreview().stripe, open_invoices: [openInvoice(2)] } })); },
+    [`POST ${CANCEL_URL}`]: ({ data }) => { posted.push(data); return postAnswers[posted.length - 1](); } });
+  await open(paymentPath, PAYMENT_BDE);
+  await click(button('Cancel Autopay'));
+  await click(checkbox('Void Invoice EDP-1'));
+  await click(checkbox('Void Invoice EDP-2'));
+  await click(checkbox('I confirm that'));
+  await typeText(input('cancel-reason'), CANCEL_REASON);
+  await click(button('Cancel Autopay', topDialog()));
+  assert.deepEqual(posted[0].void_invoice_ids, ['in_1', 'in_2']);
+  assert.equal(previews, 2, 'the invoices are read again');
+  assert.equal(clean(topDialog().querySelector('p[role="alert"]').textContent), 'The open invoices changed since you reviewed them. Review them again before cancelling.');
+  assert.equal(Boolean(checkbox('Void Invoice EDP-1')), false, 'EDP-1 is no longer open');
+  assert.equal(checkbox('Void Invoice EDP-2').checked, true);
+  assert.equal(checkbox('I confirm that').checked, false);
+  assert.equal(button('Cancel Autopay', topDialog()).disabled, true, 'voiding is confirmed again');
+  await click(checkbox('I confirm that'));
+  await click(button('Cancel Autopay', topDialog()));
+  assert.deepEqual(posted[1], { ...posted[0], void_invoice_ids: ['in_2'] }, 'the same request ID: nothing was recorded for it');
+  await mounted.pop().unmount();
+
+  // Another cancellation is already waiting for Stripe: shown as recorded, and finished by sending that same request again.
+  const waiting = changeOf({ status: 'SUBMITTING', request_id: 'c0ffee00-0000-4000-8000-000000000002', source: 'ADMIN', requested_by: 'Ravi Admin',
+    reason: 'Family moved to term-wise payments.', completed_at: null, message: 'Stripe did not respond; the cancellation will be retried.',
+    void_invoice_ids: ['in_2'], voided_invoices: [], left_open_invoices: [], paused_draft_invoices: [] });
+  previews = 0; posted = [];
+  const answers = [() => fail(409, { error: 'CANCEL_IN_PROGRESS', message: 'A cancellation of this AutoPay is already being confirmed with Stripe. It finishes automatically.',
+    request_id: waiting.request_id }), () => ok(adminSale(cancelledAgreement()))];
+  studentApi({ [`GET ${SALE_URL}`]: adminSale(enquiryAgreement()),
+    [`GET ${CANCEL_URL}`]: () => { previews += 1; return ok(previews === 1 ? cancelPreview() : cancelPreview({ can_cancel: false, stripe: null, in_progress: waiting,
+      refusal: { error: 'CANCEL_IN_PROGRESS', message: 'A cancellation of this AutoPay is already being confirmed with Stripe. It finishes automatically.' } })); },
+    [`POST ${CANCEL_URL}`]: ({ data }) => { posted.push(data); return answers[posted.length - 1](); } });
+  await open(paymentPath, PAYMENT_BDE);
+  await click(button('Cancel Autopay'));
+  await typeText(input('cancel-reason'), CANCEL_REASON);
+  await click(button('Cancel Autopay', topDialog()));
+  assert.match(dialogText(), /A cancellation is waiting for Stripe to confirm itRequested by Ravi Admin on Nov 13, 2026, 10:00 AM GMT\+4 · Administrator decision/);
+  assert.match(dialogText(), /Reason: Family moved to term-wise payments\.Invoices to void: in_2Last attempt: Stripe did not respond/);
+  assert.equal(Boolean(input('cancel-reason')), false, 'its own reason and choices are kept');
+  await click(button('Retry confirmation', topDialog()));
+  assert.deepEqual(posted[1], { request_id: waiting.request_id, reason: waiting.reason, source: 'ADMIN', void_invoice_ids: ['in_2'] });
+  assert.equal(Boolean(topDialog()), false);
+});
+
+test('Cancel Autopay: a preview Stripe could not answer is explained, and reading it again continues', async () => {
+  let previews = 0;
+  studentApi({ [`GET ${SALE_URL}`]: adminSale(enquiryAgreement()),
+    [`GET ${CANCEL_URL}`]: () => { previews += 1; return previews === 1
+      ? fail(503, { error: 'STRIPE_UNAVAILABLE', message: 'Stripe could not be reached to check this AutoPay. Nothing changed; try again.' }) : ok(cancelPreview()); } });
+  await open(paymentPath, PAYMENT_BDE);
+  await click(button('Cancel Autopay'));
+  assert.match(clean(topDialog().querySelector('[role="alert"]').textContent), /Stripe could not be reached to check this AutoPay\. Nothing changed; try again\./);
+  assert.equal(button('Cancel Autopay', topDialog()).disabled, true);
+  assert.equal(Boolean(input('cancel-reason')), false);
+  await click(button('Try again', topDialog()));
+  assert.equal(previews, 2);
+  assert.match(dialogText(), /Unpaid EMIs.*Total outstanding · 3 EMIsAED 400/);
+  assert.equal(Boolean(input('cancel-reason')), true);
+  assert.equal(calls('POST', CANCEL_URL).length, 0);
+});
+
+test('Cancel Autopay: a voided invoice stays listed without its payment page; open, uncollectible and paid invoices keep theirs', async () => {
+  const page = (position) => `https://invoice.stripe.com/i/${position}`;
+  const invoice = (position, status, extra = {}) => installmentOf(position, { stripe_invoice_id: `in_${position}`,
+    stripe_invoice_number: `EDP-${position}`, stripe_invoice_status: status, stripe_invoice_url: page(position), ...extra });
+  studentApi({ [`GET ${SALE_URL}`]: adminSale(cancelledAgreement({ installments: [
+    installmentOf(0, { classes: '2', amount: '100', status: 'PAID', due_at: null, paid_at: '2026-11-01T06:00:00+00:00' }),
+    invoice(1, 'void', { status: 'VOID', awaiting_manual_payment: true }), invoice(2, 'open', { status: 'FAILED' }),
+    invoice(3, 'uncollectible', { status: 'UNCOLLECTIBLE' }), invoice(4, 'paid', { status: 'PAID', paid_at: '2027-04-10T06:00:00+00:00' })] })) });
+  await open(paymentPath, PAYMENT_BDE);
+  assert.deepEqual(invoicePages(), [[], [], [page(2)], [page(3)], [page(4)]]);
+  const voided = document.querySelectorAll('ol[aria-label="Autopay installments"] > li')[1];
+  assert.match(clean(voided.textContent), /^Installment 1 · 3 classes · AED 150Manual payment.*Invoice EDP-1 · void$/, 'its number and status stay in the history');
 });
 
 test('A balance payment records money only: the quota and the classes not added to it are shown, and the email is optional', async () => {
@@ -3489,7 +3769,9 @@ test('Finance: each AutoPay agreement opens on its own, with its figures, EMI sc
   await click(agreementToggles()[2]);
   assert.equal(agreementPanels().length, 2);
   const cancelled = agreementPanels()[1];
-  assert.match(clean(cancelled.textContent), /Remaining installments21 cancelledNext collectionCancelled Nov 5, 2026/);
+  // Cancelled before cancellations were recorded: its date stays, no next collection; nothing was recorded on who or why.
+  assert.match(clean(cancelled.textContent), /^AutoPay cancelledNo further automatic collectionsCancelled onNov 5, 2026, 10:00 AM GMT\+4Cancelled by—Source—Reason—Total agreement amount/);
+  assert.match(clean(cancelled.textContent), /Remaining installments21 cancelledNext collectionNone, AutoPay cancelled/);
   assert.deepEqual(panelRows(cancelled).slice(1), [
     '2EMI 12 classesAED 100Nov 4, 2026Action requiredAuthentication requiredStripe · AutopayEDP-3—',
     '3EMI 22 classesAED 100Dec 4, 2026FailedInvoice voided in StripeStripe · AutopayEDP-4—',
@@ -3509,6 +3791,112 @@ test('Finance: each AutoPay agreement opens on its own, with its figures, EMI sc
   assert.match(clean(completed.textContent), /Next collectionNone, fully paid.*AED 300 of AED 300 paid · 100%/);
   assert.equal(completed.querySelector('a').getAttribute('href'), 'https://invoice.stripe.com/i/paid-2');
   assert.equal(calls('GET', FINANCE).length, 3, 'the schedule comes with the finance overview; opening fetches nothing');
+});
+
+// Cancelled by an administrator at the parent's request: EMI 1's open invoice voided, EMI 2's left open, EMI 3's draft paused
+// (backend student_finance autopay_brief after sales.billing cancel_agreement).
+const cancelledBrief = (extra = {}) => agreementOf('eeeeeeee-5555-4555-8555-555555555555', { reference: 'Q-000050', status: 'CANCELLED',
+  next_collection_at: null, paid_amount: '100', remaining_amount: '400', installments_paid: 1, cancelled_at: '2026-11-13T06:00:04+00:00',
+  cancelled_by: 'Asha Admin', cancellation_source: 'PARENT_REQUEST', cancellation_reason: CANCEL_REASON, cancellation: changeOf(),
+  manual_payment: true, unpaid_installments: 3, unpaid_amount: '400',
+  schedule: [firstPaid({ stripe_invoice_status: null, awaiting_manual_payment: false }),
+    emi(1, '2027-01-10T06:00:00+00:00', { classes: '3', amount: '150', status: 'VOID', reference: 'EDP-1', failure_code: 'insufficient_funds',
+      stripe_invoice_status: 'void', awaiting_manual_payment: true }),
+    emi(2, '2027-02-10T06:00:00+00:00', { classes: '3', amount: '150', status: 'FAILED', reference: 'EDP-2', failure_code: 'insufficient_funds',
+      stripe_invoice_status: 'open', awaiting_manual_payment: false }),
+    emi(3, '2027-03-10T06:00:00+00:00', { stripe_invoice_status: null, awaiting_manual_payment: true })], ...extra });
+const cancelledFinance = (brief) => financeOverview({ autopay: [brief], purchases: [financeRow({ paid_classes: '2', outstanding_classes: '8',
+  paid_amount: '100', outstanding_amount: '400', fully_paid: false, payment_status: 'PARTIALLY_PAID', autopay_status: brief.status })],
+summary: { ...financeOverview().summary, paid_classes: '2', pending_classes: '8', paid_amount: '100', pending_amount: '400' } });
+
+test('Finance: a cancelled AutoPay shows who cancelled it, when and why, its unpaid EMIs and how each is paid now -- to a mentor as to an administrator', async () => {
+  const seen = [];
+  for (const user of [BUYING_MENTOR, FINANCE_ADMIN]) {
+    serve({ [`GET /api/students/${PURCHASE_STUDENT}/profile/`]: studentProfile(), [`GET ${STUDENT_PAYMENTS}`]: paymentsPage([historyRow({ classes: '2', amount: '100' })]),
+      [`GET ${FINANCE}`]: cancelledFinance(cancelledBrief()) });
+    await open(financePath, user);
+    assert.match(bodyText(), /Agreement eeeeeeeeInitial enrollmentQ-000050Manual paymentCancelled/, 'collapsed, it says manual payment is needed');
+    await click(agreementToggles()[0]);
+    const [panel] = agreementPanels();
+    const text = clean(panel.textContent);
+    assert.equal(clean(panel.querySelector('section[aria-label="AutoPay cancellation"]').textContent),
+      'AutoPay cancelledNo further automatic collectionsCancelled onNov 13, 2026, 10:00 AM GMT+4Cancelled byAsha AdminSourceParent’s request'
+      + `Unpaid EMIs3 · AED 400Reason${CANCEL_REASON}Needs manual payment: EMI 1 (AED 150), EMI 3 (AED 100)`
+      + 'Still payable on its open Stripe invoice: EMI 2 (AED 150)'
+      + 'At Stripe: EDP-1 (EMI 1) voided · EDP-2 (EMI 2) left open, still payable · in_3 (EMI 3) draft paused');
+    assert.match(text, /Remaining installments32 by manual payment · 1 on an open Stripe invoiceNext collectionNone, AutoPay cancelledRemaining amountAED 400/);
+    assert.deepEqual(panelRows(panel), [
+      '1First payment2 classesAED 100At checkoutPaid Nov 1, 2026PaidStripepi_first—',
+      '2EMI 13 classesAED 150Jan 10, 2027Manual paymentInsufficient fundsStripe · AutopayEDP-1—',
+      '3EMI 23 classesAED 150Feb 10, 2027Open invoiceThe parent can still pay it on Stripe · Insufficient fundsStripe · AutopayEDP-2—',
+      '4EMI 32 classesAED 100Mar 10, 2027Manual payment——',
+    ]);
+    assert.equal(panel.querySelectorAll('a').length, 0, 'an unpaid invoice’s payment page stays on the enquiry, for administrators');
+    // The purchase it belongs to is owed, no longer "on AutoPay".
+    assert.match(bodyText(), /Outstanding balanceAED 400Q-000007 · Initial enrollmentAED 400(?! · on AutoPay)/);
+    seen.push(text);
+    await mounted.pop().unmount();
+  }
+  assert.equal(seen[0], seen[1], 'the mentor reads what an administrator reads');
+
+  // Still waiting for Stripe to confirm: nothing is cancelled yet, and the request is shown as such.
+  const waiting = agreementOf('ffffffff-6666-4666-8666-666666666666', { reference: 'Q-000060', paid_amount: '100', remaining_amount: '400',
+    installments_paid: 1, manual_payment: false, unpaid_installments: 3, unpaid_amount: '400',
+    cancellation: changeOf({ status: 'SUBMITTING', completed_at: null, message: 'Stripe did not respond; the cancellation will be retried.',
+      voided_invoices: [], left_open_invoices: [], paused_draft_invoices: [] }),
+    schedule: [firstPaid(), emi(1, '2026-12-10T05:00:00+00:00'), emi(2, '2027-01-10T05:00:00+00:00'), emi(3, '2027-02-10T05:00:00+00:00')] });
+  serve({ [`GET /api/students/${PURCHASE_STUDENT}/profile/`]: studentProfile(), [`GET ${STUDENT_PAYMENTS}`]: paymentsPage([]),
+    [`GET ${FINANCE}`]: financeOverview({ autopay: [waiting] }) });
+  await open(financePath, BUYING_MENTOR);
+  await click(agreementToggles()[0]);
+  const [panel] = agreementPanels();
+  assert.match(clean(panel.querySelector('[role="status"]').textContent), new RegExp('^Cancellation waiting for Stripe to confirmRequested by Asha Admin on '
+    + `Nov 13, 2026, 10:00 AM GMT\\+4 · Parent’s requestReason: ${CANCEL_REASON.replace('.', '\\.')}AutoPay stays as it is until Stripe confirms`));
+  assert.match(clean(panel.textContent), /Remaining installments3Next collectionDec 10, 2026, 9:00 AM GMT\+4/);
+  assert.equal(Boolean(panel.querySelector('section[aria-label="AutoPay cancellation"]')), false);
+  assert.deepEqual(panelRows(panel).map((row) => row.includes('Manual payment')), [false, false, false, false]);
+});
+
+test('Finance: a purchase’s AutoPay, once cancelled, says nothing more is collected automatically and which EMIs need manual payment', async () => {
+  serve({ [`GET /api/students/${PURCHASE_STUDENT}/profile/`]: studentProfile(), [`GET ${STUDENT_PAYMENTS}`]: paymentsPage([]),
+    [`GET ${FINANCE}`]: cancelledFinance(cancelledBrief()),
+    [`GET ${INITIAL_PURCHASE}`]: purchaseState({ sale: { id: 'initial-sale', kind: 'NEW', created_at: '2026-11-09T06:30:00+00:00',
+      enrolled_at: '2026-11-09T06:30:00+00:00', created_by: BALA }, quote: saleQuote({ id: QUOTE_ID, reference: 'Q-000050' }),
+    payment_status: 'PARTIALLY_PAID', can_collect: false, autopay: cancelledBrief(),
+    totals: { purchased_classes: '10', paid_classes: '2', unpaid_classes: '8', package_amount: '500', paid_amount: '100', outstanding_amount: '400',
+      fully_paid: false, classes_not_credited: '0' } }) });
+  await open(financePath, BUYING_MENTOR);
+  const [details] = [...document.querySelectorAll('button')].filter((element) => clean(element.textContent) === 'View details');
+  await click(details);
+  assert.match(bodyText(), /Q-000050 · 1 of 4 payments madeCancelled 13 Nov 2026, 10:00 · AED 400 remaining · visa ···· 4242No further automatic collections · 3 unpaid EMIs \(AED 400\) · manual payment: EMI 1 \(AED 150\), EMI 3 \(AED 100\)cancelled/);
+});
+
+/** The note under Quick actions, which says why nothing can be collected. */
+const quickNote = () => clean([...document.querySelectorAll('[data-slot="card"]')]
+  .find((card) => clean(card.querySelector('h2')?.textContent) === 'Quick actions')?.querySelector('p')?.textContent);
+const NOTHING_TO_COLLECT = 'Nothing can be collected now: every purchase is paid, on AutoPay or awaiting its payment link.';
+
+test('Finance: Quick actions say what a cancelled AutoPay left unpaid and that nothing here collects it yet; otherwise their note is as before', async () => {
+  const owing = (extra) => financeRow({ paid_classes: '2', outstanding_classes: '8', paid_amount: '100', outstanding_amount: '400', fully_paid: false, ...extra });
+  for (const [overview, note] of [
+    // Cancelled with AED 400 unpaid: owed, and no action here collects it.
+    [cancelledFinance(cancelledBrief()),
+      'Still unpaid after AutoPay was cancelled: Q-000007 (AED 400). This balance can’t be collected here yet; see AutoPay agreements for its unpaid EMIs.'],
+    [financeOverview({ purchases: [owing({ payment_status: 'PARTIALLY_PAID', autopay_status: 'CANCELLED' }),
+      owing({ id: 'extra-sale', kind: 'ADDITIONAL', quote_reference: 'Q-000008', outstanding_amount: '250', payment_status: 'UNPAID', autopay_status: 'CANCELLED' })] }),
+    'Still unpaid after AutoPay was cancelled: Q-000007 (AED 400), Q-000008 (AED 250). This balance can’t be collected here yet; see AutoPay agreements for its unpaid EMIs.'],
+    // Still on AutoPay -- as while a cancellation waits for Stripe --, awaiting its payment link, or cancelled but since paid in full: as before.
+    [financeOverview({ purchases: [owing({ payment_status: 'AUTOPAY', autopay_status: 'ACTIVE' })] }), NOTHING_TO_COLLECT],
+    [financeOverview({ purchases: [owing({ payment_status: 'LINK_PENDING', link_pending: true })] }), NOTHING_TO_COLLECT],
+    [financeOverview({ autopay: [cancelledBrief({ manual_payment: false, unpaid_installments: 0, unpaid_amount: '0' })],
+      purchases: [financeRow({ autopay_status: 'CANCELLED' })] }), NOTHING_TO_COLLECT],
+  ]) {
+    serve({ [`GET /api/students/${PURCHASE_STUDENT}/profile/`]: studentProfile(), [`GET ${STUDENT_PAYMENTS}`]: paymentsPage([]), [`GET ${FINANCE}`]: overview });
+    await open(financePath, BUYING_MENTOR);
+    assert.equal(quickNote(), note);
+    assert.deepEqual(['Collect pending balance', 'Add direct payment'].map((name) => button(name).disabled), [true, true], 'collecting is unchanged');
+    await mounted.pop().unmount();
+  }
 });
 
 // ------------------------------------------------------------------ sales dashboard

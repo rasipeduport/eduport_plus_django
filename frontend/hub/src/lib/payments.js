@@ -70,6 +70,23 @@ const SCHEDULE_STATUSES = {
   CANCELLED: { label: 'Cancelled', variant: 'outline' },
 };
 export const scheduleStatus = (row) => SCHEDULE_STATUSES[row.status] ?? { label: 'Pending', variant: 'outline' };
+/** A date in an AutoPay agreement's billing timezone, the one its collections are scheduled in; with `time`, its time and zone too. */
+export const billingDate = (value, zone, time = false) => new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric',
+  ...(time ? { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' } : {}), timeZone: zone }).format(new Date(value));
+// Who asked for an AutoPay cancellation (backend sales.billing cancel_agreement; STRIPE: stopped in Stripe itself).
+export const CANCELLATION_SOURCES = { ADMIN: 'Administrator decision', PARENT_REQUEST: 'Parent’s request', STRIPE: 'Stopped in Stripe' };
+const PAYABLE_INVOICES = { open: 'Open invoice', uncollectible: 'Uncollectible invoice' };
+/**
+ * An unpaid EMI once AutoPay is cancelled, when nothing collects it automatically any more: paid by hand
+ * (`awaiting_manual_payment`, backend sales.autopay agreement_data), unless its Stripe invoice is still open --
+ * the parent can still pay that one on Stripe. Null for any other payment, or while AutoPay is not cancelled.
+ */
+export function afterCancellation(agreement, row) {
+  if (!agreement.cancelled_at || !row.position || row.status === 'PAID') return null;
+  if (row.awaiting_manual_payment) return { label: 'Manual payment', variant: 'warning', manual: true };
+  const invoice = PAYABLE_INVOICES[row.stripe_invoice_status];
+  return invoice ? { label: invoice, variant: 'info', payable: true, note: 'The parent can still pay it on Stripe' } : null;
+}
 /** Why a scheduled payment failed: Stripe's message, else its decline code, else what the status itself says. */
 export function failureReason(row) {
   const status = scheduleStatus(row);

@@ -23,7 +23,8 @@ import { useSyllabusPdf } from '@/components/sales/syllabus-pdf';
 import { CollectionReplacementDialog } from '@/components/sales/collection-replacement-dialog';
 import { AutopayBuilder } from './autopay-builder';
 import { AutopaySummary } from '@/components/sales/autopay-summary';
-import { CancelAutopay, FamilyAndContact, StudentAccountCard } from '@/components/sales/student-account';
+import { FamilyAndContact, StudentAccountCard } from '@/components/sales/student-account';
+import { CancelAutopay } from '@/components/sales/cancel-autopay';
 import { FormDialog } from '@/components/form-dialog';
 import { ResponsiveList } from '@/components/page/responsive-list';
 

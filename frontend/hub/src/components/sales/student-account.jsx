@@ -3,7 +3,7 @@ import { IdCardIcon } from 'lucide-react';
 
 import api from '@/lib/api';
 import { salesError } from '@/lib/sales';
-import { billingContactUrl, cancelAutopayUrl, identityCorrectionUrl } from '@/lib/payments';
+import { billingContactUrl, identityCorrectionUrl } from '@/lib/payments';
 import { FormDialog } from '@/components/form-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -121,31 +121,4 @@ export function StudentAccountCard({ enquiryId, account, onChanged, readOnly = f
     {editing ? <EditContactDialog open={editing} onOpenChange={setEditing} enquiryId={enquiryId} contact={{ full_name: contact.full_name, email: contact.email, phone: contact.phone }} onChanged={onChanged} /> : null}
     {correcting ? <CorrectIdentityDialog open={correcting} onOpenChange={setCorrecting} account={account} onChanged={() => onChanged()} /> : null}
   </WorkspaceCard>;
-}
-
-export function CancelAutopay({ agreement, onChanged }) {
-  const [open, setOpen] = useState(false);
-  const [reason, setReason] = useState('');
-  const [source, setSource] = useState('ADMIN');
-  const [error, setError] = useState(null);
-  const [pending, setPending] = useState(false);
-  const cancel = async () => {
-    setPending(true); setError(null);
-    try { const { data } = await api.post(cancelAutopayUrl(agreement.id), { reason, source }); onChanged(data); setOpen(false); }
-    catch (err) { setError(salesError(err, 'Could not cancel Autopay.').message); }
-    finally { setPending(false); }
-  };
-  return <>
-    <div><Button type="button" variant="outline" onClick={() => setOpen(true)}>Cancel Autopay</Button></div>
-    <FormDialog open={open} onOpenChange={setOpen} size="lg" title="Cancel Autopay" confirmVariant="destructive"
-      description="Stripe stops future installments first; if it cannot confirm, nothing changes. Paid installments, payments and classes stay as they are, and open invoices are not voided automatically."
-      onConfirm={cancel} confirmLabel="Cancel Autopay" pending={pending} error={error} confirmDisabled={reason.trim().length < 10}>
-      <div className="flex flex-col gap-3">
-        <div role="radiogroup" aria-label="Requested by" className="flex flex-wrap gap-4 text-sm">
-          {[['ADMIN', 'Administrator decision'], ['PARENT_REQUEST', 'Parent’s request']].map(([key, label]) => <label key={key} className="flex items-center gap-2"><input type="radio" name="cancel-source" className="accent-primary" checked={source === key} onChange={() => setSource(key)} />{label}</label>)}
-        </div>
-        <div className="flex flex-col gap-1.5"><Label htmlFor="cancel-reason">Reason (required)</Label><Textarea id="cancel-reason" value={reason} maxLength={2000} onChange={(event) => setReason(event.target.value)} /></div>
-      </div>
-    </FormDialog>
-  </>;
 }
