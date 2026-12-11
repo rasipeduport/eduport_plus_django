@@ -39,6 +39,10 @@ def invitation_data(inv, whatsapp_summary=None):
         'student_id': str(student.pk) if student else None,
         'student_name': student.full_name if student else (inv.extra_data or {}).get('full_name', ''),
         'student_code': student.student_code if student else (inv.extra_data or {}).get('student_code', ''),
+        # The linked student's own account status (students.Student.status, as /api/students/ serves
+        # it), read from the student record -- never from the invitation's: accepting an invitation
+        # and the account's lifecycle are separate. None when no student record is linked.
+        'student_status': student.status.lower() if student else None,
         'username': inv.account.username if inv.account_id else None,
         'credentials_available': bool(inv.account_id and inv.account.must_change_password and inv.credential_ciphertext),
         'credentials_regenerable': regenerable(inv), 'password_resettable': resettable(inv),

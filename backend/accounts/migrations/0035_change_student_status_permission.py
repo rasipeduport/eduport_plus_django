@@ -29,7 +29,11 @@ def grant_student_status(apps, schema_editor):
             content_type=content_type, codename=codename, defaults={'name': label},
         )
     for role, codenames in GRANTS.items():
-        RoleGroup.objects.using(db).get(role=role).group.permissions.add(*(permissions[c] for c in codenames))
+        # Every real database has the seeded role groups (0008); a test database a
+        # transactional test has emptied does not, and there is no one to grant to.
+        role_group = RoleGroup.objects.using(db).filter(role=role).select_related('group').first()
+        if role_group:
+            role_group.group.permissions.add(*(permissions[c] for c in codenames))
 
 
 def revoke_student_status(apps, schema_editor):

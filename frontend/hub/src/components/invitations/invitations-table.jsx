@@ -16,6 +16,8 @@ import { FilterSelect, SearchField } from '@/components/page/list-toolbar';
 import { ResponsiveList } from '@/components/page/responsive-list';
 import { useListParams } from '@/hooks/use-list-params';
 import { canOpenPage } from '@/lib/access';
+import { STUDENT_STATUSES, studentStatus } from '@/lib/student-status';
+import { StudentStatusBadge } from '@/components/students/profile/profile-primitives';
 import { InvitationActionCell } from './invitation-action-cell';
 
 const dateTimeFormatter = new Intl.DateTimeFormat('en-US', {
@@ -35,6 +37,11 @@ const STATUSES = [
 ];
 
 const accountStatus = (invitation) => invitation.legacy ? 'LEGACY' : invitation.status;
+
+// The linked student's own account status (Pending, Activated, Inactive, Expired), served
+// from the student record (`student_status`) and never derived from the invitation's: an
+// accepted invitation and an inactive account can go together. Empty without a student.
+const studentStatusOf = (invitation) => (invitation.student_status ? studentStatus(invitation.student_status).value : '');
 
 const PAGE_SIZES = [10, 25, 50];
 
@@ -143,11 +150,16 @@ function Status({ invitation }) {
   );
 }
 
+function StudentStatus({ invitation }) {
+  return invitation.student_status ? <StudentStatusBadge status={invitation.student_status} /> : <Muted>—</Muted>;
+}
+
 /**
  * The invitations, as the API lists them all: searched by name, EDP ID or
- * username and filtered by invitation status (both kept in the URL, applied
- * here), then paged here. Each row shows where its Learn account stands, when
- * and by whom it was sent, and its actions (InvitationActionCell: Send
+ * username and filtered by invitation status and by the student's account
+ * status (all kept in the URL, applied here, each on its own or together),
+ * then paged here. Each row shows where its invitation and the student's
+ * account stand, when and by whom it was sent, and its actions (InvitationActionCell: Send
  * WhatsApp, and the credential actions); WhatsApp delivery is deliberately not
  * shown. `onChanged` reads the list again after a change. A table where it
  * fits, a card per invitation on a phone. The row checkboxes only select; no
@@ -157,11 +169,14 @@ export function InvitationsTable({ data, user, onChanged }) {
   const { searchParams, update, clear } = useListParams();
   const q = (searchParams.get('q') ?? '').trim();
   const status = STATUSES.some((option) => option.value === searchParams.get('status')) ? searchParams.get('status') : '';
-  const filtered = Boolean(q || status);
+  const requestedStudentStatus = searchParams.get('student_status');
+  const studentStatusFilter = STUDENT_STATUSES.some((option) => option.value === requestedStudentStatus) ? requestedStudentStatus : '';
+  const filtered = Boolean(q || status || studentStatusFilter);
   const rows = data.filter(
     (invitation) =>
       (!q || [invitation.student_name, invitation.student_code, invitation.username, invitation.email].filter(Boolean).join(' ').toLowerCase().includes(q.toLowerCase())) &&
-      (!status || accountStatus(invitation) === status)
+      (!status || accountStatus(invitation) === status) &&
+      (!studentStatusFilter || studentStatusOf(invitation) === studentStatusFilter)
   );
 
   const [pageSize, setPageSize] = useState(PAGE_SIZES[0]);
@@ -215,6 +230,7 @@ export function InvitationsTable({ data, user, onChanged }) {
     { key: 'code', header: 'EDP ID', cell: (invitation) => invitation.student_code || <Muted>Legacy invitation</Muted> },
     { key: 'username', header: 'Username', cell: (invitation) => invitation.username || 'Not issued' },
     { key: 'status', header: 'Invitation Status', cell: (invitation) => <Status invitation={invitation} /> },
+    { key: 'student_status', header: 'Student Status', cell: (invitation) => <StudentStatus invitation={invitation} /> },
     {
       key: 'invited',
       header: 'Invited At',
@@ -242,6 +258,9 @@ export function InvitationsTable({ data, user, onChanged }) {
           <Status invitation={invitation} />
         </div>
       </div>
+      <p className="text-muted-foreground flex items-center gap-2 text-sm">
+        Student status <StudentStatus invitation={invitation} />
+      </p>
       {actions(invitation)}
       <p className="text-muted-foreground text-xs">
         {[`Invited ${invitedAt(invitation)}`, invitedBy(invitation) ? `by ${invitedBy(invitation)}` : null]
@@ -256,7 +275,7 @@ export function InvitationsTable({ data, user, onChanged }) {
   if (rows.length) {
     body = (
       <>
-        <ResponsiveList label="Invitations" columns={columns} rows={pageRows} minTableWidth={1040} renderCard={renderCard} />
+        <ResponsiveList label="Invitations" columns={columns} rows={pageRows} minTableWidth={1160} renderCard={renderCard} />
         <TablePager
           page={page}
           pageSize={pageSize}
@@ -297,11 +316,18 @@ export function InvitationsTable({ data, user, onChanged }) {
           placeholder="Search name, EDP ID or username…"
         />
         <FilterSelect
-          label="Filter by status"
-          placeholder="All statuses"
+          label="Filter by invitation status"
+          placeholder="All Invitation Statuses"
           value={status}
           onChange={(value) => update({ status: value || null })}
           options={STATUSES}
+        />
+        <FilterSelect
+          label="Filter by student status"
+          placeholder="All Student Statuses"
+          value={studentStatusFilter}
+          onChange={(value) => update({ student_status: value || null })}
+          options={STUDENT_STATUSES}
         />
         {filtered ? (
           <Button variant="ghost" className="text-muted-foreground" onClick={clear}>

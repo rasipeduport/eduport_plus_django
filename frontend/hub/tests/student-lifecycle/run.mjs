@@ -218,6 +218,75 @@ test('Students list: tutors see the status, and no Expired filter (they are neve
   assert.equal(document.querySelectorAll('tbody button[aria-haspopup="menu"]').length, 0, 'no admin row menu');
 });
 
+// ============================================================ Hub: the cards
+const cards = () => [...document.querySelectorAll('[aria-label="Students by status"] button')];
+const cardSummary = () => cards().map((card) => [clean(card.querySelector('p:last-child').textContent), clean(card.querySelector('p').textContent),
+  card.getAttribute('aria-pressed')]);
+const card = (label) => cards().find((el) => clean(el.querySelector('p:last-child').textContent) === label);
+const statusTrigger = () => document.querySelector('[aria-label="Filter by status"]');
+
+test('Students cards: one per status with its count and badge colour; tutors are not offered Expired', async () => {
+  serve(() => ({}));
+  const roster = [...ROSTER, student('EDP5', 'Esha', 'pending'), student('EDP6', 'Farah', 'pending')];
+  await open('students', { students: roster, user: admin, onChanged() {}, path: '/students' });
+  assert.deepEqual(cardSummary(), [['Pending', '3', 'false'], ['Activated', '1', 'false'], ['Inactive', '1', 'false'], ['Expired', '1', 'false']]);
+  const tones = cards().map((el) => el.querySelector('span').className);
+  for (const [i, colour] of ['text-info', 'text-success', 'text-warning', 'text-foreground'].entries()) assert.ok(tones[i].includes(colour), tones[i]);
+  await cleanup(); cleanup = null;
+  await open('students', { students: roster.filter((s) => s.status !== 'expired'), user: tutor, path: '/students' });
+  assert.deepEqual(cardSummary().map(([label, count]) => [label, count]), [['Pending', '3'], ['Activated', '1'], ['Inactive', '1']]);
+});
+
+test('Students cards: a card filters the table, another switches it, the same one again shows all; the dropdown follows', async () => {
+  serve(() => ({}));
+  await open('students', { students: ROSTER, user: admin, onChanged() {}, path: '/students' });
+  await click(card('Inactive'));
+  assert.deepEqual(codes(), ['EDP3']);
+  assert.equal(where(), '/students?status=inactive');
+  assert.equal(card('Inactive').getAttribute('aria-pressed'), 'true');
+  assert.equal(clean(statusTrigger().textContent), 'Inactive (1)', 'the dropdown shows the card picked');
+  await click(card('Expired'));
+  assert.deepEqual(codes(), ['EDP4']);
+  assert.deepEqual(cardSummary().map(([, , pressed]) => pressed), ['false', 'false', 'false', 'true']);
+  await click(card('Expired'));
+  assert.deepEqual(codes(), ['EDP1', 'EDP2', 'EDP3', 'EDP4']);
+  assert.equal(where(), '/students');
+  assert.equal(clean(statusTrigger().textContent), 'All (4)');
+  await choose('Filter by status', 'Pending (1)');
+  assert.equal(card('Pending').getAttribute('aria-pressed'), 'true', 'the card shows the dropdown pick');
+  assert.deepEqual(codes(), ['EDP1']);
+});
+
+test('Students toolbar: search, then Columns, then the status filter right after it', async () => {
+  serve(() => ({}));
+  await open('students', { students: ROSTER, user: admin, onChanged() {}, path: '/students' });
+  const search = document.querySelector('input[placeholder="Filter by name..."]');
+  const toolbar = [...search.parentElement.children];
+  const columnsButton = toolbar.find((el) => clean(el.textContent) === 'Columns');
+  assert.deepEqual([toolbar.indexOf(search), toolbar.indexOf(columnsButton), toolbar.indexOf(statusTrigger())], [0, 1, 2]);
+  assert.ok(!statusTrigger().closest('.ml-auto'), 'not pushed to the far end');
+});
+
+test('Students: a card, the name search, sorting and hiding a column all work together', async () => {
+  serve(() => ({}));
+  const roster = [...ROSTER, student('EDP5', 'Cara Two', 'pending')];
+  await open('students', { students: roster, user: admin, onChanged() {}, path: '/students' });
+  await click(card('Pending'));
+  await setValue(document.querySelector('input[placeholder="Filter by name..."]'), 'Two');
+  assert.deepEqual(codes(), ['EDP5']);
+  await setValue(document.querySelector('input[placeholder="Filter by name..."]'), '');
+  assert.deepEqual(codes(), ['EDP1', 'EDP5'], 'Student ID ascending, as the table opens');
+  await click(button('Student ID', document.querySelector('thead')));
+  assert.deepEqual(codes(), ['EDP5', 'EDP1'], 'sorted descending within the card');
+  const columnsButton = button('Columns');
+  columnsButton.focus();
+  await keyDown(columnsButton, 'Enter');
+  await click([...document.querySelectorAll('[role="menuitemcheckbox"]')].find((el) => clean(el.textContent) === 'grade'));
+  assert.ok(!headers().includes('Grade'), headers().join(', '));
+  assert.deepEqual(codes(), ['EDP5', 'EDP1'], 'hiding a column keeps the filter and the sort');
+  assert.equal(card('Pending').getAttribute('aria-pressed'), 'true');
+});
+
 // ==================================================== Hub: profile actions
 test('Profile: the badge beside the name, and only the actions the status allows', async () => {
   const expected = {
@@ -343,6 +412,8 @@ test('Students page: the confirmation is shown and the list is read again with t
   assert.equal(calls().filter((entry) => entry.method === 'GET' && entry.url === '/api/students/').length, 2);
   assert.equal(clean(badgeOf(rows()[0]).textContent), 'Inactive');
   assert.equal(clean(document.querySelector('[role="status"]').textContent), 'Anu is now Inactive and cannot sign in to Learn until reactivated.');
+  assert.deepEqual(cardSummary().map(([label, count]) => [label, count]), [['Pending', '0'], ['Activated', '0'], ['Inactive', '1'], ['Expired', '0']],
+    'the cards count the list as read again');
 });
 
 test('Dashboard: Active Students still counts everyone who may use Learn (Pending and Activated)', async () => {
@@ -363,6 +434,97 @@ test('History: an admin change shows its reason, the first sign-in its automatic
   'Changed status from "ACTIVE" to "EXPIRED" — Left', 'entries from before keep their note');
   assert.equal(describeActivity({ action: 'user.sign_in_failed', context: { reason: 'student_inactive' } }), 'Learn sign-in refused: the student account is inactive');
   assert.equal(describeActivity({ action: 'user.sign_in_failed', context: { reason: 'student_expired' } }), 'Learn sign-in refused: the student account has expired');
+});
+
+// =============================================================== Hub: invitations
+const inviter = { id: 'admin', role: 'ADMIN', permissions: ['accounts.view_invitations', 'accounts.change_invitation', 'accounts.view_all_students'] };
+const invitation = (n, status, studentStatus, extra = {}) => ({
+  id: `inv-${n}`, student_id: studentStatus ? `stu-${n}` : null, student_name: `Student ${String(n).padStart(2, '0')}`,
+  student_code: `EDP${String(n).padStart(5, '0')}`, username: `edp${String(n).padStart(5, '0')}`, role: 'STUDENT', status,
+  student_status: studentStatus, legacy: false, credentials_available: status === 'PENDING', created_at: '2026-11-10T00:00:00Z', ...extra,
+});
+const INVITES = [
+  invitation(1, 'PENDING', 'pending'),
+  invitation(2, 'ACCEPTED', 'inactive'),
+  invitation(3, 'ACCEPTED', 'activated'),
+  invitation(4, 'ACCEPTED', 'expired'),
+  invitation(5, 'PENDING', 'activated'),
+  // A historical row with no student record behind it.
+  invitation(6, 'PENDING', null, { legacy: true, username: null, credentials_available: false }),
+];
+const invitedNames = () => rows().map((tr) => (tr.textContent.match(/Student \d\d/) ?? [''])[0]);
+const cellUnder = (tr, header) => tr.querySelectorAll('td')[headers().indexOf(header)];
+
+test('Invitations: a Student Status column beside Invitation Status, with the Students badges; none without a student', async () => {
+  serve(() => ({}));
+  await open('invitations', { data: INVITES, user: inviter, onChanged() {}, path: '/invitations' });
+  const columns = headers();
+  assert.equal(columns.indexOf('Student Status'), columns.indexOf('Invitation Status') + 1, columns.join(', '));
+  const shown = Object.fromEntries(rows().map((tr) => {
+    const badge = badgeOf(cellUnder(tr, 'Student Status'));
+    return [invitedNames()[rows().indexOf(tr)], [clean(badgeOf(cellUnder(tr, 'Invitation Status'))?.textContent),
+      badge ? [clean(badge.textContent), badge.dataset.variant] : clean(cellUnder(tr, 'Student Status').textContent)]];
+  }));
+  assert.deepEqual(shown, {
+    'Student 01': ['Pending', ['Pending', 'info']],
+    'Student 02': ['Activated', ['Inactive', 'warning']],
+    'Student 03': ['Activated', ['Activated', 'success']],
+    'Student 04': ['Activated', ['Expired', 'secondary']],
+    'Student 05': ['Pending', ['Activated', 'success']],
+    'Student 06': ['Credentials not issued', '—'],
+  });
+});
+
+test('Invitations: the Student Status filter works alone, with the invitation filter and with the search, kept in the URL', async () => {
+  serve(() => ({}));
+  await open('invitations', { data: INVITES, user: inviter, onChanged() {}, path: '/invitations' });
+  assert.deepEqual(await optionsOf('Filter by student status'), ['All Student Statuses', 'Pending', 'Activated', 'Inactive', 'Expired']);
+  assert.deepEqual(await optionsOf('Filter by invitation status'), ['All Invitation Statuses', 'Credentials not issued', 'Pending', 'Activated', 'Expired']);
+  await choose('Filter by student status', 'Activated');
+  assert.deepEqual(invitedNames(), ['Student 03', 'Student 05'], 'by the student record, whatever the invitation says');
+  assert.equal(where(), '/invitations?student_status=activated');
+  await choose('Filter by invitation status', 'Pending');
+  assert.deepEqual(invitedNames(), ['Student 05'], 'both filters together');
+  await click(button('Clear all filters'));
+  assert.equal(rows().length, 6);
+  assert.equal(where(), '/invitations');
+  await cleanup(); cleanup = null;
+
+  await open('invitations', { data: INVITES, user: inviter, onChanged() {}, path: '/invitations?q=Student%2004&student_status=expired' });
+  assert.deepEqual(invitedNames(), ['Student 04'], 'with the search');
+  await cleanup(); cleanup = null;
+  await open('invitations', { data: INVITES, user: inviter, onChanged() {}, path: '/invitations?status=PENDING&student_status=inactive' });
+  assert.ok(text().includes('No invitations match these filters'));
+  await cleanup(); cleanup = null;
+  await open('invitations', { data: INVITES, user: inviter, onChanged() {}, path: '/invitations?student_status=active' });
+  assert.equal(rows().length, 6, 'an unknown value filters nothing');
+});
+
+test('Invitations: picking a student status goes back to the first page; the pager counts the filtered rows', async () => {
+  serve(() => ({}));
+  const many = Array.from({ length: 13 }, (_, i) => invitation(i + 1, 'PENDING', i % 2 ? 'activated' : 'pending'));
+  await open('invitations', { data: many, user: inviter, onChanged() {}, path: '/invitations?page=2' });
+  assert.equal(rows().length, 3);
+  await choose('Filter by student status', 'Pending');
+  assert.equal(where(), '/invitations?student_status=pending');
+  assert.equal(clean(document.querySelector('nav[aria-label="Pagination"] [role="status"]').textContent), '1 – 7 of 7');
+});
+
+test('Invitations page: each read shows the student status as it is now; the invitation counts still count invitations', async () => {
+  let studentNow = 'activated';
+  serve((entry) => (entry.url === '/api/invitations/' ? [invitation(2, 'ACCEPTED', studentNow)] : {}));
+  await open('invitations-page', { user: inviter, path: '/invitations' });
+  assert.equal(clean(badgeOf(cellUnder(rows()[0], 'Student Status')).textContent), 'Activated');
+  const activatedCount = () => clean([...document.querySelectorAll('[aria-label="Invitation counts"] li')]
+    .find((li) => li.textContent.includes('Activated')).querySelector('p').textContent);
+  assert.equal(activatedCount(), '1');
+  await cleanup(); cleanup = null;
+  // An admin inactivated the student on the Students page; Invitations is opened again.
+  studentNow = 'inactive';
+  await open('invitations-page', { user: inviter, path: '/invitations' });
+  assert.equal(clean(badgeOf(cellUnder(rows()[0], 'Student Status')).textContent), 'Inactive');
+  assert.equal(clean(badgeOf(cellUnder(rows()[0], 'Invitation Status')).textContent), 'Activated', 'the invitation is untouched');
+  assert.equal(activatedCount(), '1', 'an accepted invitation still counts as activated');
 });
 
 // ===================================================================== Learn

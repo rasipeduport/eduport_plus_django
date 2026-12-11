@@ -20,7 +20,7 @@ from rest_framework.test import APITestCase
 
 from accounts.authz import has_app_permission
 from accounts.models import RoleGroup
-from students.models import Student
+from students.models import StatusChoices, Student
 
 from .credentials import create_invitation, new_account
 from .models import Invitation
@@ -103,6 +103,33 @@ class InvitationFlowTests(APITestCase):
         self.assertTrue(row['credentials_available'])
         self.assertNotIn('temporary_password', row)
         self.assertNotIn('credential_ciphertext', row)
+
+    def test_list_carries_the_linked_students_own_status_not_the_invitations(self):
+        from students import lifecycle
+        pending, pending_inv = self.enrolled('EDP10001', 'Pending Student')
+        paused, paused_inv = self.enrolled('EDP10002', 'Paused Student')
+        # The invitation was accepted (first sign-in done), and an admin then paused the account.
+        Invitation.objects.filter(pk=paused_inv.pk).update(status='ACCEPTED')
+        Student.objects.filter(pk=paused.pk).update(status=StatusChoices.ACTIVATED)
+        lifecycle.change_status(paused.pk, 'inactivate', 'Fees pending', 'activated', self.admin)
+        orphan = Invitation.objects.create(email='nobody@example.test', role='STUDENT', extra_data={'student_code': 'EDPNONE'})
+        legacy_linked = Invitation.objects.create(email='old@example.test', role='STUDENT', extra_data={'student_code': 'EDP10001'})
+
+        rows = {row['id']: row for row in self.client.get('/api/invitations/').json()}
+        self.assertEqual((rows[str(pending_inv.pk)]['status'], rows[str(pending_inv.pk)]['student_status']), ('PENDING', 'pending'))
+        self.assertEqual((rows[str(paused_inv.pk)]['status'], rows[str(paused_inv.pk)]['student_status']), ('ACCEPTED', 'inactive'))
+        self.assertIsNone(rows[str(orphan.pk)]['student_status'], 'no student record: nothing to show')
+        self.assertEqual(rows[str(legacy_linked.pk)]['student_status'], 'pending', 'a historical row names its student by code')
+
+        # A lifecycle change shows on the next read; the invitation itself is untouched.
+        lifecycle.change_status(paused.pk, 'expire', 'Left the programme', 'inactive', self.admin)
+        lifecycle.change_status(pending.pk, 'activate', 'Signed in on a parent device', 'pending', self.admin)
+        rows = {row['id']: row for row in self.client.get('/api/invitations/').json()}
+        self.assertEqual((rows[str(paused_inv.pk)]['status'], rows[str(paused_inv.pk)]['student_status']), ('ACCEPTED', 'expired'))
+        self.assertEqual((rows[str(pending_inv.pk)]['status'], rows[str(pending_inv.pk)]['student_status']), ('PENDING', 'activated'))
+        lifecycle.change_status(paused.pk, 'restore', 'Returned', 'expired', self.admin)
+        rows = {row['id']: row for row in self.client.get('/api/invitations/').json()}
+        self.assertEqual(rows[str(paused_inv.pk)]['student_status'], 'activated')
 
     def test_enrollment_and_historical_invitations_stay_listed_and_revealable(self):
         _, enrolled = self.enrolled()

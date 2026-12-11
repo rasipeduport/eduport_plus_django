@@ -136,7 +136,8 @@ class LegacyImportTests(QuoteTestCase, APITestCase):
                 student = self.student(code)
                 self.assertEqual((student.full_name, student.grade, student.syllabus, student.country, student.timezone,
                                   student.mobile_number, student.quota_source, student.total_class_quota, student.status),
-                                 (record['full_name'], record['grade'], 'CBSE', country, zone, mobile, 'PAYMENTS', quota, 'ACTIVE'))
+                                 # Imported with a temporary password: Pending until their first sign-in.
+                                 (record['full_name'], record['grade'], 'CBSE', country, zone, mobile, 'PAYMENTS', quota, 'PENDING'))
                 joined = timezone.datetime.fromisoformat(record['joined_date']).date()
                 self.assertEqual((student.admission_date, student.created_at.astimezone(ZoneInfo('Asia/Kolkata')).date()),
                                  (joined, joined))

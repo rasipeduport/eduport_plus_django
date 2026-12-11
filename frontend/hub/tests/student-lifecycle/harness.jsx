@@ -6,6 +6,8 @@ import { StudentsTable } from '@/components/students/students-table';
 import StudentsPage from '@/pages/StudentsPage';
 import { ProfileHeader } from '@/components/students/profile/profile-header';
 import { KpiCards } from '@/components/dashboard/kpi-cards';
+import { InvitationsTable } from '@/components/invitations/invitations-table';
+import InvitationsPage from '@/pages/InvitationsPage';
 import AuthProvider from '../../../learn/src/context/AuthProvider';
 import StudentProvider from '../../../learn/src/context/StudentProvider';
 import AccessEndedPage from '../../../learn/src/pages/AccessEndedPage';
@@ -55,6 +57,8 @@ export async function mount(kind, props = {}) {
       : kind === 'students-page' ? <StudentsPage {...rest} />
       : kind === 'header' ? <ProfileHeader {...rest} />
       : kind === 'kpi' ? <KpiCards {...rest} />
+      : kind === 'invitations' ? <InvitationsTable {...rest} />
+      : kind === 'invitations-page' ? <InvitationsPage {...rest} />
       : kind === 'learn-login' ? <LoginPage />
       : kind === 'learn-change' ? <ChangePasswordPage />
       : <Learn />;

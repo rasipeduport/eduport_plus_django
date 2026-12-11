@@ -7,6 +7,7 @@ import { PERMISSIONS, can } from '@/lib/access';
 import { STUDENT_STATUSES, studentStatus } from '@/lib/student-status';
 import { createColumns } from './columns';
 import { tutorColumns } from './tutor-columns';
+import { StatusCards } from './status-cards';
 
 export function StudentsTable({ students, user, onChanged }) {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -19,7 +20,7 @@ export function StudentsTable({ students, user, onChanged }) {
     [fullRecord, user, onChanged]
   );
 
-  // Tutors are never served expired students, so they are not offered the filter.
+  // Tutors are never served expired students, so they are offered neither its card nor its filter.
   const statuses = fullRecord ? STUDENT_STATUSES : STUDENT_STATUSES.filter((s) => s.value !== 'expired');
 
   // ?status= keeps the filter across reloads and the Back button; anything
@@ -48,25 +49,30 @@ export function StudentsTable({ students, user, onChanged }) {
     setSearchParams(params, { replace: true });
   };
 
+  // The cards and the dropdown are two views of one filter: the same ?status=,
+  // the same counts, the same rows.
   return (
-    // No "New Student" action: students are created by enrollment only.
-    <DataTable
-      columns={tableColumns}
-      data={shown}
-      filterColumn="full_name"
-      filterPlaceholder="Filter by name..."
-      emptyMessage={status ? `No ${studentStatus(status).label.toLowerCase()} students found.` : 'No students found.'}
-      initialSorting={[{ id: 'student_code', desc: false }]}
-      initialColumnPinning={{ right: ['actions'] }}
-      actions={
-        <FilterSelect
-          label="Filter by status"
-          placeholder={`All (${students.length})`}
-          value={status}
-          onChange={setStatus}
-          options={statuses.map((s) => ({ value: s.value, label: `${s.label} (${counts[s.value] ?? 0})` }))}
-        />
-      }
-    />
+    <div className="flex flex-col gap-6">
+      <StatusCards statuses={statuses} counts={counts} selected={status} onSelect={setStatus} />
+      {/* No "New Student" action: students are created by enrollment only. */}
+      <DataTable
+        columns={tableColumns}
+        data={shown}
+        filterColumn="full_name"
+        filterPlaceholder="Filter by name..."
+        emptyMessage={status ? `No ${studentStatus(status).label.toLowerCase()} students found.` : 'No students found.'}
+        initialSorting={[{ id: 'student_code', desc: false }]}
+        initialColumnPinning={{ right: ['actions'] }}
+        filters={
+          <FilterSelect
+            label="Filter by status"
+            placeholder={`All (${students.length})`}
+            value={status}
+            onChange={setStatus}
+            options={statuses.map((s) => ({ value: s.value, label: `${s.label} (${counts[s.value] ?? 0})` }))}
+          />
+        }
+      />
+    </div>
   );
 }

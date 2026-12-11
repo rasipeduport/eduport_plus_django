@@ -152,7 +152,7 @@ async function withClipboard(run, refuse = false) {
 test('The list has the approved columns; a row offers Send WhatsApp and the five-item menu, reading nothing until one is chosen', async () => {
   serve(() => ({})); await open('invitations', { data: [regenerable], user: admin });
   const headers = [...document.querySelectorAll('th')].map(th => th.textContent.trim());
-  assert.deepEqual(headers, ['', 'Student', 'EDP ID', 'Username', 'Invitation Status', 'Invited At', 'Actions']);
+  assert.deepEqual(headers, ['', 'Student', 'EDP ID', 'Username', 'Invitation Status', 'Student Status', 'Invited At', 'Actions']);
   assert.ok(document.querySelector('th input[type="checkbox"]'), 'a select-all checkbox');
   assert.ok(button('Send WhatsApp'));
   for (const gone of ['Templates', 'Triggers', 'Settings', 'Trigger Sending', 'Last Credential Update']) assert.ok(!text().includes(gone), gone);
@@ -492,7 +492,8 @@ test('No row shows a WhatsApp status, whatever the API reports; Send WhatsApp st
   await open('invitations', { data: deliveredRows(), user: admin });
   assert.equal(bodyRows().length, 4);
   for (const tr of bodyRows()) {
-    assert.equal(tr.querySelectorAll('td').length, 7);
+    // Select, Student, EDP ID, Username, Invitation Status, Student Status, Invited At, Actions.
+    assert.equal(tr.querySelectorAll('td').length, 8);
     assert.ok(!showsDelivery(tr), tr.textContent);
     assert.ok([...tr.querySelectorAll('button')].some(el => el.textContent === 'Send WhatsApp'));
   }
@@ -513,13 +514,13 @@ test('A phone card shows no WhatsApp status either', async () => {
     Object.defineProperty(window, 'innerWidth', { value: wide, configurable: true, writable: true });
   }
 });
-test('Two filters: search and invitation status, applied together from the URL; an old WhatsApp filter link is ignored', async () => {
+test('Search and the invitation status filter, applied together from the URL; an old WhatsApp filter link is ignored', async () => {
   const data = [row(1), row(2, { status: 'ACCEPTED' }), row(3), row(4, { status: 'ACCEPTED' })]
     .map((invitation, i) => ({ ...invitation, whatsapp: summaryOf(['SENT', 'SENT', 'FAILED', 'NOT_SENT'][i]) }));
   serve(() => ({})); await open('invitations', { data, user: admin });
   assert.ok(document.querySelector('input[aria-label="Search invitations"]'));
   assert.deepEqual([...document.querySelectorAll('[role="combobox"]')].map(el => el.getAttribute('aria-label')),
-    ['Filter by status', 'Rows per page']);
+    ['Filter by invitation status', 'Filter by student status', 'Rows per page']);
   assert.ok(!text().includes('WhatsApp status'));
   await cleanup(); cleanup = null;
   await open('invitations', { data, user: admin }, '/invitations?status=ACCEPTED');
