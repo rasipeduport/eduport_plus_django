@@ -48,7 +48,7 @@ worker (Celery) ─► Meta Cloud API ─► accepted response + message ID ─�
 | `COMMUNICATIONS_META_TEMPLATE_LANGUAGE` | no (default `en`) | no | the language the templates are approved in |
 | `COMMUNICATIONS_META_PARAMETER_FORMAT` | no (default `named`) | no | `named` or `positional` |
 | `COMMUNICATIONS_PROVIDER_TIMEOUT` | no (default `10`) | no | seconds, 1–60 |
-| `COMMUNICATIONS_FALLBACK_SENDER_NAME` / `_PHONE` | only if leads can have no BDE | no | central contact signing those messages |
+| `COMMUNICATIONS_FALLBACK_SENDER_PHONE` | only if leads can have no BDE | no | central phone in the confirmed messages (`_NAME` is no longer used) |
 
 Every one is documented in `backend/.env.example`. Put them in the platform's secret store
 (Dokploy → service → Environment); **never** in a tracked file. The compose files already pass `.env`
@@ -194,8 +194,8 @@ Unsent messages stay safely Pending/Waiting and go out later if still in time.
 * **The after-class message goes when the tutor completes the class** (submits the report), not at a fixed time after it.
   A report submitted the next morning sends the message then (within 24 hours of completion; after that it expires and the
   step shows Missed). The wording says "today's"; nudge tutors to submit the report the same day.
-* **One sending number.** Every message is sent from the business number; the BDE's name and mobile appear as text in
-  the message, as the PRD wording specifies.
+* **One sending number.** Every message is sent from the business number and signed *Eduport Plus*; the BDE's mobile
+  appears as text in the two confirmed messages only.
 * **Not verified live:** actual delivery, Meta's acceptance of the template-submission request format, and the exact
   menu names in §3 (Meta renames them). The first live test in §6 settles the first; `whatsapp_templates --submit`
   reports Meta's answer for the second.

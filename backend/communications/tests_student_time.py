@@ -113,7 +113,7 @@ def values(prefix, date='Wed, 28 Oct 2026', time='7:30 PM', zone=None):
     """A booking's values for every PRD template of its type; ``zone`` its student's, outside India."""
     result = {
         f'{prefix}_date': date, f'{prefix}_time': time, 'parent_name': 'Asha Nair', 'student_name': 'Riya',
-        'tutor_name': 'Tutor Anu', 'meeting_link': 'https://meet.google.com/abc-defg-hij', 'bde_name': 'Bde Anil',
+        'tutor_name': 'Tutor Anu', 'meeting_link': 'https://meet.google.com/abc-defg-hij',
         'bde_phone': '+91 98470 12345',
     }
     if zone:
@@ -163,9 +163,8 @@ class RenderingTests(SimpleTestCase):
     def test_a_message_keeps_its_zone_only_where_its_template_shows_a_time(self):
         uae = values('demo', time='6:00 PM', zone='UAE')
         self.assertEqual(message_values(PRD_BODIES['DEMO_ACKNOWLEDGEMENT'], uae),
-                         {'demo_date': 'Wed, 28 Oct 2026', 'demo_time': '6:00 PM', 'demo_timezone': 'UAE',
-                          'bde_name': 'Bde Anil'})
-        self.assertEqual(message_values(PRD_BODIES['DEMO_AFTER_ACTIVITY'], uae), {'bde_name': 'Bde Anil'})
+                         {'demo_date': 'Wed, 28 Oct 2026', 'demo_time': '6:00 PM', 'demo_timezone': 'UAE'})
+        self.assertEqual(message_values(PRD_BODIES['DEMO_AFTER_ACTIVITY'], uae), {})
         self.assertNotIn('demo_timezone', message_values(PRD_BODIES['DEMO_ACKNOWLEDGEMENT'], values('demo')))
 
 
@@ -189,7 +188,7 @@ class ZonedBookings:
         """The PRD text of ``key`` with the booking's values, its time and zone as ``time`` ("6:00 PM UAE")."""
         prefix = 'demo' if key.startswith('DEMO_') else 'diagnostic'
         return (prd_text(key).replace(f'{{{{{prefix}_date}}}}', date)
-                .replace(f'{{{{{prefix}_time}}}} IST', time).replace('{{bde_name}}', 'Bde Anil'))
+                .replace(f'{{{{{prefix}_time}}}} IST', time))
 
     @staticmethod
     def fresh(booking):
@@ -206,7 +205,7 @@ class ParentMessageTests(ZonedBookings, CommunicationTestCase):
                 self.assertEqual((ack.status, ack.body),
                                  (MessageStatus.PENDING, self.expected(f'{booking_type}_ACKNOWLEDGEMENT', '6:00 PM UAE')))
                 self.assertEqual(ack.variables, {f'{prefix}_date': 'Wed, 28 Oct 2026', f'{prefix}_time': '6:00 PM',
-                                                 f'{prefix}_timezone': 'UAE', 'bde_name': 'Bde Anil'})
+                                                 f'{prefix}_timezone': 'UAE'})
 
     def test_an_indian_parent_reads_exactly_what_they_did(self):
         for zone in (None, 'Asia/Kolkata', 'Asia/Calcutta'):
@@ -215,8 +214,7 @@ class ParentMessageTests(ZonedBookings, CommunicationTestCase):
                 self.assertEqual(booking.lead.student_timezone, zone or '')
                 ack = self.message(booking, Step.ACKNOWLEDGEMENT)
                 self.assertEqual(ack.body, self.expected('DEMO_ACKNOWLEDGEMENT', '7:30 PM IST'))
-                self.assertEqual(ack.variables, {'demo_date': 'Wed, 28 Oct 2026', 'demo_time': '7:30 PM',
-                                                 'bde_name': 'Bde Anil'})
+                self.assertEqual(ack.variables, {'demo_date': 'Wed, 28 Oct 2026', 'demo_time': '7:30 PM'})
 
     def test_a_zone_the_runtime_does_not_know_reads_indian_time(self):
         booking = self.book_in(None)

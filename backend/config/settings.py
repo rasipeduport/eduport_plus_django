@@ -590,9 +590,10 @@ LEAD_PHONE_DAILY_LIMIT = env.int('LEAD_PHONE_DAILY_LIMIT', default=5)
 # set means the APIs answer nobody.
 BOOKING_SERVICE_API_KEYS = env.list('BOOKING_SERVICE_API_KEYS', default=[])
 
-# Parent communication (communications app). Messages for a lead with no BDE --
-# a booking made without a valid BDE link -- sign with this central name and
-# phone; while either is unset they wait instead of going out with a blank.
+# Parent communication (communications app). The confirmed messages for a
+# lead with no BDE -- a booking made without a valid BDE link -- give this
+# central phone; while it is unset they wait instead of going out with a blank.
+# No message is signed with a name any more (11 Dec 2026): the name is unused.
 COMMUNICATIONS_FALLBACK_SENDER_NAME = env('COMMUNICATIONS_FALLBACK_SENDER_NAME', default='')
 COMMUNICATIONS_FALLBACK_SENDER_PHONE = env('COMMUNICATIONS_FALLBACK_SENDER_PHONE', default='')
 

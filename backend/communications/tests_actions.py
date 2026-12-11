@@ -89,12 +89,12 @@ class PreviewTests(ActionTestCase):
                 data = response.json()
                 self.assertEqual((data['step'], data['step_label'], data['ready']),
                                  ('CONFIRMATION_REQUEST', 'Confirmation request', True))
-                # WhatsApp's own bold, never the template's markers.
-                self.assertIn('*Bde Anil*', data['text'])
+                # WhatsApp's own bold, never the template's markers; signed by Eduport Plus, not the BDE.
+                self.assertIn('*Eduport Plus*', data['text'])
                 self.assertNotIn('**', data['text'])
+                self.assertNotIn('Bde Anil', data['text'])
                 self.assertEqual(data['requirements'], [
                     {'code': 'BOOKING_ACTIVE', 'label': 'Booking still upcoming and not started', 'met': True},
-                    {'code': 'BDE_CONTACT', 'label': "BDE's name and mobile number", 'met': True},
                 ])
         # Seeing it writes nothing.
         self.assertFalse(self.requests_for(booking).exists())
@@ -115,7 +115,7 @@ class PreviewTests(ActionTestCase):
                                  (mine['text'], str(self.bde.pk), False))
                 # Line breaks and WhatsApp's bold reach WhatsApp as written (the Hub encodes them into the link).
                 self.assertIn('\n\n', mine['text'])
-                self.assertIn('*Bde Anil*', mine['text'])
+                self.assertIn('*Eduport Plus*', mine['text'])
         # A lead nobody owns: no BDE's name to sign with.
         data = self.preview(self.admin, self.live(owned=False, at=MORNING)).json()
         self.assertEqual((data['signed_by'], data['signed_by_caller']), (None, False))
@@ -128,14 +128,17 @@ class PreviewTests(ActionTestCase):
         self.assertEqual((data['ready'], data['whatsapp_number']), (True, None))
 
     def test_what_is_missing_is_named_and_no_text_shown(self):
-        # A lead nobody owns signs with the central contact, which is not set here.
+        # A lead nobody owns: its request gives no number, so it is ready without the central contact.
         booking = self.live(owned=False)
         data = self.preview(self.admin, booking).json()
+        self.assertTrue(data['ready'])
+        self.assertNotIn('CENTRAL_CONTACT', [item['code'] for item in data['requirements']])
+        # Any message step: the confirmed message gives the central number, not set here, and also waits for
+        # the answer, the tutor and the Meet link.
+        data = self.preview(self.admin, booking, step='parent_confirmation').json()
         self.assertEqual((data['ready'], data['text']), (False, None))
         self.assertIn({'code': 'CENTRAL_CONTACT', 'label': 'Central contact (this lead has no BDE)', 'met': False},
                       data['requirements'])
-        # Any message step: the confirmed message also waits for the answer, the tutor and the Meet link.
-        data = self.preview(self.admin, booking, step='parent_confirmation').json()
         self.assertEqual([item['code'] for item in data['requirements'] if not item['met']],
                          ['PARENT_CONFIRMED', 'TUTOR_ASSIGNED', 'MEET_LINK', 'CENTRAL_CONTACT'])
 
@@ -299,14 +302,11 @@ class MarkSentTests(ActionTestCase):
         self.assertTrue(self.marked(self.bde, new)['changed'])
         self.assertEqual(self.requests_for(new).get().channel, Channel.MANUAL_WHATSAPP)
 
-    def test_blocked_while_the_message_lacks_something(self):
-        # A lead nobody owns signs with the central contact, which is not set here.
+    def test_a_lead_nobody_owns_is_marked_without_the_central_contact(self):
+        # The request gives no number: the central contact, not set here, is not needed for it.
         booking = self.live(owned=False)
-        response = self.mark(self.admin, booking)
-        self.assert_refused(response, 409, 'MESSAGE_BLOCKED')
-        self.assertEqual(response.json()['missing'],
-                         [{'code': 'CENTRAL_CONTACT', 'label': 'Central contact (this lead has no BDE)'}])
-        self.assertFalse(self.requests_for(booking).exists())
+        self.marked(self.admin, booking)
+        self.assertEqual(self.requests_for(booking).get().channel, Channel.MANUAL_WHATSAPP)
 
     def test_the_parents_answer_is_recorded_as_before_after_it(self):
         confirmed, declined = self.ready(self.live(), now=timezone.now()), self.live(offset=3)
@@ -349,11 +349,15 @@ class MarkSentTests(ActionTestCase):
 
 class MissingContactTests(ActionTestCase):
     def test_a_lead_with_no_bde_waits_for_the_central_contact_and_says_so(self):
-        # The central contact is not set here, and nothing stands in for it.
+        # The central contact is not set here, and nothing stands in for it. Only the confirmed message gives a
+        # number: the acknowledgement needs none.
         booking = self.live(owned=False)
         ack = self.by_step(self.ok(self.admin, booking)['messages'])['ACKNOWLEDGEMENT']
-        self.assertEqual((ack['status'], ack['text'], ack['waiting_for']),
-                         ('PENDING', '', [{'code': 'CENTRAL_CONTACT', 'label': 'Central contact (this lead has no BDE)'}]))
+        self.assertEqual(ack['waiting_for'], [])
+        self.assertTrue(ack['text'])
+        data = self.preview(self.admin, booking, step='PARENT_CONFIRMATION').json()
+        self.assertIn({'code': 'CENTRAL_CONTACT', 'label': 'Central contact (this lead has no BDE)', 'met': False},
+                      data['requirements'])
 
     def test_a_bde_without_a_mobile_number_is_named_as_such(self):
         type(self.bde).objects.filter(pk=self.bde.pk).update(mobile_number='')
