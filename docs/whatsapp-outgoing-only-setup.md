@@ -36,8 +36,6 @@ If you have any questions regarding the demo, please feel free to reach out to m
 
 Excited to begin your child’s learning journey with Eduport Plus!
 
-*{{bde_name}}*
-
 *Eduport Plus*
 ```
 
@@ -45,7 +43,6 @@ Excited to begin your child’s learning journey with Eduport Plus!
 |---|---|---|---|
 | 1 | `{{demo_date}}` | Demo slot start date in the student’s time zone | `Mon, 9 Nov 2026` |
 | 2 | `{{demo_time}}` | Demo slot start time and zone label | `5:00 PM IST` |
-| 3 | `{{bde_name}}` | Lead owner’s full name or central contact name | `Rahul` |
 
 #### `demo_confirmed`
 
@@ -70,8 +67,6 @@ Thank you for confirming your child’s Eduport Plus 1 on 1 Demo class. Here are
 
 If you need any assistance, please feel free to contact me at {{bde_phone}}.
 
-*{{bde_name}}*
-
 *Eduport Plus*
 ```
 
@@ -82,7 +77,6 @@ If you need any assistance, please feel free to contact me at {{bde_phone}}.
 | 3 | `{{demo_time}}` | Demo slot start time and zone label | `5:00 PM IST` |
 | 4 | `{{meeting_link}}` | The booking’s stored tutor Google Meet link | `https://meet.google.com/abc-defg-hij` |
 | 5 | `{{bde_phone}}` | Lead owner’s mobile number or central contact phone | `+919876543210` |
-| 6 | `{{bde_name}}` | Lead owner’s full name or central contact name | `Rahul` |
 
 #### `demo_after_activity`
 
@@ -95,14 +89,10 @@ Thank you for attending today’s Eduport Plus 1 on 1 demo session. We hope the 
 
 Our Academic Counsellor will be reaching out to you soon to collect your feedback and guide you on the next steps.
 
-*{{bde_name}}*
-
 *Eduport Plus*
 ```
 
-| Order | Variable | Source at send time | Sample |
-|---|---|---|---|
-| 1 | `{{bde_name}}` | Lead owner’s full name or central contact name | `Rahul` |
+No parameters: the submission has no `example`, and each send has no `BODY` parameters.
 
 #### `diagnostic_acknowledgement`
 
@@ -119,8 +109,6 @@ If you have any questions regarding the diagnostic test, please feel free to rea
 
 Looking forward to assessing your child’s learning level with Eduport Plus!
 
-*{{bde_name}}*
-
 *Eduport Plus*
 ```
 
@@ -128,7 +116,6 @@ Looking forward to assessing your child’s learning level with Eduport Plus!
 |---|---|---|---|
 | 1 | `{{diagnostic_date}}` | Diagnostic slot start date in the student’s time zone | `Mon, 9 Nov 2026` |
 | 2 | `{{diagnostic_time}}` | Diagnostic slot start time and zone label | `5:00 PM IST` |
-| 3 | `{{bde_name}}` | Lead owner’s full name or central contact name | `Rahul` |
 
 #### `diagnostic_confirmed`
 
@@ -153,8 +140,6 @@ Thank you for confirming your child’s Eduport Plus Diagnostic Test. Here are t
 
 If you need any assistance, please feel free to contact me at {{bde_phone}}.
 
-*{{bde_name}}*
-
 *Eduport Plus*
 ```
 
@@ -164,7 +149,6 @@ If you need any assistance, please feel free to contact me at {{bde_phone}}.
 | 2 | `{{diagnostic_time}}` | Diagnostic slot start time and zone label | `5:00 PM IST` |
 | 3 | `{{meeting_link}}` | The booking’s stored tutor Google Meet link | `https://meet.google.com/abc-defg-hij` |
 | 4 | `{{bde_phone}}` | Lead owner’s mobile number or central contact phone | `+919876543210` |
-| 5 | `{{bde_name}}` | Lead owner’s full name or central contact name | `Rahul` |
 
 #### `diagnostic_after_activity`
 
@@ -179,14 +163,10 @@ After carefully reviewing the diagnostic test results, our academic team will ge
 
 Our Academic Counsellor will be reaching out to you shortly to guide you further and address any questions you may have.
 
-*{{bde_name}}*
-
 *Eduport Plus*
 ```
 
-| Order | Variable | Source at send time | Sample |
-|---|---|---|---|
-| 1 | `{{bde_name}}` | Lead owner’s full name or central contact name | `Rahul` |
+No parameters: the submission has no `example`, and each send has no `BODY` parameters.
 
 Thanks. Once these items are confirmed, we’ll verify the mappings with sending disabled and then run an allow-listed live test.
 
@@ -203,7 +183,7 @@ These are local Hub text templates. Hub renders the preview and opens the BDE’
 
 ### `demo_confirmation_request`
 
-Variables in order are `{{demo_date}}`, `{{demo_time}}`, `{{bde_name}}`.
+Variables in order are `{{demo_date}}`, `{{demo_time}}`.
 
 ```text
 Hi Sir/Ma'am,
@@ -212,14 +192,12 @@ Your child’s Eduport Plus 1 on 1 Demo class is scheduled for *{{demo_date}} at
 
 We kindly request you to confirm by this evening. If we do not receive your confirmation, we may need to release the slot for another student.
 
-*{{bde_name}}*
-
 *Eduport Plus*
 ```
 
 ### `diagnostic_confirmation_request`
 
-Variables in order are `{{diagnostic_date}}`, `{{diagnostic_time}}`, `{{bde_name}}`.
+Variables in order are `{{diagnostic_date}}`, `{{diagnostic_time}}`.
 
 ```text
 Hi Sir/Ma'am,
@@ -227,8 +205,6 @@ Hi Sir/Ma'am,
 Your child’s Eduport Plus Diagnostic Test is scheduled for *{{diagnostic_date}} at {{diagnostic_time}} IST*, and we are awaiting your confirmation.
 
 We kindly request you to confirm by this evening. If we do not receive your confirmation, we may need to release the slot for another student.
-
-*{{bde_name}}*
 
 *Eduport Plus*
 ```
@@ -264,10 +240,10 @@ Django starts with these WhatsApp settings empty. Sending is governed by the pro
 | `COMMUNICATIONS_META_TEMPLATE_LANGUAGE` | `en` | Eduport matches the approved locale when a template version has no language override. Used for sending and template operations. |
 | `COMMUNICATIONS_META_PARAMETER_FORMAT` | `named` | Eduport matches the approved body format. `named` and `positional` are supported. Used for sending and template operations. |
 | `COMMUNICATIONS_PROVIDER_TIMEOUT` | `10` seconds | Eduport may set a whole number from 1 to 60. This bounds the outgoing provider call. |
-| `COMMUNICATIONS_FALLBACK_SENDER_NAME` | Empty | Eduport supplies the central contact name for leads with no owner BDE. Required for the seeded acknowledgements, confirmed, after-activity and manual request text in that case. |
-| `COMMUNICATIONS_FALLBACK_SENDER_PHONE` | Empty | Eduport supplies the central contact phone for leads with no owner BDE. Required by the confirmed-message gate and any template that uses `{{bde_phone}}`. |
+| `COMMUNICATIONS_FALLBACK_SENDER_NAME` | Empty | No longer used: every message is signed *Eduport Plus*, with no BDE or central contact name. |
+| `COMMUNICATIONS_FALLBACK_SENDER_PHONE` | Empty | Eduport supplies the central contact phone for leads with no owner BDE. Required only by the two confirmed messages, the templates that use `{{bde_phone}}`. |
 
-The fallback fields apply when there is no owner BDE. For an owned lead, the booking uses the owner's contact details and waits if a required value is blank. `COMMUNICATIONS_OUTBOX_INLINE` is a test setting fixed to `False` in Django settings with no environment reader. [Contact resolution and requirements](../backend/communications/rendering.py) · [Django settings](../backend/config/settings.py)
+The fallback phone applies when there is no owner BDE. For an owned lead, the booking uses the owner's contact details and waits if a required value is blank. `COMMUNICATIONS_OUTBOX_INLINE` is a test setting fixed to `False` in Django settings with no environment reader. [Contact resolution and requirements](../backend/communications/rendering.py) · [Django settings](../backend/config/settings.py)
 
 ### Production before credentials
 

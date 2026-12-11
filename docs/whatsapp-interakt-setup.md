@@ -131,19 +131,20 @@ The time value already carries the student's zone, for example `5:00 PM IST` or 
 
 | Internal template | Interakt code name setting | Interakt code name | Variables in order | Status |
 |---|---|---|---|---|
-| `demo_acknowledgement` | `COMMUNICATIONS_INTERAKT_TEMPLATE_DEMO_ACKNOWLEDGEMENT` | to be supplied | `{{1}}` demo date, `{{2}}` demo time with zone, `{{3}}` BDE name | Not created or confirmed in Interakt |
-| `demo_confirmed` | `COMMUNICATIONS_INTERAKT_TEMPLATE_DEMO_CONFIRMED` | to be supplied | `{{1}}` tutor name, `{{2}}` demo date, `{{3}}` demo time with zone, `{{4}}` Meet link, `{{5}}` BDE phone, `{{6}}` BDE name | Not created or confirmed in Interakt |
-| `demo_after_activity` | `COMMUNICATIONS_INTERAKT_TEMPLATE_DEMO_AFTER_ACTIVITY` | to be supplied | `{{1}}` BDE name | Not created or confirmed in Interakt |
-| `diagnostic_acknowledgement` | `COMMUNICATIONS_INTERAKT_TEMPLATE_DIAGNOSTIC_ACKNOWLEDGEMENT` | to be supplied | `{{1}}` test date, `{{2}}` test time with zone, `{{3}}` BDE name | Not created or confirmed in Interakt |
-| `diagnostic_confirmed` | `COMMUNICATIONS_INTERAKT_TEMPLATE_DIAGNOSTIC_CONFIRMED` | to be supplied | `{{1}}` test date, `{{2}}` test time with zone, `{{3}}` Meet link, `{{4}}` BDE phone, `{{5}}` BDE name | Not created or confirmed in Interakt |
-| `diagnostic_after_activity` | `COMMUNICATIONS_INTERAKT_TEMPLATE_DIAGNOSTIC_AFTER_ACTIVITY` | to be supplied | `{{1}}` BDE name | Not created or confirmed in Interakt |
+| `demo_acknowledgement` | `COMMUNICATIONS_INTERAKT_TEMPLATE_DEMO_ACKNOWLEDGEMENT` | `demo_acknowledgement` | `{{1}}` demo date, `{{2}}` demo time with zone | Approved; edit it to the text below |
+| `demo_confirmed` | `COMMUNICATIONS_INTERAKT_TEMPLATE_DEMO_CONFIRMED` | `demo_confirmed` | `{{1}}` tutor name, `{{2}}` demo date, `{{3}}` demo time with zone, `{{4}}` Meet link, `{{5}}` BDE phone | Approved; edit it to the text below |
+| `demo_after_activity` | `COMMUNICATIONS_INTERAKT_TEMPLATE_DEMO_AFTER_ACTIVITY` | `demo_after_activity` | none | Approved; edit it to the text below |
+| `diagnostic_acknowledgement` | `COMMUNICATIONS_INTERAKT_TEMPLATE_DIAGNOSTIC_ACKNOWLEDGEMENT` | `diagnostic_acknowledgement` | `{{1}}` test date, `{{2}}` test time with zone | Approved; edit it to the text below |
+| `diagnostic_confirmed` | `COMMUNICATIONS_INTERAKT_TEMPLATE_DIAGNOSTIC_CONFIRMED` | `diagnostic_confirmed` | `{{1}}` test date, `{{2}}` test time with zone, `{{3}}` Meet link, `{{4}}` BDE phone | Approved; edit it to the text below |
+| `diagnostic_after_activity` | `COMMUNICATIONS_INTERAKT_TEMPLATE_DIAGNOSTIC_AFTER_ACTIVITY` | `diagnostic_after_activity` | none | Approved; edit it to the text below |
 | `demo_confirmation_request` | none | not used | none | Sent by the BDE from their own WhatsApp. Never sent through Interakt. |
 | `diagnostic_confirmation_request` | none | not used | none | Sent by the BDE from their own WhatsApp. Never sent through Interakt. |
 
 Where each value comes from:
 
 - **Date and time:** the booked slot's start on the student's clock, for example `Tue, 4 Nov 2026` and `7:30 PM IST`.
-- **BDE name and phone:** the lead owner's full name and mobile number. A lead with no BDE uses `COMMUNICATIONS_FALLBACK_SENDER_NAME` and `COMMUNICATIONS_FALLBACK_SENDER_PHONE`.
+- **BDE phone:** the lead owner's mobile number, in the two confirmed messages only. A lead with no BDE uses `COMMUNICATIONS_FALLBACK_SENDER_PHONE`.
+- **No name:** every message is signed *Eduport Plus*. No message carries the BDE's name, so `COMMUNICATIONS_FALLBACK_SENDER_NAME` is no longer used.
 - **Tutor name and Meet link:** the assigned tutor and the booking's stored Google Meet link.
 
 Each value is sent as one line of plain text. WhatsApp formatting characters inside a value are replaced with look-alikes, so a name can never switch on bold.
@@ -152,7 +153,11 @@ The order is the order in which each variable first appears in our wording. If t
 
 ### Template text to create in Interakt
 
-These bodies are generated from the code's version 1 wording. Keep the single asterisks, which are WhatsApp bold, the blank lines, the punctuation and the emojis exactly as shown.
+These bodies are generated from the code's wording. Keep the single asterisks, which are WhatsApp bold, the blank lines, the punctuation and the emojis exactly as shown. The two after-activity templates have no variables, so their call sends no `bodyValues`.
+
+The six templates were first approved with an older text that ended with the BDE's name. Edit each approved template in Interakt to the text below, under the same name. Interakt allows one edit per template every 24 hours, and an edited template goes back to Meta for review.
+
+Keep sending off while you switch. The approved text and the backend's wording must have the same number of variables. Until both are changed, every call has the wrong number of values.
 
 #### demo_acknowledgement
 
@@ -164,8 +169,6 @@ We’ve received your request for Eduport Plus 1 on 1 Demo class on *{{1}} at {{
 If you have any questions regarding the demo, please feel free to reach out to me.
 
 Excited to begin your child’s learning journey with Eduport Plus!
-
-*{{3}}*
 
 *Eduport Plus*
 ```
@@ -191,8 +194,6 @@ Thank you for confirming your child’s Eduport Plus 1 on 1 Demo class. Here are
 
 If you need any assistance, please feel free to contact me at {{5}}.
 
-*{{6}}*
-
 *Eduport Plus*
 ```
 
@@ -204,8 +205,6 @@ Hi Sir/Ma'am,
 Thank you for attending today’s Eduport Plus 1 on 1 demo session. We hope the class gave you a clear understanding of how our personalized 1-on-1 learning can support your child’s progress.
 
 Our Academic Counsellor will be reaching out to you soon to collect your feedback and guide you on the next steps.
-
-*{{1}}*
 
 *Eduport Plus*
 ```
@@ -222,8 +221,6 @@ We will share the test details and access link with you shortly.
 If you have any questions regarding the diagnostic test, please feel free to reach out to me.
 
 Looking forward to assessing your child’s learning level with Eduport Plus!
-
-*{{3}}*
 
 *Eduport Plus*
 ```
@@ -249,8 +246,6 @@ Thank you for confirming your child’s Eduport Plus Diagnostic Test. Here are t
 
 If you need any assistance, please feel free to contact me at {{4}}.
 
-*{{5}}*
-
 *Eduport Plus*
 ```
 
@@ -264,8 +259,6 @@ Thank you for participating in today’s Eduport Plus Diagnostic Test. We apprec
 After carefully reviewing the diagnostic test results, our academic team will get back to you with detailed insights into your child’s performance along with the recommended next steps.
 
 Our Academic Counsellor will be reaching out to you shortly to guide you further and address any questions you may have.
-
-*{{1}}*
 
 *Eduport Plus*
 ```

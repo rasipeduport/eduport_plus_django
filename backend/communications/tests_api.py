@@ -133,7 +133,7 @@ class ContentTests(CommunicationApiTestCase):
         )
         # The very text the sending engine sent: WhatsApp's bold, never the template's ** markers.
         self.assertEqual(sent['text'], whatsapp_message(ack.template_version.body, ack.variables))
-        self.assertIn('*Bde Anil*', sent['text'])
+        self.assertIn('*Eduport Plus*', sent['text'])
         self.assertNotIn('**', sent['text'])
         self.assertEqual([(a['number'], a['outcome'], a['provider'], a['error_code']) for a in sent['attempts']],
                          [(1, 'ACCEPTED', 'fake', '')])

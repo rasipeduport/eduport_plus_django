@@ -15,10 +15,11 @@ time, "{{demo_time}} IST"; for a student in another zone the message names
 theirs there instead ("5:00 PM UAE", zoned), and the template's own words
 stay as they are.
 
-The sender is the lead's BDE: their name and their mobile number (Team). A
-lead with no BDE -- a booking made without a valid BDE link -- signs with the
-central contact in COMMUNICATIONS_FALLBACK_SENDER_NAME / _PHONE; a BDE with
-no mobile number never falls back to it, so their messages wait instead.
+The messages are signed by Eduport Plus; the confirmed ones give the lead's
+BDE's mobile number (Team) for help. A lead with no BDE -- a booking made
+without a valid BDE link -- gives the central number in
+COMMUNICATIONS_FALLBACK_SENDER_PHONE; a BDE with no mobile number never falls
+back to it, so their messages wait instead.
 Nothing stands in for a missing contact: the central one is empty until it is
 set, a number goes in as written (no country code added), and a message
 without its sender waits, naming what it lacks -- the BDE's details
@@ -41,7 +42,7 @@ PLACEHOLDER = re.compile(r'\{\{\s*([A-Za-z0-9_]+)\s*\}\}')
 # own, IST. A student in another zone reads theirs in its place (zoned).
 ZONED_TIME = re.compile(r'(\{\{\s*(demo|diagnostic)_time\s*\}\}) IST\b')
 
-_COMMON_VARIABLES = ('parent_name', 'student_name', 'tutor_name', 'meeting_link', 'bde_name', 'bde_phone')
+_COMMON_VARIABLES = ('parent_name', 'student_name', 'tutor_name', 'meeting_link', 'bde_phone')
 # The placeholders each booking type's templates may use. Diagnostic tests are
 # taught in the tutor's Meet room too, so both use meeting_link.
 VARIABLES = {
@@ -114,7 +115,7 @@ def booking_values(booking):
     prefix = 'demo' if booking.booking_type == BookingType.DEMO else 'diagnostic'
     lead = booking.lead
     tutor = booking.assigned_tutor
-    bde_name, bde_phone = sender_contact(lead)
+    _bde_name, bde_phone = sender_contact(lead)
     starts, zone = student_time(booking.slot.starts_at, lead)
     values = {
         f'{prefix}_date': format_date(starts.date()),
@@ -123,7 +124,6 @@ def booking_values(booking):
         'student_name': _text(lead.student_name),
         'tutor_name': _text(tutor.full_name) if tutor else None,
         'meeting_link': _text(booking.tutor_meet_link),
-        'bde_name': bde_name,
         'bde_phone': bde_phone,
     }
     if zone != INDIAN_LABEL:
@@ -187,7 +187,7 @@ class Requirement(TextChoices):
 
 # What each step needs whatever its wording says: the confirmed message never
 # goes without the parent's confirmation, a tutor, their Meet link and the
-# BDE's name and phone; nothing before the class goes once the booking's
+# BDE's phone; nothing before the class goes once the booking's
 # scheduled time has come or its tutor has started it, whichever is first.
 _STEP_GATES = {
     Step.ACKNOWLEDGEMENT: (Requirement.BOOKING_ACTIVE,),
@@ -196,13 +196,12 @@ _STEP_GATES = {
     Step.AFTER_ACTIVITY: (Requirement.BOOKING_COMPLETED,),
 }
 _STEP_VALUES = {
-    Step.PARENT_CONFIRMATION: ('tutor_name', 'meeting_link', 'bde_name', 'bde_phone'),
+    Step.PARENT_CONFIRMATION: ('tutor_name', 'meeting_link', 'bde_phone'),
 }
 # Which requirement a missing value is; the date and time are always there.
 _VALUE_REQUIREMENTS = {
     'tutor_name': Requirement.TUTOR_ASSIGNED,
     'meeting_link': Requirement.MEET_LINK,
-    'bde_name': Requirement.BDE_CONTACT,
     'bde_phone': Requirement.BDE_CONTACT,
     'parent_name': Requirement.LEAD_DETAILS,
     'student_name': Requirement.LEAD_DETAILS,

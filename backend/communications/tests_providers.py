@@ -197,12 +197,12 @@ class WhatsAppFormattingTests(TestCase):
         values = {
             'demo_date': format_date(date(2026, 10, 28)), 'demo_time': format_time(time(19, 30)),
             'tutor_name': 'Tutor Anu', 'meeting_link': 'https://meet.google.com/abc-defg-hij',
-            'bde_name': 'Bde Anil', 'bde_phone': '+971 50 123 4567',
+            'bde_phone': '+971 50 123 4567',
         }
         confirmed = whatsapp_message(prd_text('DEMO_CONFIRMED'), values)
         self.assertTrue(confirmed.startswith("✅ *Demo Confirmed!*\n\nHi Sir/Ma'am,\n\n"))
         self.assertIn('⏰ Time: 7:30 PM IST\n\n💻 Join the class: https://meet.google.com/abc-defg-hij', confirmed)
-        self.assertTrue(confirmed.endswith('contact me at +971 50 123 4567.\n\n*Bde Anil*\n\n*Eduport Plus*'))
+        self.assertTrue(confirmed.endswith('contact me at +971 50 123 4567.\n\n*Eduport Plus*'))
         ack = whatsapp_message(prd_text('DEMO_ACKNOWLEDGEMENT'), values)
         self.assertIn('Demo class on *Wed, 28 Oct 2026 at 7:30 PM IST*. We will share', ack)
         self.assertEqual(len(PRD), 8)
@@ -238,16 +238,16 @@ class WhatsAppFormattingTests(TestCase):
                 self.assertEqual(message.count('\n'), own.count('\n'))
                 self.assertNotIn('\n> ', message)
 
-    def test_a_name_full_of_marks_keeps_the_signature_bold(self):
-        message = whatsapp_message(prd_text('DEMO_AFTER_ACTIVITY'), {'bde_name': 'Anil ** Kumar*'})
+    def test_a_value_full_of_marks_keeps_the_templates_bold(self):
+        message = whatsapp_message(prd_text('DEMO_ACKNOWLEDGEMENT'), {'demo_date': 'Wed ** 28*', 'demo_time': '7:30 PM'})
         star = chr(0x2217)
-        self.assertTrue(message.endswith(f'*Anil {star}{star} Kumar{star}*\n\n*Eduport Plus*'))
+        self.assertIn(f' on *Wed {star}{star} 28{star} at 7:30 PM IST*. ', message)
 
     def test_an_empty_value_still_blocks_the_message(self):
         for blank in ('', '   ', '\n\t'):
             with self.subTest(blank=repr(blank)), self.assertRaises(MissingValues) as caught:
-                whatsapp_message(prd_text('DEMO_AFTER_ACTIVITY'), {'bde_name': blank})
-            self.assertEqual(caught.exception.names, ['bde_name'])
+                whatsapp_message(prd_text('DEMO_ACKNOWLEDGEMENT'), {'demo_date': blank, 'demo_time': '7:30 PM'})
+            self.assertEqual(caught.exception.names, ['demo_date'])
 
 
 class WhatsAppOnlyTests(SimpleTestCase):

@@ -91,7 +91,7 @@ def parent_values(prefix, zone=None):
     values = {
         f'{prefix}_date': 'Tue, 4 Nov 2026', f'{prefix}_time': '7:30 PM',
         'parent_name': 'Priya', 'student_name': 'Aarav', 'tutor_name': 'Anita',
-        'meeting_link': 'https://meet.google.com/abc-defg-hij', 'bde_name': 'Anil', 'bde_phone': '+919000000001',
+        'meeting_link': 'https://meet.google.com/abc-defg-hij', 'bde_phone': '+919000000001',
     }
     if zone:
         values[f'{prefix}_timezone'] = zone
@@ -125,14 +125,12 @@ class MappingTests(SimpleTestCase):
         self.assertEqual(payload['template']['components'], [{'type': 'body', 'parameters': [
             {'type': 'text', 'parameter_name': 'demo_date', 'text': 'Tue, 4 Nov 2026'},
             {'type': 'text', 'parameter_name': 'demo_time', 'text': '7:30 PM IST'},
-            {'type': 'text', 'parameter_name': 'bde_name', 'text': 'Anil'},
         ]}])
 
     @override_settings(**{**CONFIGURED, 'COMMUNICATIONS_META_PARAMETER_FORMAT': 'positional'})
     def test_positional_parameters_carry_no_names(self):
         parameters = meta_templates.send_payload(outgoing())['template']['components'][0]['parameters']
-        self.assertEqual(parameters, [{'type': 'text', 'text': 'Tue, 4 Nov 2026'}, {'type': 'text', 'text': '7:30 PM IST'},
-                                      {'type': 'text', 'text': 'Anil'}])
+        self.assertEqual(parameters, [{'type': 'text', 'text': 'Tue, 4 Nov 2026'}, {'type': 'text', 'text': '7:30 PM IST'}])
 
     @override_settings(**CONFIGURED)
     def test_a_student_in_another_zone_reads_their_own_in_the_time(self):
@@ -157,9 +155,10 @@ class MappingTests(SimpleTestCase):
 
     @override_settings(**CONFIGURED)
     def test_a_value_is_one_line_of_plain_text(self):
-        message = outgoing(variables={**outgoing().variables, 'bde_name': 'Anil\n\tKumar   *the*  _best_'})
+        message = outgoing('DEMO_CONFIRMED')
+        message = outgoing('DEMO_CONFIRMED', variables={**message.variables, 'tutor_name': 'Anil\n\tKumar   *the*  _best_'})
         parameters = meta_templates.send_payload(message)['template']['components'][0]['parameters']
-        text = parameters[2]['text']
+        text = parameters[0]['text']
         self.assertNotRegex(text, r'[\n\t*_~`]|\s{2}')
         self.assertTrue(text.startswith('Anil Kumar'))
 
@@ -168,19 +167,19 @@ class MappingTests(SimpleTestCase):
         self.assertEqual(meta_templates.send_payload(outgoing(template_version=2))['template']['name'],
                          'demo_acknowledgement_v2')
         ref = {'name': 'approved_ack', 'language': 'en_GB', 'parameter_format': 'positional',
-               'parameters': ['bde_name', 'demo_date', 'demo_time']}
+               'parameters': ['demo_time', 'demo_date']}
         template = meta_templates.send_payload(outgoing(template_version=2, provider_ref=ref))['template']
         self.assertEqual((template['name'], template['language']), ('approved_ack', {'code': 'en_GB'}))
         self.assertEqual([entry['text'] for entry in template['components'][0]['parameters']],
-                         ['Anil', 'Tue, 4 Nov 2026', '7:30 PM IST'])
+                         ['7:30 PM IST', 'Tue, 4 Nov 2026'])
 
     @override_settings(**CONFIGURED)
     def test_what_cannot_be_mapped_is_refused_with_the_reason(self):
         cases = (
-            (dict(variables={'demo_date': 'Tue, 4 Nov 2026', 'demo_time': '7:30 PM'}), 'No value for bde_name.'),
-            (dict(variables={**outgoing().variables, 'bde_name': '   '}), 'No value for bde_name.'),
+            (dict(variables={'demo_date': 'Tue, 4 Nov 2026'}), 'No value for demo_time.'),
+            (dict(variables={**outgoing().variables, 'demo_date': '   '}), 'No value for demo_date.'),
             (dict(provider_ref={'parameters': ['demo_date', 'unknown']}), 'Parameters not in the template: unknown.'),
-            (dict(provider_ref={'parameters': ['demo_date']}), 'Placeholders the parameters leave out: demo_time, bde_name.'),
+            (dict(provider_ref={'parameters': ['demo_date']}), 'Placeholders the parameters leave out: demo_time.'),
             (dict(provider_ref={'parameter_format': 'carrier-pigeon'}), 'The Meta parameter format must be named or positional.'),
             (dict(provider_ref={'parameters': 'demo_date'}), 'not a list of placeholder names'),
             (dict(provider_ref=['name']), 'not an object'),
@@ -203,7 +202,8 @@ class EveryTemplateTests(SimpleTestCase):
         """The approved template's text with the parameters of ``message`` put in, as WhatsApp would show it."""
         ref = meta_templates.template_ref(message.template_key, 1, message.body, message.provider_ref)
         text = meta_templates.approved_text(message.body, ref)
-        parameters = meta_templates.components(ref, message.body, message.variables)[0]['parameters']
+        parts = meta_templates.components(ref, message.body, message.variables)
+        parameters = parts[0]['parameters'] if parts else []
         for index, (name, entry) in enumerate(zip(ref.parameters, parameters), start=1):
             text = text.replace('{{%s}}' % (name if parameter_format == 'named' else index), entry['text'])
         return text
@@ -233,7 +233,10 @@ class EveryTemplateTests(SimpleTestCase):
                     names.add(payload['name'])
                     self.assertNotRegex(component['text'], r'\*\*|\}\} IST')
                     found = placeholders(component['text'])
-                    if parameter_format == 'positional':
+                    if not found:
+                        # The after-activity messages take no value: nothing to give an example of.
+                        self.assertNotIn('example', component)
+                    elif parameter_format == 'positional':
                         self.assertEqual(found, [str(number) for number in range(1, len(found) + 1)])
                         self.assertEqual(len(component['example']['body_text'][0]), len(found))
                     else:
@@ -502,9 +505,8 @@ class BookingToAcceptanceTests(FlowTestCase):
         self.assertEqual(call.kwargs['json']['to'], booking.lead.phone_key[1:])
         self.assertEqual(template['name'], 'demo_acknowledgement')
         sent = {entry['parameter_name']: entry['text'] for entry in template['components'][0]['parameters']}
-        self.assertEqual(set(sent), {'demo_date', 'demo_time', 'bde_name'})
+        self.assertEqual(set(sent), {'demo_date', 'demo_time'})
         self.assertTrue(sent['demo_time'].endswith(' IST'))
-        self.assertEqual(sent['bde_name'], self.bde.full_name)
         ack = self.ack(booking)
         self.assertEqual((ack.status, ack.provider, ack.provider_message_id, ack.task.resolution),
                          (MessageStatus.SENT, 'meta', 'wamid.FLOW1', TaskResolution.SENT))
@@ -524,7 +526,7 @@ class BookingToAcceptanceTests(FlowTestCase):
         template = self.request.call_args.kwargs['json']['template']
         self.assertEqual(template['name'], 'diagnostic_acknowledgement')
         self.assertEqual([entry['parameter_name'] for entry in template['components'][0]['parameters']],
-                         ['diagnostic_date', 'diagnostic_time', 'bde_name'])
+                         ['diagnostic_date', 'diagnostic_time'])
 
     def test_the_confirmed_message_carries_the_tutor_the_link_and_the_bde_s_number(self):
         booking = self.ready(self.book())

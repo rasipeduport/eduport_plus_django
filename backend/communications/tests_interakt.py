@@ -162,30 +162,41 @@ class MappingTests(SimpleTestCase):
                     'template': {
                         'name': NAMES[key],
                         'languageCode': 'en',
-                        'bodyValues': payload['template']['bodyValues'],
+                        **({'bodyValues': payload['template']['bodyValues']} if placeholders(BODIES[key]) else {}),
                     },
                 })
-                self.assertEqual(len(payload['template']['bodyValues']), len(placeholders(BODIES[key])))
+                self.assertEqual(len(payload['template'].get('bodyValues', [])), len(placeholders(BODIES[key])))
 
     def test_the_values_follow_the_order_the_wording_uses_them(self):
         self.assertEqual(send_payload(outgoing('DEMO_CONFIRMED'))['template']['bodyValues'], [
-            'Anita', 'Tue, 4 Nov 2026', '7:30 PM IST', 'https://meet.google.com/abc-defg-hij', '+919000000001', 'Anil',
+            'Anita', 'Tue, 4 Nov 2026', '7:30 PM IST', 'https://meet.google.com/abc-defg-hij', '+919000000001',
         ])
         self.assertEqual(send_payload(outgoing('DIAGNOSTIC_CONFIRMED'))['template']['bodyValues'], [
-            'Tue, 4 Nov 2026', '7:30 PM IST', 'https://meet.google.com/abc-defg-hij', '+919000000001', 'Anil',
+            'Tue, 4 Nov 2026', '7:30 PM IST', 'https://meet.google.com/abc-defg-hij', '+919000000001',
         ])
         self.assertEqual(send_payload(outgoing('DEMO_ACKNOWLEDGEMENT'))['template']['bodyValues'],
-                         ['Tue, 4 Nov 2026', '7:30 PM IST', 'Anil'])
-        self.assertEqual(send_payload(outgoing('DEMO_AFTER_ACTIVITY'))['template']['bodyValues'], ['Anil'])
+                         ['Tue, 4 Nov 2026', '7:30 PM IST'])
+
+    def test_no_bde_name_is_sent_and_the_after_activity_messages_send_no_values(self):
+        counts = {'DEMO_ACKNOWLEDGEMENT': 2, 'DEMO_CONFIRMED': 5, 'DEMO_AFTER_ACTIVITY': 0,
+                  'DIAGNOSTIC_ACKNOWLEDGEMENT': 2, 'DIAGNOSTIC_CONFIRMED': 4, 'DIAGNOSTIC_AFTER_ACTIVITY': 0}
+        self.assertEqual(sorted(counts), sorted(AUTOMATED_KEYS))
+        for key, count in counts.items():
+            with self.subTest(key=key):
+                template = send_payload(outgoing(key))['template']
+                self.assertEqual(len(template.get('bodyValues', [])), count)
+                self.assertNotIn('bde_name', placeholders(BODIES[key]))
+                if not count:
+                    self.assertNotIn('bodyValues', template)
 
     def test_a_student_in_another_zone_reads_their_own_in_the_time(self):
         values = send_payload(outgoing('DIAGNOSTIC_ACKNOWLEDGEMENT', zone='UAE'))['template']['bodyValues']
         self.assertEqual(values[1], '7:30 PM UAE')
 
     def test_a_value_is_one_line_of_plain_text(self):
-        message = outgoing('DEMO_AFTER_ACTIVITY')
-        message = outgoing('DEMO_AFTER_ACTIVITY', variables={**message.variables, 'bde_name': ' *Anil*\n\tK_ '})
-        self.assertEqual(send_payload(message)['template']['bodyValues'], ['∗Anil∗ Kˍ'])
+        message = outgoing('DEMO_CONFIRMED')
+        message = outgoing('DEMO_CONFIRMED', variables={**message.variables, 'tutor_name': ' *Anita*\n\tK_ '})
+        self.assertEqual(send_payload(message)['template']['bodyValues'][0], '∗Anita∗ Kˍ')
 
     def test_the_recipient_is_the_full_number_without_a_plus_and_never_split(self):
         payload = send_payload(outgoing(to='919876543210'))
@@ -199,12 +210,12 @@ class MappingTests(SimpleTestCase):
 
     def test_a_version_names_its_own_template_language_and_parameter_order(self):
         message = outgoing('DEMO_ACKNOWLEDGEMENT', template_version=2, provider_ref={
-            'name': 'demo_ack_v2', 'language': 'en_GB', 'parameters': ['bde_name', 'demo_date', 'demo_time'],
+            'name': 'demo_ack_v2', 'language': 'en_GB', 'parameters': ['demo_time', 'demo_date'],
             'parameter_format': 'named',
         })
         template = send_payload(message)['template']
         self.assertEqual((template['name'], template['languageCode']), ('demo_ack_v2', 'en_GB'))
-        self.assertEqual(template['bodyValues'], ['Anil', 'Tue, 4 Nov 2026', '7:30 PM IST'])
+        self.assertEqual(template['bodyValues'], ['7:30 PM IST', 'Tue, 4 Nov 2026'])
 
     def test_what_cannot_be_mapped_is_refused_with_the_reason(self):
         cases = (
@@ -391,9 +402,8 @@ class BookingToAcceptanceTests(FlowTestCase):
         self.assertEqual(payload['fullPhoneNumber'], booking.lead.phone_key[1:])
         self.assertEqual(payload['callbackData'], str(ack.pk))
         self.assertEqual(payload['template']['name'], NAMES['DEMO_ACKNOWLEDGEMENT'])
-        date, time, bde = payload['template']['bodyValues']
+        date, time = payload['template']['bodyValues']
         self.assertTrue(time.endswith(' IST'))
-        self.assertEqual(bde, self.bde.full_name)
         ack = self.message(booking)
         self.assertEqual((ack.status, ack.provider, ack.provider_message_id, ack.task.resolution),
                          (MessageStatus.SENT, 'interakt', MESSAGE_ID, TaskResolution.SENT))
@@ -427,7 +437,7 @@ class BookingToAcceptanceTests(FlowTestCase):
         send_message(self.message(booking).pk, now=NOW)
         template = self.post.call_args.kwargs['json']['template']
         self.assertEqual(template['name'], NAMES['DIAGNOSTIC_ACKNOWLEDGEMENT'])
-        self.assertEqual(len(template['bodyValues']), 3)
+        self.assertEqual(len(template['bodyValues']), 2)
 
     def test_the_confirmed_message_carries_the_tutor_the_link_and_the_bde_s_number(self):
         booking = self.ready(self.book())
@@ -437,11 +447,10 @@ class BookingToAcceptanceTests(FlowTestCase):
         self.program(accepted())
         send_message(confirmed.pk, now=NOW)
         template = self.post.call_args.kwargs['json']['template']
-        tutor, _date, _time, link, phone, bde = template['bodyValues']
+        tutor, _date, _time, link, phone = template['bodyValues']
         self.assertEqual(template['name'], NAMES['DEMO_CONFIRMED'])
-        self.assertEqual((tutor, link, phone, bde),
-                         (self.tutor.full_name, 'https://meet.google.com/abc-defg-hij', self.bde.mobile_number,
-                          self.bde.full_name))
+        self.assertEqual((tutor, link, phone),
+                         (self.tutor.full_name, 'https://meet.google.com/abc-defg-hij', self.bde.mobile_number))
 
     def test_the_confirmation_request_is_never_sent_through_interakt(self):
         booking = self.book()

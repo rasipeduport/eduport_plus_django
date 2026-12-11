@@ -102,7 +102,7 @@ class CommandTestCase(CommunicationTestCase):
         row = MessageTemplate.objects.get(key='DEMO_CONFIRMED').current_version()
         MessageTemplateVersion.objects.create(
             template=row.template, version=row.version + 1, body=row.body,
-            provider_refs={'meta': {'parameters': ['bde_name']}})
+            provider_refs={'meta': {'parameters': ['tutor_name']}})
 
     def meta(self, double):
         patcher = mock.patch('communications.providers.meta_api.requests.request', side_effect=double)
@@ -256,7 +256,7 @@ class TemplatesCommandTests(CommandTestCase):
         self.assertIsNone(error)
         for name in SIX:
             self.assertIn(f'Meta name ....... {name}\n', out)
-        self.assertIn('parameters (named) .. demo_date, demo_time, bde_name', out)
+        self.assertIn('parameters (named) .. demo_date, demo_time\n', out)
         self.assertIn('category ........ UTILITY', out)
         self.assertNotIn('PROBLEM', out)
         self.assertIn('*Demo Confirmed!*', out)
