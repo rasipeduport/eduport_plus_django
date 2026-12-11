@@ -59,11 +59,23 @@ class IdentityCorrectionView(APIView):
 class CancelAutopaySerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=2000)
     source = serializers.ChoiceField(choices=['ADMIN', 'PARENT_REQUEST'], default='ADMIN')
+    # The dialog's own ID: sending the same request again carries on the same cancellation.
+    request_id = serializers.UUIDField(required=False)
+    # Open Stripe invoices the administrator confirmed for voiding (irreversible); any other stays payable.
+    void_invoice_ids = serializers.ListField(child=serializers.CharField(max_length=255), required=False, max_length=20)
 
 
 class CancelAutopayView(APIView):
-    """POST /api/sales/autopay/<id>/cancel/ — stops future collections; history is kept."""
+    """GET /api/sales/autopay/<id>/cancel/ — what cancelling would do, from Django and Stripe, changing nothing.
+    POST — stops future collections; history is kept."""
     permission_classes = ADMIN_ONLY
+
+    def get(self, request, pk):
+        from .billing import cancel_preview
+        try:
+            return Response(cancel_preview(request.user, pk, request))
+        except SalesError as exc:
+            return _refused(exc)
 
     def post(self, request, pk):
         serializer = CancelAutopaySerializer(data=request.data)

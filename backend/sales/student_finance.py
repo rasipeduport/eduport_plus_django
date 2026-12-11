@@ -113,6 +113,8 @@ def schedule_row(row, installment):
         # A paid invoice is the instalment's receipt. An unpaid one is the parent's
         # payment page, which stays with administrators on the enquiry (payments.sale_data).
         'invoice_url': (installment.stripe_invoice_url or None) if row['status'] == 'PAID' else None,
+        'stripe_invoice_status': row['stripe_invoice_status'] or None,
+        'awaiting_manual_payment': row['awaiting_manual_payment'],
     }
 
 
@@ -129,6 +131,10 @@ def autopay_brief(agreement):
             'remaining_amount': data['remaining_amount'], 'installments_total': len(rows),
             'installments_paid': sum(1 for row in rows if row['status'] == 'PAID'),
             'card_brand': data['card_brand'], 'card_last4': data['card_last4'], 'cancelled_at': data['cancelled_at'],
+            'cancelled_by': data['cancelled_by'], 'cancellation_source': data['cancellation_source'],
+            'cancellation_reason': data['cancellation_reason'], 'cancellation': data['cancellation'],
+            'manual_payment': data['manual_payment'], 'unpaid_installments': data['unpaid_installments'],
+            'unpaid_amount': data['unpaid_amount'],
             'schedule': [schedule_row(row, installments[row['id']]) for row in rows]}
 
 
@@ -185,7 +191,7 @@ def finance(actor, student_id, request=None):
             'paid_amount': plain(total('paid_amount') + imported_amount), 'pending_amount': plain(total('outstanding_amount')),
             # What may be collected now; the rest is on Autopay or awaiting an open link.
             'collectible_amount': plain(sum((Decimal(row['outstanding_amount']) for row in bought if row['can_collect']), ZERO)),
-            'autopay_amount': plain(sum((Decimal(row['outstanding_amount']) for row in bought if row['autopay_status']), ZERO)),
+            'autopay_amount': plain(sum((Decimal(row['outstanding_amount']) for row in bought if row['payment_status'] == 'AUTOPAY'), ZERO)),
             'class_quota': plain(student.total_class_quota), 'classes_not_credited': plain(not_credited(received)),
             'refunded_amount': plain(refunded),
         },

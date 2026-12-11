@@ -20,6 +20,9 @@ from .pricing import plain
 REVIEW_SALT = 'eduport-autopay-review-v1'
 ACTION_SALT = 'eduport-autopay-action-v1'
 DEFAULT_COLLECTION_ENGINE = 'STRIPE_BILLING'
+# Unpaid invoices a parent can still pay on their Stripe page, even after AutoPay is cancelled.
+PAYABLE_INVOICES = ('open', 'uncollectible')
+ATTENTION_INSTALLMENTS = ('FAILED', 'REQUIRES_CUSTOMER_ACTION', 'REQUIRES_RECONCILIATION', 'UNKNOWN', 'VOID', 'UNCOLLECTIBLE')
 
 
 def configured():
@@ -175,6 +178,8 @@ def _prepare_restart(actor, agreement_id, request_id, request=None):
         if previous.installment_id != initial.pk:
             raise payments.refusal('IDEMPOTENCY_CONFLICT', 'That request ID belongs to another collection.', 409)
         return agreement
+    if agreement.cancelled_at:
+        raise payments.refusal('AUTOPAY_CANCELLED', 'This AutoPay was cancelled. It cannot be restarted.', 409)
     if initial.payment.status not in ('FAILED', 'EXPIRED'):
         raise payments.refusal('PAYMENT_PENDING', 'Resolve the existing initial payment before generating another Checkout.', 409)
     if agreement.installments.filter(position__gt=0, due_at__lte=timezone.now()).exists():
@@ -259,17 +264,25 @@ def agreement_data(agreement, include_actions=False):
     unpaid = next((row for row in rows if row['position'] > 0 and row['status'] != 'PAID'), None)
     upcoming = next((row for row in rows if row['position'] > 0 and row['status'] != 'PAID'
                      and row['due_at'] and datetime.fromisoformat(row['due_at']) > timezone.now()), None) if billing else unpaid
-    attention = next((row['status'] for row in rows if row['status'] in
-        ('FAILED', 'REQUIRES_CUSTOMER_ACTION', 'REQUIRES_RECONCILIATION', 'UNKNOWN', 'VOID', 'UNCOLLECTIBLE')), None)
-    if billing and agreement.billing_status in ('REQUIRES_REVIEW', 'ERROR', 'UNKNOWN'):
-        attention = agreement.billing_status
+    if agreement.cancelled_at:
+        upcoming = None  # Nothing is collected automatically any more.
+    remaining = [row for row in rows if row['position'] > 0 and row['status'] != 'PAID']
+    for row in rows:
+        # Once AutoPay is cancelled an unpaid installment is paid by hand, unless its Stripe invoice is still open.
+        row['awaiting_manual_payment'] = (bool(agreement.cancelled_at) and row['position'] > 0 and row['status'] != 'PAID'
+                                          and row['stripe_invoice_status'] not in PAYABLE_INVOICES)
+    change = agreement.changes.select_related('requested_by').filter(kind='CANCEL').order_by('-created_at').first()
     return {'id': str(agreement.pk), 'status': agreement.status, 'setup_status': agreement.setup_status,
         'setup_message': agreement.setup_message, 'billing_timezone': agreement.billing_timezone,
         'creator': {'id': str(agreement.created_by_id), 'name': agreement.created_by.full_name or agreement.created_by.username,
                     'role': agreement.creator_role}, 'source': agreement.source,
         'package_amount': plain(purchase.amount), 'remaining_amount': plain(purchase.amount - received(purchase.sale)['amount']),
         'next_collection_at': upcoming['due_at'] if upcoming else None, 'installments': rows,
-        'attention_status': attention,
+        'attention_status': attention_status(agreement, [row['status'] for row in rows]),
+        # After cancellation: what is left to collect by hand, and the administrator's cancellation as recorded.
+        'manual_payment': bool(agreement.cancelled_at) and bool(remaining),
+        'unpaid_installments': len(remaining), 'unpaid_amount': plain(sum((Decimal(row['amount']) for row in remaining), Decimal(0))),
+        'cancellation': change_data(change),
         'stripe_customer_id': agreement.stripe_customer_id or None, 'stripe_payment_method_id': agreement.stripe_payment_method_id or None,
         'card_brand': agreement.card_brand, 'card_last4': agreement.card_last4, 'livemode': agreement.livemode,
         'initial_paid_at': agreement.initial_paid_at.isoformat() if agreement.initial_paid_at else None,
@@ -284,6 +297,38 @@ def agreement_data(agreement, include_actions=False):
         'cancelled_at': agreement.cancelled_at.isoformat() if agreement.cancelled_at else None,
         'cancellation_source': agreement.cancellation_source or None, 'cancellation_reason': agreement.cancellation_reason or None,
         'cancelled_by': (agreement.cancelled_by.full_name or agreement.cancelled_by.username) if agreement.cancelled_by_id else None}
+
+
+def attention_status(agreement, statuses):
+    """What needs an administrator about this agreement, from it and its installments' statuses (in order), or None.
+
+    Once AutoPay is cancelled nothing collects automatically: a failed or voided collection, or a setup or
+    provisioning issue, no longer needs attention. A payment or reconciliation review still does.
+    """
+    flagged = agreement.collection_engine == 'STRIPE_BILLING' and agreement.billing_status in ('REQUIRES_REVIEW', 'ERROR', 'UNKNOWN')
+    if agreement.cancelled_at:
+        return agreement.billing_status if flagged and agreement.billing_issue_scope in ('', 'RECONCILIATION') else None
+    if flagged:
+        return agreement.billing_status
+    return next((status for status in statuses if status in ATTENTION_INSTALLMENTS), None)
+
+
+def change_data(change):
+    """An administrator's cancellation as the Hub shows it: who, why, when, and what Stripe confirmed."""
+    if change is None:
+        return None
+    result = change.result or {}
+
+    def invoices(key):
+        # An unpaid invoice's page is the parent's payment link: administrators reach it from the enquiry, never here.
+        return [{name: value for name, value in row.items() if name != 'hosted_invoice_url'} for row in result.get(key, [])]
+    return {'request_id': str(change.pk), 'status': change.status, 'source': change.source, 'reason': change.reason,
+            'requested_by': change.requested_by.full_name or change.requested_by.username,
+            'requested_at': change.created_at.isoformat(),
+            'completed_at': change.completed_at.isoformat() if change.completed_at else None,
+            'message': change.message or None, 'void_invoice_ids': change.void_invoice_ids,
+            'voided_invoices': invoices('voided'), 'left_open_invoices': invoices('left_open'),
+            'paused_draft_invoices': invoices('paused_drafts'), 'already_paid_invoices': invoices('already_paid')}
 
 
 def lock_installment(installment_id):
@@ -343,9 +388,11 @@ def collect_due(now=None):
     from .checkout import reconcile_pending
     reconcile_pending()  # Only initial Checkout transport reconciliation.
     # Readiness reconciliation is not a payment retry and cannot grant quota.
-    for agreement in AutopayAgreement.objects.filter(initial_paid_at__isnull=False, setup_status__in=['PENDING', 'INCOMPLETE']):
+    for agreement in AutopayAgreement.objects.filter(initial_paid_at__isnull=False, setup_status__in=['PENDING', 'INCOMPLETE'],
+                                                     cancelled_at__isnull=True):
         refresh_setup(agreement.pk)
-    from .billing import provision_ready
+    from .billing import provision_ready, resume_cancellations
+    resume_cancellations()  # Finishes administrators' cancellations Stripe has not confirmed yet.
     provision_ready()  # Provisioning only; Stripe owns Billing collection/retries.
     ids = list(AutopayInstallment.objects.filter(position__gt=0, due_at__lte=now or timezone.now(),
         agreement__collection_engine='LEGACY_PI', agreement__status='ACTIVE', agreement__setup_status='READY').exclude(status__in=['PAID', 'FAILED', 'REQUIRES_CUSTOMER_ACTION', 'REQUIRES_RECONCILIATION']).values_list('pk', flat=True))

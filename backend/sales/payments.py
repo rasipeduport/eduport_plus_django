@@ -416,7 +416,7 @@ def sale_data(actor, enquiry_id, request=None):
             except SalesError:
                 can_collect = False
     from .ledger_models import Refund
-    from . import student_accounts
+    from . import billing, student_accounts
     refunded = Refund.objects.filter(payment__sale=sale, status__in=['succeeded', 'pending', 'requires_action']).aggregate(
         n=Sum('amount'))['n'] if sale else None
     refunded = refunded or ZERO
@@ -459,8 +459,7 @@ def sale_data(actor, enquiry_id, request=None):
             include_actions=has_app_permission(actor, 'accounts.view_all_students', request)) if purchase else None,
         'billing_timezone': settings.SALES_BILLING_TIMEZONE, 'autopay_configured': autopay.configured(),
         'can_collect': can_collect,
-        'can_cancel_autopay': bool(agreement) and agreement.status not in ('COMPLETED', 'CANCELLED')
-                              and student_accounts.is_admin(actor, request),
+        'can_cancel_autopay': billing.can_cancel(actor, agreement, request),
         'account': student_accounts.account_data(account, actor, request),
         # Before a sale starts: existing families sharing this parent's phone or
         # email. Suggestions only; the BDE decides and the choice is recorded.
@@ -476,10 +475,11 @@ def stripe_configured():
     return settings.STRIPE_SECRET_KEY.startswith(prefix) and bool(settings.STRIPE_WEBHOOK_SECRET)
 
 
-def audit(action, sale, actor, request=None, **context):
+def audit(action, sale, actor, request=None, changes=None, **context):
     log_activity(action=action, entity_type='sale', entity_id=sale.pk if sale else context.get('enquiry'),
                  entity_label=sale.reservation_reference or str(sale.pk) if sale else 'Quote replacement',
-                 student=sale.student if sale and sale.student_id else None, context=context, actor=actor, request=request)
+                 student=sale.student if sale and sale.student_id else None, changes=changes, context=context,
+                 actor=actor, request=request)
 
 
 def collect(actor, enquiry_id, data, request=None):

@@ -80,6 +80,46 @@ class AutopayInstallment(models.Model):
         ]
 
 
+class AutopayChange(models.Model):
+    """An administrator's change to how an agreement collects, recorded before Stripe is asked to make it.
+
+    CANCEL stops AutoPay for good (sales.billing.cancel_agreement). The row holds who decided, why, at
+    whose request, and the open Stripe invoices they confirmed for voiding. Whoever finishes it -- the
+    request itself, a retry, the background job or Stripe's own "collection stopped" event -- records
+    the administrator's cancellation, never an anonymous stop. ``result`` is Stripe's verified outcome.
+    The request is fixed from the start, and an APPLIED change is history (sales 0026 trigger).
+    """
+    # The request ID: sending the same request again carries on this change.
+    id = models.UUIDField(primary_key=True, editable=False)
+    agreement = models.ForeignKey(AutopayAgreement, on_delete=models.PROTECT, related_name='changes')
+    kind = models.CharField(max_length=20, choices=[('CANCEL', 'Cancel AutoPay')])
+    status = models.CharField(max_length=20, default='SUBMITTING',
+                              choices=[('SUBMITTING', 'Awaiting Stripe confirmation'), ('APPLIED', 'Applied')])
+    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    source = models.CharField(max_length=20, choices=[('ADMIN', 'Administrator'), ('PARENT_REQUEST', 'Parent request')])
+    reason = models.TextField()
+    # Open invoices the administrator explicitly confirmed for voiding; any other stays payable.
+    void_invoice_ids = models.JSONField(default=list, blank=True)
+    # The agreement and its unpaid installments as they stood when the change was requested.
+    previous_state = models.JSONField(default=dict)
+    result = models.JSONField(default=dict, blank=True)
+    message = models.CharField(max_length=255, blank=True)
+    created_at = models.DateTimeField(default=timezone.now, editable=False)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['created_at']
+        constraints = [
+            models.UniqueConstraint(fields=['agreement'], condition=Q(status='SUBMITTING'), name='autopay_one_open_change'),
+            models.UniqueConstraint(fields=['agreement'], condition=Q(kind='CANCEL', status='APPLIED'), name='autopay_cancelled_once'),
+            models.CheckConstraint(condition=Q(kind__in=['CANCEL']), name='autopay_change_kind'),
+            models.CheckConstraint(condition=Q(source__in=['ADMIN', 'PARENT_REQUEST']), name='autopay_change_source'),
+            models.CheckConstraint(condition=~Q(reason=''), name='autopay_change_reason'),
+            models.CheckConstraint(condition=Q(status='SUBMITTING', completed_at__isnull=True)
+                                   | Q(status='APPLIED', completed_at__isnull=False), name='autopay_change_completion'),
+        ]
+
+
 class AutopayAttempt(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     installment = models.ForeignKey(AutopayInstallment, on_delete=models.PROTECT, related_name='attempts')

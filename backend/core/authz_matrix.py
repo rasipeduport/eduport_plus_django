@@ -872,6 +872,7 @@ SCENARIOS += [
     Scenario('student_accounts.correction', 'post', '/api/sales/accounts/{stu_a}/identity-correction/',
              {'student_name': 'Matrix Child', 'reason': 'Matrix identity correction reason.'}),
     Scenario('student_accounts.cancel_autopay', 'post', '/api/sales/autopay/{stu_a}/cancel/', {'reason': 'Matrix cancellation reason.'}),
+    Scenario('student_accounts.cancel_autopay_preview', 'get', '/api/sales/autopay/{stu_a}/cancel/'),
     Scenario('stripe_review.list', 'get', '/api/sales/stripe-review/'),
     Scenario('stripe_review.resolve', 'post', '/api/sales/stripe-review/{stu_a}/resolve/', {'action': 'DISMISS', 'note': 'Matrix review note.'}),
 ]

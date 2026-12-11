@@ -81,6 +81,9 @@ def _purchases():
     paid = dict(payments.received_payments(Payment.objects.filter(sale__in=enrolled))
                 .values('sale_id').annotate(amount=Sum('amount')).values_list('sale_id', 'amount'))
     on_autopay = set(AutopayAgreement.objects.filter(purchase__sale__in=enrolled).values_list('purchase__sale_id', flat=True))
+    # A cancelled AutoPay stays the plan the sale was made on, but no longer collects what is left.
+    collecting = set(AutopayAgreement.objects.filter(purchase__sale__in=enrolled, cancelled_at__isnull=True)
+                     .values_list('purchase__sale_id', flat=True))
     link_pending = set(Payment.objects.filter(sale__in=enrolled, status=PaymentStatus.PENDING).values_list('sale_id', flat=True))
     rows = []
     for sale in enrolled.select_related('student', 'original_bde').order_by('created_at', 'id'):
@@ -92,7 +95,7 @@ def _purchases():
             'sale': sale, 'purchase': purchase, 'sold_on': indian_date(sale.enrolled_at or sale.created_at),
             'plan': 'AUTOPAY' if sale.pk in on_autopay else purchase.collection_mode,
             'paid': received, 'outstanding': purchase.amount - received,
-            'status': payment_status(received >= purchase.amount, sale.pk in on_autopay, sale.pk in link_pending, received),
+            'status': payment_status(received >= purchase.amount, sale.pk in collecting, sale.pk in link_pending, received),
         })
     return rows
 
@@ -242,7 +245,8 @@ def _autopay(now, received):
             })
     due = AutopayInstallment.objects.filter(
         position__gt=0, due_at__gt=now, due_at__lte=now + timedelta(days=DUE_DAYS),
-    ).exclude(status__in=CLOSED_INSTALLMENTS).exclude(agreement__status__in=FINISHED_AGREEMENTS)
+    ).exclude(status__in=CLOSED_INSTALLMENTS).exclude(agreement__status__in=FINISHED_AGREEMENTS).filter(
+        agreement__cancelled_at__isnull=True)
     collected = [payment for payment, kind in received if kind == 'AUTOPAY_INSTALLMENT']
     return {
         'counts': {status: counts[status] for status in ('ACTIVE', 'SETTING_UP', 'COMPLETED', 'CANCELLED')},

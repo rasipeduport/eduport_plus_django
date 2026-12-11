@@ -40,6 +40,9 @@ def refresh_setup(agreement_id, checkout=None):
     agreement, initial = autopay.lock_installment(initial_id)
     if not agreement.initial_paid_at:
         return
+    from .billing import cancelling
+    if agreement.cancelled_at or cancelling(agreement):
+        return  # AutoPay is cancelled (or being cancelled): the saved card no longer matters.
     if agreement.collection_engine == 'STRIPE_BILLING' and (agreement.stripe_schedule_id or agreement.stripe_subscription_id):
         from .billing import refresh_current_method
         refresh_current_method(agreement)
@@ -175,8 +178,8 @@ def process_event(event, record):
             agreement.initial_paid_at = payment.verified_at
             agreement.save(update_fields=['initial_paid_at'])
             refresh_setup(agreement.pk, obj)
-        elif not agreement.installments.exclude(status='PAID').exists():
-            agreement.status = 'COMPLETED'
+        elif not agreement.cancelled_at and not agreement.installments.exclude(status='PAID').exists():
+            agreement.status = 'COMPLETED'  # A cancelled agreement stays cancelled once paid off.
             agreement.save(update_fields=['status'])
         record.outcome = 'PROCESSED'
     elif payment.status == 'SUCCEEDED':
@@ -268,7 +271,7 @@ def _transport_result(attempt_id, status, error_code='', setup_incomplete=False)
     if status == 'FAILED':
         installment.payment.status = 'FAILED'
         installment.payment.save(update_fields=['status'])
-    if setup_incomplete:
+    if setup_incomplete and not agreement.cancelled_at:
         agreement.setup_status, agreement.status = 'INCOMPLETE', 'SETUP_INCOMPLETE'
         agreement.setup_message = 'The saved payment method needs Admin follow-up.'
         agreement.save(update_fields=['setup_status', 'status', 'setup_message'])

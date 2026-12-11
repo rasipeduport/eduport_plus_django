@@ -43853,6 +43853,146 @@
     "status": 403
    }
   },
+  "student_accounts.cancel_autopay_preview @ admin": {
+   "decision": "AutoPay cancellation hardening (2026-12-11): new read-only route on the existing cancel URL; Admin oversight only, like cancelling.",
+   "note": "GET shows what cancelling would do (unpaid installments, open Stripe invoices) and changes nothing. Non-Admin roles are refused (403); Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "error": "NOT_FOUND",
+    "fields": [
+     "error",
+     "message"
+    ],
+    "message": "No such Autopay agreement.",
+    "records": [],
+    "status": 404
+   }
+  },
+  "student_accounts.cancel_autopay_preview @ anon": {
+   "decision": "AutoPay cancellation hardening (2026-12-11): new read-only route on the existing cancel URL; Admin oversight only, like cancelling.",
+   "note": "GET shows what cancelling would do (unpaid installments, open Stripe invoices) and changes nothing. Non-Admin roles are refused (403); Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "detail": "Authentication credentials were not provided.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
+  "student_accounts.cancel_autopay_preview @ mentor_a": {
+   "decision": "AutoPay cancellation hardening (2026-12-11): new read-only route on the existing cancel URL; Admin oversight only, like cancelling.",
+   "note": "GET shows what cancelling would do (unpaid installments, open Stripe invoices) and changes nothing. Non-Admin roles are refused (403); Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "detail": "You do not have permission to perform this action.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
+  "student_accounts.cancel_autopay_preview @ mentor_b": {
+   "decision": "AutoPay cancellation hardening (2026-12-11): new read-only route on the existing cancel URL; Admin oversight only, like cancelling.",
+   "note": "GET shows what cancelling would do (unpaid installments, open Stripe invoices) and changes nothing. Non-Admin roles are refused (403); Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "detail": "You do not have permission to perform this action.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
+  "student_accounts.cancel_autopay_preview @ parent_a": {
+   "decision": "AutoPay cancellation hardening (2026-12-11): new read-only route on the existing cancel URL; Admin oversight only, like cancelling.",
+   "note": "GET shows what cancelling would do (unpaid installments, open Stripe invoices) and changes nothing. Non-Admin roles are refused (403); Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "detail": "You do not have permission to perform this action.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
+  "student_accounts.cancel_autopay_preview @ su_mentor": {
+   "decision": "AutoPay cancellation hardening (2026-12-11): new read-only route on the existing cancel URL; Admin oversight only, like cancelling.",
+   "note": "GET shows what cancelling would do (unpaid installments, open Stripe invoices) and changes nothing. Non-Admin roles are refused (403); Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "error": "NOT_FOUND",
+    "fields": [
+     "error",
+     "message"
+    ],
+    "message": "No such Autopay agreement.",
+    "records": [],
+    "status": 404
+   }
+  },
+  "student_accounts.cancel_autopay_preview @ su_tutor": {
+   "decision": "AutoPay cancellation hardening (2026-12-11): new read-only route on the existing cancel URL; Admin oversight only, like cancelling.",
+   "note": "GET shows what cancelling would do (unpaid installments, open Stripe invoices) and changes nothing. Non-Admin roles are refused (403); Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "error": "NOT_FOUND",
+    "fields": [
+     "error",
+     "message"
+    ],
+    "message": "No such Autopay agreement.",
+    "records": [],
+    "status": 404
+   }
+  },
+  "student_accounts.cancel_autopay_preview @ superuser": {
+   "decision": "AutoPay cancellation hardening (2026-12-11): new read-only route on the existing cancel URL; Admin oversight only, like cancelling.",
+   "note": "GET shows what cancelling would do (unpaid installments, open Stripe invoices) and changes nothing. Non-Admin roles are refused (403); Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "error": "NOT_FOUND",
+    "fields": [
+     "error",
+     "message"
+    ],
+    "message": "No such Autopay agreement.",
+    "records": [],
+    "status": 404
+   }
+  },
+  "student_accounts.cancel_autopay_preview @ tutor_a": {
+   "decision": "AutoPay cancellation hardening (2026-12-11): new read-only route on the existing cancel URL; Admin oversight only, like cancelling.",
+   "note": "GET shows what cancelling would do (unpaid installments, open Stripe invoices) and changes nothing. Non-Admin roles are refused (403); Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "detail": "You do not have permission to perform this action.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
+  "student_accounts.cancel_autopay_preview @ tutor_b": {
+   "decision": "AutoPay cancellation hardening (2026-12-11): new read-only route on the existing cancel URL; Admin oversight only, like cancelling.",
+   "note": "GET shows what cancelling would do (unpaid installments, open Stripe invoices) and changes nothing. Non-Admin roles are refused (403); Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "detail": "You do not have permission to perform this action.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
+  "student_accounts.cancel_autopay_preview @ unknown": {
+   "decision": "AutoPay cancellation hardening (2026-12-11): new read-only route on the existing cancel URL; Admin oversight only, like cancelling.",
+   "note": "GET shows what cancelling would do (unpaid installments, open Stripe invoices) and changes nothing. Non-Admin roles are refused (403); Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "detail": "You do not have permission to perform this action.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
   "student_accounts.correction @ admin": {
    "decision": "Student financial identity (2026-11-13): new routes; Admin oversight only, except the owning BDE for its enquiry billing contact.",
    "note": "Non-Admin roles are refused (403). Admin and superusers reach the service: 200 for the empty review queue, 404 for the matrix placeholder IDs, SALE_REQUIRED for a billing contact before any sale.",

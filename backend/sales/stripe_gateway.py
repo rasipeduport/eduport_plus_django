@@ -185,7 +185,8 @@ def process_event(event, source='WEBHOOK'):
         process_autopay_event(event, record)
     elif event_type == 'payment_method.detached':
         from .autopay_models import AutopayAgreement
-        for agreement in AutopayAgreement.objects.filter(stripe_payment_method_id=obj.get('id'), livemode=settings.STRIPE_LIVE_MODE):
+        for agreement in AutopayAgreement.objects.filter(stripe_payment_method_id=obj.get('id'), livemode=settings.STRIPE_LIVE_MODE,
+                                                         cancelled_at__isnull=True):
             agreement.setup_status, agreement.status = 'INCOMPLETE', 'SETUP_INCOMPLETE'
             agreement.setup_message = 'The saved payment method was detached. Admin follow-up is required.'
             agreement.save(update_fields=['setup_status', 'status', 'setup_message'])
