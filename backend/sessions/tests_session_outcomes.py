@@ -566,7 +566,7 @@ class NotesDeadlineMigrationTests(TransactionTestCase):
                                          is_staff=True)
         student = Student.objects.create(
             profile=User.objects.create_user(email='nd_stu@eduport.com', password='x', full_name='Nd Stu', role='STUDENT'),
-            student_code='EDPND1', full_name='Nd Stu', tutor=tutor, total_class_quota=10, status=StatusChoices.ACTIVE,
+            student_code='EDPND1', full_name='Nd Stu', tutor=tutor, total_class_quota=10, status=StatusChoices.ACTIVATED,
         )
         return tutor, student
 

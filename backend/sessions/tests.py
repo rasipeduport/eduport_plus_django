@@ -67,7 +67,7 @@ class EduportPlusBackendAPITests(APITestCase):
             tutor=self.tutor,
             total_class_quota=10,
             meet_link='https://meet.google.com/abc-defg-hij',
-            status=StatusChoices.ACTIVE
+            status=StatusChoices.ACTIVATED
         )
 
         # Create some other students to test counts
@@ -84,7 +84,7 @@ class EduportPlusBackendAPITests(APITestCase):
             mentor=self.mentor,
             tutor=self.tutor,
             total_class_quota=5,
-            status=StatusChoices.ACTIVE
+            status=StatusChoices.ACTIVATED
         )
 
         # Base URLs
@@ -494,11 +494,11 @@ class RoleScopingSecurityTests(APITestCase):
 
         self.student_a = Student.objects.create(
             profile=self.user_a, student_code='EDPA', full_name='Stu A',
-            mentor=self.mentor_a, tutor=self.tutor_a, total_class_quota=10, status=StatusChoices.ACTIVE,
+            mentor=self.mentor_a, tutor=self.tutor_a, total_class_quota=10, status=StatusChoices.ACTIVATED,
         )
         self.student_b = Student.objects.create(
             profile=self.user_b, student_code='EDPB', full_name='Stu B',
-            mentor=self.mentor_b, tutor=self.tutor_b, total_class_quota=10, status=StatusChoices.ACTIVE,
+            mentor=self.mentor_b, tutor=self.tutor_b, total_class_quota=10, status=StatusChoices.ACTIVATED,
         )
         self.students_url = reverse('students:student-list')
         self.sessions_url = reverse('sessions:sessions-list-create-update')
@@ -582,7 +582,7 @@ class SessionWritePermissionAndValidationTests(APITestCase):
         self.student_user = User.objects.create_user(email='ps@eduport.com', password='x', full_name='Perm Stu', role='STUDENT')
         self.student = Student.objects.create(
             profile=self.student_user, student_code='EDPP', full_name='Perm Stu',
-            mentor=self.mentor, tutor=self.tutor, total_class_quota=10, status=StatusChoices.ACTIVE,
+            mentor=self.mentor, tutor=self.tutor, total_class_quota=10, status=StatusChoices.ACTIVATED,
         )
         start = timezone.now() + timedelta(days=1)
         self.session = Session.objects.create(
@@ -789,7 +789,7 @@ class SessionLocalTimeSchedulingTests(APITestCase):
         self.student = Student.objects.create(
             profile=User.objects.create_user(email='tz_student@eduport.com', password='x', full_name='Tz Stu', role='STUDENT'),
             student_code='EDPTZ', full_name='Tz Stu', mentor=self.mentor, tutor=self.tutor,
-            total_class_quota=10, status=StatusChoices.ACTIVE,
+            total_class_quota=10, status=StatusChoices.ACTIVATED,
         )
         self.sessions_url = reverse('sessions:sessions-list-create-update')
         self.client.force_authenticate(user=self.mentor)
@@ -892,11 +892,11 @@ class SessionMeetLinkExposureTests(APITestCase):
         self.user_b = User.objects.create_user(email='ml_sb@eduport.com', password='x', full_name='Ml Stu B', role='STUDENT')
         self.student_a = Student.objects.create(
             profile=self.user_a, student_code='MLA', full_name='Ml Stu A', mentor=self.mentor_a, tutor=self.tutor_a,
-            meet_link=self.STUDENT_LINK, status=StatusChoices.ACTIVE,
+            meet_link=self.STUDENT_LINK, status=StatusChoices.ACTIVATED,
         )
         self.student_b = Student.objects.create(
             profile=self.user_b, student_code='MLB', full_name='Ml Stu B', tutor=self.tutor_b,
-            meet_link=self.STUDENT_LINK, status=StatusChoices.ACTIVE,
+            meet_link=self.STUDENT_LINK, status=StatusChoices.ACTIVATED,
         )
         now = timezone.now()
         for student, tutor in ((self.student_a, self.tutor_a), (self.student_b, self.tutor_b)):
@@ -942,7 +942,7 @@ class SessionConflictStatusTests(APITestCase):
         self.student = Student.objects.create(
             profile=User.objects.create_user(email='cs_student@eduport.com', password='x', full_name='Cs Stu', role='STUDENT'),
             student_code='EDPCS', full_name='Cs Stu', mentor=self.mentor, tutor=self.tutor,
-            total_class_quota=10, status=StatusChoices.ACTIVE,
+            total_class_quota=10, status=StatusChoices.ACTIVATED,
         )
         self.sessions_url = reverse('sessions:sessions-list-create-update')
         self.client.force_authenticate(user=self.mentor)
@@ -1036,12 +1036,12 @@ class PostSessionWorkflowTests(APITestCase):
         self.student_user = User.objects.create_user(email='ps_student@eduport.com', password='x', full_name='Ps Stu', role='STUDENT')
         self.student = Student.objects.create(
             profile=self.student_user, student_code='EDPPS1', full_name='Ps Stu',
-            mentor=self.mentor, tutor=self.tutor, total_class_quota=20, status=StatusChoices.ACTIVE,
+            mentor=self.mentor, tutor=self.tutor, total_class_quota=20, status=StatusChoices.ACTIVATED,
         )
         self.other_student = Student.objects.create(
             profile=User.objects.create_user(email='ps_student2@eduport.com', password='x', full_name='Ps Stu Two', role='STUDENT'),
             student_code='EDPPS2', full_name='Ps Stu Two',
-            mentor=self.mentor, tutor=self.other_tutor, total_class_quota=20, status=StatusChoices.ACTIVE,
+            mentor=self.mentor, tutor=self.other_tutor, total_class_quota=20, status=StatusChoices.ACTIVATED,
         )
         self.sessions_url = reverse('sessions:sessions-list-create-update')
         self.next_slot = (timezone.now() + timedelta(days=2)).replace(minute=0, second=0, microsecond=0)
@@ -1490,11 +1490,11 @@ class SessionContentUploadTests(APITestCase):
         self.other_student_user = User.objects.create_user(email='up_student2@eduport.com', password='x', full_name='Up Stu Two', role='STUDENT')
         self.student = Student.objects.create(
             profile=self.student_user, student_code='EDPUP1', full_name='Up Stu',
-            mentor=self.mentor, tutor=self.tutor, total_class_quota=20, status=StatusChoices.ACTIVE,
+            mentor=self.mentor, tutor=self.tutor, total_class_quota=20, status=StatusChoices.ACTIVATED,
         )
         self.other_student = Student.objects.create(
             profile=self.other_student_user, student_code='EDPUP2', full_name='Up Stu Two',
-            mentor=self.other_mentor, tutor=self.other_tutor, total_class_quota=20, status=StatusChoices.ACTIVE,
+            mentor=self.other_mentor, tutor=self.other_tutor, total_class_quota=20, status=StatusChoices.ACTIVATED,
         )
         # Started by its tutor and over: the tutor's notes complete it (there is no deadline).
         start = timezone.now() - timedelta(days=1)
@@ -1834,7 +1834,7 @@ class TutorAvailabilityTests(APITestCase):
         return Student.objects.create(
             profile=User.objects.create_user(email=f'{code.lower()}@eduport.com', password='x', full_name=name, role='STUDENT'),
             student_code=code, full_name=name, mentor=self.mentor, tutor=tutor,
-            total_class_quota=30, status=StatusChoices.ACTIVE,
+            total_class_quota=30, status=StatusChoices.ACTIVATED,
         )
 
     def existing(self, student, start, end, status_value=SessionStatusChoices.SCHEDULED, title='Existing', tutor=None):
@@ -2111,7 +2111,7 @@ class ConcurrentBookingTests(TransactionTestCase):
             self.students.append(Student.objects.create(
                 profile=User.objects.create_user(email=f'cb_s{i}@eduport.com', password='x', full_name=f'Cb Stu {i}', role='STUDENT'),
                 student_code=f'EDPCB{i}', full_name=f'Cb Stu {i}', mentor=self.mentor, tutor=self.tutor,
-                total_class_quota=10, status=StatusChoices.ACTIVE,
+                total_class_quota=10, status=StatusChoices.ACTIVATED,
             ))
         self.sessions_url = reverse('sessions:sessions-list-create-update')
         self.start = (timezone.now() + timedelta(days=5)).replace(hour=14, minute=0, second=0, microsecond=0)

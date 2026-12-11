@@ -63,7 +63,7 @@ class BookingWorld:
         return Student.objects.create(
             profile=User.objects.create_user(email=f'{code.lower()}@eduport.com', password='x', full_name=name, role='STUDENT'),
             student_code=code, full_name=name, mentor=self.mentor, tutor=tutor,
-            total_class_quota=30, status=StatusChoices.ACTIVE,
+            total_class_quota=30, status=StatusChoices.ACTIVATED,
         )
 
     def ist(self, at, days=0):

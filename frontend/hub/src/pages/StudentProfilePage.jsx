@@ -21,6 +21,7 @@ import { DocumentsTab } from '@/components/students/profile/documents-tab';
 import { ActivityTab } from '@/components/students/profile/activity-tab';
 import { NotesTab } from '@/components/students/profile/notes-tab';
 import { TabSkeleton } from '@/components/students/profile/profile-primitives';
+import { Notice } from '@/components/page/states';
 
 // What each tab needs loaded before it can render. The Overview is served by
 // the profile request itself; Documents is assembled from the other tabs'
@@ -78,6 +79,8 @@ export default function StudentProfilePage({ user }) {
 
   const [homeworkSheetId, setHomeworkSheetId] = useState(null);
   const [additionalExamId, setAdditionalExamId] = useState(null);
+  // A header action's confirmation (a status change), until dismissed.
+  const [notice, setNotice] = useState('');
 
   // A student's purchases and payments after enrollment: their mentor's and the administrators'
   // (accounts.create_additional_purchases), for a student enrolled through Eduport Plus payments.
@@ -141,6 +144,7 @@ export default function StudentProfilePage({ user }) {
     setLoading(true);
     setProfile(null);
     setResources(EMPTY_RESOURCES);
+    setNotice('');
     inFlight.current = new Set();
     fetchProfile();
   }, [fetchProfile]);
@@ -182,6 +186,14 @@ export default function StudentProfilePage({ user }) {
     fetchProfile();
   }, [fetchProfile]);
 
+  const handleHeaderChanged = useCallback(
+    (message) => {
+      if (typeof message === 'string' && message) setNotice(message);
+      refresh();
+    },
+    [refresh]
+  );
+
   const documents = useMemo(
     () =>
       collectDocuments({
@@ -219,7 +231,8 @@ export default function StudentProfilePage({ user }) {
 
   return (
     <div className="container mx-auto flex flex-col gap-6 px-4 py-16">
-        <ProfileHeader student={student} user={user} onChanged={refresh} />
+        <ProfileHeader student={student} user={user} onChanged={handleHeaderChanged} />
+        {notice ? <Notice onDismiss={() => setNotice('')}>{notice}</Notice> : null}
 
         <Tabs value={tab} onValueChange={setTab}>
           <TabsList>

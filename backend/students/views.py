@@ -41,7 +41,11 @@ from activity.utils import log_activity
 from accounts.authz import has_app_permission
 from core.permissions import ByMethod, HasAnyAppPermission, HasAppPermission, IsStudentUser
 from core.querysets import STUDENT_VIEW_PERMISSIONS, scope_students
-from core.students import get_account_students, get_usable_students, resolve_selected_student
+from core.students import (
+    access_ended_response_data, account_access_block, get_usable_students,
+    resolve_selected_student,
+)
+from students import lifecycle
 from core.pagination import paginate_queryset
 from core.timezones import is_valid_timezone
 from core.dashboard_dates import (
@@ -166,8 +170,8 @@ class StudentDashboardView(APIView):
         student = resolve_selected_student(request)
         if not student:
             # Distinguish "several usable students, none selected" (pick one)
-            # from "every persona is expired" (access ended) from "no students
-            # yet" (waiting room).
+            # from "every persona is inactive or expired" (access ended) from
+            # "no students yet" (waiting room).
             if get_usable_students(request.user).exists():
                 return Response(
                     {
@@ -176,14 +180,9 @@ class StudentDashboardView(APIView):
                     },
                     status=status.HTTP_409_CONFLICT
                 )
-            if get_account_students(request.user).exists():
-                return Response(
-                    {
-                        "error": "STUDENT_ACCESS_ENDED",
-                        "message": "Your access to Eduport Plus has ended."
-                    },
-                    status=status.HTTP_403_FORBIDDEN
-                )
+            block = account_access_block(request.user)
+            if block:
+                return Response(access_ended_response_data(block), status=status.HTTP_403_FORBIDDEN)
             return Response(
                 {
                     "error": "STUDENT_PROFILE_NOT_FOUND",
@@ -262,16 +261,18 @@ class StudentListView(APIView):
     """
     GET /api/students/ - List students (core.querysets.scope_students):
       view_all_students -> every student; view_mentored_students -> the ones
-      they mentor; view_tutored_students -> the ones they tutor while ACTIVE
-      or INACTIVE. Rows are cut down without view_full_student_record.
+      they mentor; view_tutored_students -> the ones they tutor while Pending,
+      Activated or Inactive. Rows are cut down without view_full_student_record.
       ?assignment=pending narrows them to the current students still missing
       a mentor or a tutor (students.services.pending_assignment); with
       ?page=1&page_size=1 its count is the Admin Hub sidebar's badge beside
       Enrolled Students. Any other value answers 400 INVALID_INPUT.
-    PUT /api/students/ - Update student details (meet link, timezone, status,
-      and the profile fields behind the Hub's "Edit Profile" sheet). Class
-      quota is NOT settable here -- it is synced from the enrolment sheet
-      (students.quota_sync) and a request carrying it is refused.
+    PUT /api/students/ - Update student details (meet link, timezone, and the
+      profile fields behind the Hub's "Edit Profile" sheet). Class quota is NOT
+      settable here -- it is synced from the enrolment sheet
+      (students.quota_sync) -- nor is the account status, which only an
+      administrator changes, through POST /api/students/<id>/status/
+      (StudentStatusView); a request carrying either is refused.
       Needs change_student_details, and the student within the caller's scope.
     """
     permission_classes = [IsAuthenticated, HasAnyAppPermission(
@@ -315,7 +316,21 @@ class StudentListView(APIView):
                 {"error": "INVALID_INPUT", "message": "student id is required."},
                 status=status.HTTP_400_BAD_REQUEST
             )
-            
+
+        # The account status is an administrator's audited action with its own
+        # endpoint (students.lifecycle); refused here before anything is
+        # read or written, so a caller still sending it finds out at once.
+        if "status" in request.data or "status_note" in request.data:
+            return Response(
+                {
+                    "error": "STATUS_READ_ONLY",
+                    "message": "A student's account status is changed through its own status actions "
+                               "(POST /api/students/<id>/status/), not here.",
+                    "fields": [field for field in ("status", "status_note") if field in request.data],
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
         student = Student.objects.filter(id=student_id).first()
         if not student:
             return Response(
@@ -334,7 +349,6 @@ class StudentListView(APIView):
             
         # Capture before-state for activity logging
         before_meet_link = student.meet_link
-        before_status = student.status
         before_timezone = student.timezone
 
         # Update fields if present in request.data
@@ -373,32 +387,6 @@ class StudentListView(APIView):
                     {"error": "INVALID_TIMEZONE", "message": "Unknown time zone."},
                     status=status.HTTP_400_BAD_REQUEST
                 )
-
-        new_status = None
-        if "status" in request.data:
-            raw_status = request.data.get("status")
-            new_status = raw_status.upper() if isinstance(raw_status, str) else None
-            if new_status not in ('ACTIVE', 'INACTIVE', 'EXPIRED'):
-                return Response(
-                    {"error": "INVALID_STATUS", "message": "Invalid student status specified."},
-                    status=status.HTTP_400_BAD_REQUEST
-                )
-            student.status = new_status
-            if new_status == 'ACTIVE':
-                # Clear any prior note when the student is reactivated.
-                student.status_note = None
-            else:
-                note_raw = request.data.get("status_note")
-                note = note_raw.strip() if isinstance(note_raw, str) else ""
-                if not note:
-                    return Response(
-                        {
-                            "error": "STATUS_NOTE_REQUIRED",
-                            "message": "A note is required when marking a student inactive or expired."
-                        },
-                        status=status.HTTP_400_BAD_REQUEST
-                    )
-                student.status_note = note
 
         # Profile details (Edit Profile). Only fields present in the payload
         # are touched; blank text clears the column (null), except the name,
@@ -485,20 +473,6 @@ class StudentListView(APIView):
                 entity_label=student.full_name,
                 student=student,
                 changes={"timezone": {"old": before_timezone, "new": student.timezone}},
-                request=request,
-            )
-
-        if new_status and new_status != before_status:
-            log_activity(
-                action='student.update_status',
-                entity_type='student',
-                entity_id=str(student.id),
-                entity_label=student.full_name,
-                student=student,
-                changes={
-                    "status": {"old": before_status.lower(), "new": student.status.lower()},
-                    "status_note": {"new": student.status_note or ""},
-                },
                 request=request,
             )
 
@@ -748,7 +722,7 @@ def _visible_student(request, pk):
     The student behind a profile URL, or None when this caller may not open
     it. Deliberately the same scope as the students list: a mentor reaches
     their allocated students, a tutor theirs and only while they are
-    active/inactive, whoever may view all students everyone.
+    not expired, whoever may view all students everyone.
     """
     return scope_students(
         Student.objects.select_related('profile', 'mentor', 'tutor'), request.user, request
@@ -789,6 +763,51 @@ class StudentProfileView(APIView):
             "student": redact_student(serialize_student(student), request.user, request),
             "stats": build_profile_stats(student, request.user, request),
             "highlights": profile_highlights(student, request.user, request),
+        }, status=status.HTTP_200_OK)
+
+
+class StudentStatusView(APIView):
+    """
+    POST /api/students/<id>/status/ -- an administrator's status action on a
+    student's account (students.lifecycle): {"action": "activate" |
+    "inactivate" | "expire" | "reactivate" | "restore", "reason": "...",
+    "current_status": the status the action was chosen from}.
+
+    Needs accounts.change_student_status (administrators), and the student
+    within the caller's scope (404 otherwise, as the profile). Refusals:
+    400 INVALID_ACTION / INVALID_INPUT / REASON_REQUIRED / REASON_TOO_LONG,
+    409 TRANSITION_NOT_ALLOWED (not an action for the current status) and
+    STATUS_CHANGED (someone changed it first; both name the status now),
+    503 AUDIT_FAILED (nothing changed). Answers the student's row as the
+    list and profile read it, and a message saying what the change means.
+    """
+    permission_classes = [IsAuthenticated, HasAppPermission('accounts.change_student_status')]
+
+    MESSAGES = {
+        'activate': '{name} is now Activated.',
+        'inactivate': '{name} is now Inactive and cannot sign in to Learn until reactivated.',
+        'expire': '{name} is now Expired and cannot sign in to Learn. Every record is kept, and they can be restored.',
+        'reactivate': '{name} is reactivated and now {status}; they can sign in to Learn again.',
+        'restore': '{name} is restored and now {status}; they can sign in to Learn again.',
+    }
+
+    def post(self, request, pk, *args, **kwargs):
+        if not _visible_student(request, pk):
+            return _not_found()
+        action = request.data.get("action")
+        try:
+            student = lifecycle.change_status(
+                pk, action, request.data.get("reason"), request.data.get("current_status"),
+                actor=request.user, request=request,
+            )
+        except lifecycle.LifecycleRefused as refused:
+            return Response({"error": refused.code, "message": refused.message, **refused.extra},
+                            status=refused.http_status)
+        student = _visible_student(request, pk) or student
+        return Response({
+            "status": "updated",
+            "message": self.MESSAGES[action].format(name=student.full_name, status=student.get_status_display()),
+            "student": redact_student(serialize_student(student), request.user, request),
         }, status=status.HTTP_200_OK)
 
 

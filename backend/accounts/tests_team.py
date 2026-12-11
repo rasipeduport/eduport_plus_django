@@ -459,7 +459,7 @@ class TeamUpdateTests(TeamTestCase):
     def test_a_role_change_waits_for_the_handover(self):
         Student.objects.create(
             profile=self.parent, student_code='TM001', full_name='Kid',
-            mentor=self.mentor, tutor=self.tutor, status=StatusChoices.ACTIVE,
+            mentor=self.mentor, tutor=self.tutor, status=StatusChoices.ACTIVATED,
         )
         response = self.client.patch(member_url(self.mentor), {'role': 'TUTOR'}, format='json')
         self.assert_refused(response, status.HTTP_409_CONFLICT, 'HANDOVER_REQUIRED')
@@ -566,21 +566,24 @@ class TeamStatusTests(TeamTestCase):
         self.assertEqual(session.get(STUDENTS_URL).status_code, status.HTTP_200_OK)
 
     def test_deactivation_waits_for_the_handover(self):
-        Student.objects.create(
-            profile=self.parent, student_code='TS001', full_name='Kid',
-            mentor=self.mentor, tutor=self.tutor, status=StatusChoices.ACTIVE,
-        )
-        # Either assignment counts: the student's mentor and tutor both wait.
-        for account in (self.mentor, self.tutor):
-            with self.subTest(role=account.role):
-                response = self.client.post(member_url(account, 'deactivate/'), {}, format='json')
-                self.assert_refused(response, status.HTTP_409_CONFLICT, 'HANDOVER_REQUIRED')
-                account.refresh_from_db()
-                self.assertTrue(account.is_active)
-                self.assertIsNone(account.deactivated_at)
+        # A Pending student (not signed in yet) waits for the handover as an Activated one does.
+        for code, state in (('TS001', StatusChoices.ACTIVATED), ('TS004', StatusChoices.PENDING)):
+            student = Student.objects.create(
+                profile=self.parent, student_code=code, full_name='Kid',
+                mentor=self.mentor, tutor=self.tutor, status=state,
+            )
+            # Either assignment counts: the student's mentor and tutor both wait.
+            for account in (self.mentor, self.tutor):
+                with self.subTest(role=account.role, status=state):
+                    response = self.client.post(member_url(account, 'deactivate/'), {}, format='json')
+                    self.assert_refused(response, status.HTTP_409_CONFLICT, 'HANDOVER_REQUIRED')
+                    account.refresh_from_db()
+                    self.assertTrue(account.is_active)
+                    self.assertIsNone(account.deactivated_at)
+            student.delete()
 
     def test_inactive_and_expired_assignments_do_not_block_deactivation(self):
-        # The handover guard counts ACTIVE students only (Hub parity).
+        # The handover guard counts Pending and Activated students only (Hub parity).
         for code, state, note in (('TS002', StatusChoices.INACTIVE, 'Paused'), ('TS003', StatusChoices.EXPIRED, 'Left')):
             Student.objects.create(
                 profile=self.parent, student_code=code, full_name=f'Kid {code}',

@@ -227,7 +227,7 @@ class ConcurrentPaymentTests(TransactionTestCase):
         self.tutor = User.objects.create_user(email='cp_tutor@eduport.com', password='x', full_name='Cp Tutor', role='TUTOR')
         student_user = User.objects.create_user(email='cp_stu@eduport.com', password='x', full_name='Cp Stu', role='STUDENT')
         student = Student.objects.create(profile=student_user, student_code='EDPCP1', full_name='Cp Stu', tutor=self.tutor,
-                                         total_class_quota=10, status=StatusChoices.ACTIVE)
+                                         total_class_quota=10, status=StatusChoices.ACTIVATED)
         now = timezone.now().replace(microsecond=0)
         TutorEarningsActivation.objects.update_or_create(id=1, defaults={'activated_at': now - timedelta(days=10)})
         start = now - timedelta(days=1)

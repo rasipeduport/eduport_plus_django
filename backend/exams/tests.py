@@ -60,16 +60,16 @@ class ExamTestBase(APITestCase):
 
         self.student = Student.objects.create(
             profile=self.parent, student_code='EDP1', full_name='Dona', mentor=self.mentor, tutor=self.tutor,
-            total_class_quota=10, meet_link='https://meet.google.com/aaa', status=StatusChoices.ACTIVE,
+            total_class_quota=10, meet_link='https://meet.google.com/aaa', status=StatusChoices.ACTIVATED,
             timezone='Asia/Kolkata',
         )
         self.sibling = Student.objects.create(
             profile=self.parent, student_code='EDP2', full_name='Sib', mentor=self.mentor, tutor=self.tutor,
-            total_class_quota=10, status=StatusChoices.ACTIVE,
+            total_class_quota=10, status=StatusChoices.ACTIVATED,
         )
         self.foreign = Student.objects.create(
             profile=self.other_parent, student_code='EDP3', full_name='Foreign', mentor=self.mentor2, tutor=self.tutor,
-            total_class_quota=10, status=StatusChoices.ACTIVE,
+            total_class_quota=10, status=StatusChoices.ACTIVATED,
         )
         # Chapter sources: one single session, one fully attended series, one open series.
         now = timezone.now()

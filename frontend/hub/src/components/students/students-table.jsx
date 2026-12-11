@@ -1,12 +1,15 @@
 import { useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
 
 import { DataTable } from '@/components/data-table';
+import { FilterSelect } from '@/components/page/list-toolbar';
 import { PERMISSIONS, can } from '@/lib/access';
+import { STUDENT_STATUSES, studentStatus } from '@/lib/student-status';
 import { createColumns } from './columns';
 import { tutorColumns } from './tutor-columns';
-import { ExpiredStudentsSection } from './expired-students-section';
 
 export function StudentsTable({ students, user, onChanged }) {
+  const [searchParams, setSearchParams] = useSearchParams();
   // Without the full record (tutors) the API serves the cut-down row, which
   // the narrow column set matches.
   const fullRecord = can(user, PERMISSIONS.viewFullStudentRecord);
@@ -16,24 +19,54 @@ export function StudentsTable({ students, user, onChanged }) {
     [fullRecord, user, onChanged]
   );
 
-  // Tutors are only served active/inactive students by the API, so there is no
-  // expired bucket to split off for them.
-  const activeStudents = fullRecord ? students.filter((s) => s.status !== 'expired') : students;
-  const expiredStudents = fullRecord ? students.filter((s) => s.status === 'expired') : [];
+  // Tutors are never served expired students, so they are not offered the filter.
+  const statuses = fullRecord ? STUDENT_STATUSES : STUDENT_STATUSES.filter((s) => s.value !== 'expired');
+
+  // ?status= keeps the filter across reloads and the Back button; anything
+  // else in the URL is left alone. All includes expired students.
+  const requested = searchParams.get('status');
+  const status = statuses.some((s) => s.value === requested) ? requested : '';
+
+  const counts = useMemo(() => {
+    const byStatus = {};
+    for (const student of students) {
+      const key = studentStatus(student.status).value;
+      byStatus[key] = (byStatus[key] ?? 0) + 1;
+    }
+    return byStatus;
+  }, [students]);
+
+  const shown = useMemo(
+    () => (status ? students.filter((student) => studentStatus(student.status).value === status) : students),
+    [students, status]
+  );
+
+  const setStatus = (next) => {
+    const params = new URLSearchParams(searchParams);
+    if (next) params.set('status', next);
+    else params.delete('status');
+    setSearchParams(params, { replace: true });
+  };
 
   return (
-    <>
-      {/* No "New Student" action: students are created by enrollment only. */}
-      <DataTable
-        columns={tableColumns}
-        data={activeStudents}
-        filterColumn="full_name"
-        filterPlaceholder="Filter by name..."
-        emptyMessage="No students found."
-        initialSorting={[{ id: 'student_code', desc: false }]}
-        initialColumnPinning={{ right: ['actions'] }}
-      />
-      {fullRecord && <ExpiredStudentsSection columns={tableColumns} data={expiredStudents} />}
-    </>
+    // No "New Student" action: students are created by enrollment only.
+    <DataTable
+      columns={tableColumns}
+      data={shown}
+      filterColumn="full_name"
+      filterPlaceholder="Filter by name..."
+      emptyMessage={status ? `No ${studentStatus(status).label.toLowerCase()} students found.` : 'No students found.'}
+      initialSorting={[{ id: 'student_code', desc: false }]}
+      initialColumnPinning={{ right: ['actions'] }}
+      actions={
+        <FilterSelect
+          label="Filter by status"
+          placeholder={`All (${students.length})`}
+          value={status}
+          onChange={setStatus}
+          options={statuses.map((s) => ({ value: s.value, label: `${s.label} (${counts[s.value] ?? 0})` }))}
+        />
+      }
+    />
   );
 }

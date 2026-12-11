@@ -69,6 +69,18 @@ api.interceptors.response.use(
       return api(config);
     }
 
+    // An admin paused (inactive) or archived (expired) the account while it was
+    // signed in: every request after that is refused, so show why. The sign-in
+    // page says it itself, from the refused sign-in's message.
+    const signingIn = /\/api\/auth\/(learn\/)?login\/?$/.test(config?.url || '');
+    if (
+      response?.data?.error === 'STUDENT_ACCESS_ENDED' &&
+      !signingIn &&
+      window.location.pathname !== '/access-ended'
+    ) {
+      window.location.replace('/access-ended');
+    }
+
     if (response?.data?.error === 'PASSWORD_CHANGE_REQUIRED' && window.location.pathname !== '/change-password') {
       window.location.replace('/change-password');
     }

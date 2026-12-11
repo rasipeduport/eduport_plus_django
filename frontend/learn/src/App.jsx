@@ -30,12 +30,13 @@ export default function App() {
           path="/*"
           element={
             <AuthProvider>
-              {({ user, students, studentProfile, stats, reloadStats, switchStudent, recheck, logout }) => (
+              {({ user, students, studentProfile, stats, accessEnded, reloadStats, switchStudent, recheck, logout }) => (
                 <StudentProvider
                   user={user}
                   students={students}
                   studentProfile={studentProfile}
                   stats={stats}
+                  accessEnded={accessEnded}
                   reloadStats={reloadStats}
                   switchStudent={switchStudent}
                   recheck={recheck}

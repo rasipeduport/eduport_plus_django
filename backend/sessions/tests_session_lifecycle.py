@@ -67,7 +67,7 @@ class SessionLifecycleWorld(APITestCase):
         self.student_user = staff('lc_student@eduport.com', 'Lc Stu', 'STUDENT')
         self.student = Student.objects.create(
             profile=self.student_user, student_code='EDPLC1', full_name='Lc Stu',
-            mentor=self.mentor, tutor=self.tutor, total_class_quota=40, status=StatusChoices.ACTIVE,
+            mentor=self.mentor, tutor=self.tutor, total_class_quota=40, status=StatusChoices.ACTIVATED,
         )
         self.sessions_url = reverse('sessions:sessions-list-create-update')
         self.now = timezone.now().replace(microsecond=0)

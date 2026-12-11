@@ -147,7 +147,7 @@ class RoleScopingFixture(APITestCase):
         # Every role holding no permission. BDE holds its own workspace's.
         self.unknown_accounts = (a['sales_tl'], a['unknown'], a['blank'])
 
-        def student(code, mentor, tutor, status=StatusChoices.ACTIVE):
+        def student(code, mentor, tutor, status=StatusChoices.ACTIVATED):
             return Student.objects.create(
                 profile=a['parent'], student_code=code, full_name=code, mentor=mentor, tutor=tutor,
                 total_class_quota=10, status=status,

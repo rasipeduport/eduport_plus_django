@@ -21,7 +21,7 @@ from core.querysets import EXAM_VIEW_PERMISSIONS, scope_exams
 from sessions.models import Session, SessionStatusChoices
 from sessions.lifecycle import ClassState
 from sessions.services import apply_content_filter, calculate_credits_used, historical_attended_hours, state_q
-from students.models import StatusChoices
+from students.models import CURRENT_STATUSES
 
 
 # Without accounts.view_full_student_record (tutors) a student row carries no
@@ -138,6 +138,9 @@ def serialize_student(student):
         "remarks_for_mentor": student.remarks_for_mentor or "",
         "status": student.status.lower(),
         "status_note": student.status_note or "",
+        # What Reactivate or Restore would return an Inactive or Expired student
+        # to (students.lifecycle): 'pending' or 'activated'; None otherwise.
+        "restores_to": _restores_to(student),
         # Raw value: the scheduling sheet tells "unset" (offer the IST
         # default, say it is unset) apart from an explicit choice.
         "timezone": student.timezone,
@@ -148,6 +151,12 @@ def serialize_student(student):
         "mentor_profile": _profile_brief(student.mentor),
         "tutor_profile": _profile_brief(student.tutor),
     }
+
+
+def _restores_to(student):
+    from students.lifecycle import restore_target
+    from students.models import BLOCKED_STATUSES
+    return restore_target(student).lower() if student.status in BLOCKED_STATUSES else None
 
 
 def redact_student(data, user, request=None):
@@ -168,9 +177,8 @@ def redact_student(data, user, request=None):
     return data
 
 
-# The students the Hub's Enrolled Students list shows as current: every one but
-# the expired, who are listed apart in a section of their own.
-CURRENT_STATUSES = (StatusChoices.ACTIVE, StatusChoices.INACTIVE)
+# CURRENT_STATUSES (students.models): the students still enrolled -- Pending,
+# Activated or Inactive; the Expired are the archive.
 
 
 def pending_assignment(students):

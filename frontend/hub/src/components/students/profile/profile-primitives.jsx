@@ -2,22 +2,22 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { BLOCKED_STATUSES, studentStatus } from '@/lib/student-status';
 import { cn } from '@/lib/utils';
 
 /** Em dash for an empty value, so a sparse card still reads as a table. */
 export const EMPTY = '—';
 
+/** One of the four account statuses (lib/student-status.js), the same everywhere it is shown. */
 export function StudentStatusBadge({ status, note, className }) {
-  const key = (status || 'active').toLowerCase();
-  const variant = key === 'active' ? 'success' : key === 'inactive' ? 'warning' : 'secondary';
-  const label = key.charAt(0).toUpperCase() + key.slice(1);
+  const { value, label, variant } = studentStatus(status);
   const badge = (
     <Badge variant={variant} className={className}>
       {label}
     </Badge>
   );
   // Inactive and expired students carry the reason they were set that way.
-  if (key !== 'active' && note) {
+  if (BLOCKED_STATUSES.has(value) && note) {
     return (
       <Tooltip>
         <TooltipTrigger asChild>

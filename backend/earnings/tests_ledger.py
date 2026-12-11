@@ -544,7 +544,7 @@ class ConcurrentSyncTests(TransactionTestCase):
         self.tutor = User.objects.create_user(email='cs_tutor@eduport.com', password='x', full_name='Cs Tutor', role='TUTOR')
         student_user = User.objects.create_user(email='cs_stu@eduport.com', password='x', full_name='Cs Stu', role='STUDENT')
         student = Student.objects.create(profile=student_user, student_code='EDPCS1', full_name='Cs Stu', tutor=self.tutor,
-                                         total_class_quota=10, status=StatusChoices.ACTIVE)
+                                         total_class_quota=10, status=StatusChoices.ACTIVATED)
         now = timezone.now().replace(microsecond=0)
         TutorEarningsActivation.objects.update_or_create(id=1, defaults={'activated_at': now - timedelta(days=10)})
         for days in (1, 2, 3):

@@ -54,15 +54,15 @@ class HomeworkTestBase(APITestCase):
         self.other_parent = User.objects.create_user(email='other@x.com', password='p', full_name='Other', role='STUDENT')
         self.student = Student.objects.create(
             profile=self.parent, student_code='EDP1', full_name='Dona', mentor=self.mentor, tutor=self.tutor,
-            total_class_quota=10, status=StatusChoices.ACTIVE,
+            total_class_quota=10, status=StatusChoices.ACTIVATED,
         )
         self.sibling = Student.objects.create(
             profile=self.parent, student_code='EDP2', full_name='Sib', mentor=self.mentor, tutor=self.tutor,
-            total_class_quota=10, status=StatusChoices.ACTIVE,
+            total_class_quota=10, status=StatusChoices.ACTIVATED,
         )
         self.foreign = Student.objects.create(
             profile=self.other_parent, student_code='EDP3', full_name='Foreign', mentor=self.mentor2, tutor=self.tutor2,
-            total_class_quota=10, status=StatusChoices.ACTIVE,
+            total_class_quota=10, status=StatusChoices.ACTIVATED,
         )
         now = timezone.now()
         self.session = Session.objects.create(

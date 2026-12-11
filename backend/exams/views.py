@@ -26,7 +26,10 @@ from activity.utils import log_activity
 from accounts.authz import has_app_permission
 from core.permissions import ByMethod, HasAnyAppPermission, HasAppPermission, IsStudentUser, IsStudentUserFor
 from core.querysets import EXAM_VIEW_PERMISSIONS, reaches, scope_exams
-from core.students import get_account_students, get_usable_students, resolve_selected_student
+from core.students import (
+    access_ended_response_data, account_access_block, get_usable_students,
+    resolve_selected_student,
+)
 from core.pagination import paginate_list, paginate_queryset
 from sessions.views import SessionFileDownloadView
 from .models import (
@@ -106,11 +109,9 @@ def _student_persona_error(request):
             {"error": "STUDENT_NOT_SELECTED", "message": "Please select which student you want to view."},
             status=status.HTTP_409_CONFLICT
         )
-    if get_account_students(request.user).exists():
-        return Response(
-            {"error": "STUDENT_ACCESS_ENDED", "message": "Your access to Eduport Plus has ended."},
-            status=status.HTTP_403_FORBIDDEN
-        )
+    block = account_access_block(request.user)
+    if block:
+        return Response(access_ended_response_data(block), status=status.HTTP_403_FORBIDDEN)
     return Response(
         {"error": "STUDENT_PROFILE_NOT_FOUND", "message": "Your profile is waiting to be linked with student records."},
         status=status.HTTP_404_NOT_FOUND

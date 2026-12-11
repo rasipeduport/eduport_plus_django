@@ -99,6 +99,11 @@ MIDDLEWARE = [
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    # Needs request.user: a student account an administrator made Inactive or
+    # Expired reaches nothing but /me, sign-in and sign-out, from its next
+    # request (students.lifecycle). Before the password rule, so such an account
+    # is told its access ended rather than asked for a new password.
+    'accounts.middleware.StudentAccessMiddleware',
     # Needs request.user, so it sits directly after AuthenticationMiddleware:
     # a user holding a temporary password can reach nothing but the
     # password-change flow, in the API and the Django admin alike.

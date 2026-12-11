@@ -5,9 +5,29 @@ from django.conf import settings
 from django.utils import timezone
 
 class StatusChoices(models.TextChoices):
-    ACTIVE = 'ACTIVE', 'Active'
+    """
+    The student account lifecycle (students.lifecycle). Kept apart from the
+    Learn invitation's own status (invitations.Invitation.status), which tracks
+    the login details only.
+    """
+    # Enrolled, with Learn login details, but the first sign-in is not completed yet.
+    PENDING = 'PENDING', 'Pending'
+    # Completed the first sign-in (set their own password), or activated by an administrator.
+    ACTIVATED = 'ACTIVATED', 'Activated'
+    # Paused by an administrator: Learn refuses the student until reactivated.
     INACTIVE = 'INACTIVE', 'Inactive'
+    # Archived by an administrator, a reversible soft deletion: Learn refuses the
+    # student until restored. Every record of theirs is kept.
     EXPIRED = 'EXPIRED', 'Expired'
+
+
+# In good standing: Learn lets them in. What ACTIVE meant before the lifecycle
+# had four statuses (students.0007), and what Reactivate and Restore return to.
+ELIGIBLE_STATUSES = (StatusChoices.PENDING, StatusChoices.ACTIVATED)
+# Set by an administrator; Learn refuses the student (core.students).
+BLOCKED_STATUSES = (StatusChoices.INACTIVE, StatusChoices.EXPIRED)
+# Still enrolled: every status but the Expired archive.
+CURRENT_STATUSES = (*ELIGIBLE_STATUSES, StatusChoices.INACTIVE)
 
 class Student(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -59,16 +79,40 @@ class Student(models.Model):
     status = models.CharField(
         max_length=20,
         choices=StatusChoices.choices,
-        default=StatusChoices.ACTIVE,
+        default=StatusChoices.PENDING,
         db_index=True
     )
+    # The reason given for the current Inactive or Expired status; empty otherwise.
     status_note = models.TextField(blank=True, null=True)
+    # What Reactivate (from Inactive) and Restore (from Expired) return the
+    # student to: the status they had before an administrator blocked them,
+    # Pending or Activated. Set only while blocked (students.lifecycle), so a
+    # student never becomes Activated without completing their first sign-in
+    # or an administrator activating them.
+    restore_status = models.CharField(
+        max_length=20,
+        choices=[(status.value, status.label) for status in ELIGIBLE_STATUSES],
+        blank=True,
+        null=True,
+        editable=False,
+        help_text='The status Reactivate or Restore returns this student to. Set only while Inactive or Expired.',
+    )
 
     class Meta:
         db_table = 'students'
         verbose_name = 'Student'
         verbose_name_plural = 'Students'
         ordering = ['student_code']
+        constraints = [
+            # A write of an unknown status (ACTIVE, from before students.0007) fails loudly.
+            models.CheckConstraint(condition=Q(status__in=StatusChoices.values), name='students_status_known'),
+            models.CheckConstraint(
+                condition=Q(restore_status__isnull=True)
+                | Q(restore_status__in=[status.value for status in ELIGIBLE_STATUSES],
+                    status__in=[status.value for status in BLOCKED_STATUSES]),
+                name='students_restore_status_only_while_blocked',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.full_name} ({self.student_code})"

@@ -236,6 +236,8 @@ const SIGN_IN_REFUSALS = {
   no_password: 'Sign-in refused: no password set',
   student_account: 'Password sign-in refused: student account',
   google_staff_account: 'Google sign-in refused: staff sign in with a username and password',
+  student_inactive: 'Learn sign-in refused: the student account is inactive',
+  student_expired: 'Learn sign-in refused: the student account has expired',
 };
 
 const formatRole = (role) => (typeof role === 'string' ? role.charAt(0) + role.slice(1).toLowerCase() : '—');
@@ -270,8 +272,11 @@ export function describeActivity(row) {
     case 'student.create':
       return 'Added the student';
     case 'student.update_status': {
+      // The student's own first sign-in (students.lifecycle.activate_on_first_sign_in).
+      if (row.context?.action === 'first_sign_in') return 'Account activated by the first sign-in to Learn';
       const s = c.status;
-      const note = c.status_note?.new;
+      // An admin's change records its reason; entries from before that, a status note.
+      const note = c.reason?.new ?? c.status_note?.new;
       const base = s
         ? `Changed status from "${formatValue(s.old)}" to "${formatValue(s.new)}"`
         : 'Updated status';

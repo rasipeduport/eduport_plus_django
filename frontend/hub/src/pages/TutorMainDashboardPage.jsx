@@ -7,6 +7,7 @@ import { ACTIVITY_VIEW, EXAM_VIEW, HOMEWORK_VIEW, PERMISSIONS, SESSION_VIEW, STU
 import { indianToday } from '@/lib/bde-booking-filters';
 import { keepFailed, partsFailedMessage } from '@/lib/refresh-failures';
 import { sessionsToday } from '@/lib/session-day';
+import { BLOCKED_STATUSES, studentStatus } from '@/lib/student-status';
 import {
   AHEAD_ROWS,
   LIST_ROWS,
@@ -34,7 +35,8 @@ import { ErrorState } from '@/components/page/states';
 const ACTIVITY_ROWS = 25;
 const FROM = TUTOR_DASHBOARDS.main;
 const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
-const isActive = (student) => (student.status || 'active').toLowerCase() === 'active';
+// Active: may use Learn, so Pending (not signed in yet) or Activated.
+const isActive = (student) => !BLOCKED_STATUSES.has(studentStatus(student.status).value);
 // Each read's part of the dashboard, as an error names it (the seven booking reads are one part).
 const LABELS = {
   demo: 'your bookings',
