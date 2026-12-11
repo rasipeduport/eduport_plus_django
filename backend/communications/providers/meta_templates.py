@@ -117,16 +117,24 @@ def template_ref(template_key, version, body, provider_ref=None):
     return TemplateRef(name=name, language=language, parameter_format=parameter_format, parameters=tuple(parameters))
 
 
-def parameter_value(name, body, variables):
+def parameter_value(name, body, variables, verbatim=()):
     """
     What fills placeholder ``name`` for a message written from ``body`` with
     ``variables``, as one line of plain text. The time carries its zone when
     the template writes one after it. TemplateMappingError for a value the
     message does not have.
+
+    A name in ``verbatim`` (a temporary password) goes exactly as given: plain
+    text would swap its "_" for a look-alike the student could not type. It
+    must be one unbroken string -- a parameter takes no line breaks or tabs.
     """
     value = variables.get(name)
     if not isinstance(value, str) or not value.strip():
         raise TemplateMappingError(f'No value for {name}.')
+    if name in verbatim:
+        if any(character.isspace() for character in value):
+            raise TemplateMappingError(f'The value of {name} cannot go as it is: it holds spaces or line breaks.')
+        return value
     for prefix in dict.fromkeys(match.group(2) for match in ZONED_TIME.finditer(body)):
         # Once, however many times the template writes the zone after the time.
         if name == f'{prefix}_time':
@@ -134,11 +142,11 @@ def parameter_value(name, body, variables):
     return whatsapp_value(value)
 
 
-def components(ref, body, variables):
+def components(ref, body, variables, verbatim=()):
     """The ``components`` of Meta's template message: the body's parameters, or none for a template with none."""
     if not ref.parameters:
         return []
-    values = [(name, parameter_value(name, body, variables)) for name in ref.parameters]
+    values = [(name, parameter_value(name, body, variables, verbatim)) for name in ref.parameters]
     if ref.parameter_format == NAMED:
         parameters = [{'type': 'text', 'parameter_name': name, 'text': text} for name, text in values]
     else:
@@ -150,7 +158,7 @@ def send_payload(outgoing):
     """The JSON body of Meta's send-message call for ``outgoing`` (providers.base.OutgoingMessage)."""
     ref = template_ref(outgoing.template_key, outgoing.template_version, outgoing.body, outgoing.provider_ref)
     template = {'name': ref.name, 'language': {'code': ref.language}}
-    parts = components(ref, outgoing.body, outgoing.variables)
+    parts = components(ref, outgoing.body, outgoing.variables, outgoing.verbatim)
     if parts:
         template['components'] = parts
     return {

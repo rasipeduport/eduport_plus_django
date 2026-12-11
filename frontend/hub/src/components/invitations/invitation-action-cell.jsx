@@ -1,5 +1,15 @@
 import { useEffect, useState } from 'react';
-import { CopyIcon, EyeIcon, InfoIcon, KeyRoundIcon, MoreHorizontalIcon, RefreshCwIcon, TriangleAlertIcon } from 'lucide-react';
+import {
+  CopyIcon,
+  EyeIcon,
+  InfoIcon,
+  KeyRoundIcon,
+  LinkIcon,
+  MoreHorizontalIcon,
+  RefreshCwIcon,
+  SendIcon,
+  TriangleAlertIcon,
+} from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -10,10 +20,26 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { PERMISSIONS, can } from '@/lib/access';
 import api from '@/lib/api';
+import { SendWhatsAppDialog } from './send-whatsapp-dialog';
+import { WhatsAppIcon } from './whatsapp-icon';
+
+// Where students sign in to Learn, as the Hub is built with it (the link Share Login Link copies).
+const LEARN_URL = import.meta.env.VITE_LEARN_URL || 'http://localhost:3001';
+
+// The ⋯ menu stays anchored to its button (Radix places it, flipping and shifting
+// at the viewport edges, and follows it while the page or table scrolls), kept
+// clear of the Hub's fixed 4rem header (app-header.jsx) and 8px off the other edges.
+const MENU_COLLISION_PADDING = { top: 72, right: 8, bottom: 8, left: 8 };
 
 const errorMessage = (err, fallback) => err.response?.data?.message || err.response?.data?.detail || fallback;
 
@@ -185,11 +211,24 @@ function ReplacePasswordDialog({ kind, invitation, open, onOpenChange, onReplace
 
 /**
  * A Learn account's actions, for whoever may reveal its credentials (view +
- * change invitation, as the API checks). Pending: Reveal Password, and a menu
- * with Regenerate Temporary Password and Copy Login Details. Activated: Reset
- * Password -- and, while the temporary password a reset issued waits for the
- * student to replace it, a menu to reveal or copy it. The student's own
- * password is never readable. Every password is read through the audited
+ * change invitation, as the API checks); nothing for a row with no Learn
+ * account. Send WhatsApp sends the login details on WhatsApp (SendWhatsAppDialog),
+ * and is shown only while the account has fresh temporary credentials to send:
+ * a pending account's first or regenerated password, or the one an
+ * administrator's Reset Password just issued -- never an account on its own
+ * password (backend invitations.whatsapp.has_temporary_password). The menu
+ * holds the rest:
+ *
+ *   Reveal Password      the temporary password, through the audited reveal
+ *   Reset Password       a new temporary password: regenerated while the
+ *                        account is pending, reset once it is activated
+ *   Copy Login Details   username and temporary password to the clipboard
+ *   Share Login Link     the Learn sign-in link to the clipboard (no password)
+ *   Resend Invitation    Send WhatsApp again, warning first when these login
+ *                        details were already sent
+ *
+ * An item that does not apply to the row is shown disabled. The student's own
+ * password is never readable; a temporary one is read through the audited
  * reveal endpoint and kept in memory only while its dialog is open.
  */
 export function InvitationActionCell({ invitation, user, onChanged }) {
@@ -198,6 +237,8 @@ export function InvitationActionCell({ invitation, user, onChanged }) {
   const [shown, setShown] = useState(null);
   // The REPLACEMENTS entry whose confirmation is open.
   const [replacing, setReplacing] = useState(null);
+  // 'send' or 'resend' while the WhatsApp dialog is open.
+  const [whatsapp, setWhatsapp] = useState(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [pending, setPending] = useState(false);
@@ -212,10 +253,11 @@ export function InvitationActionCell({ invitation, user, onChanged }) {
   const canReveal = canManage && invitation.credentials_available;
   const canRegenerate = canManage && invitation.credentials_regenerable;
   const canReset = canManage && invitation.password_resettable;
-  // A dialog stays open even if the row's refreshed state no longer offers its action.
-  if (!canReveal && !canRegenerate && !canReset && !shown && !replacing) return null;
-  // Reset Password takes the button on an activated row, so Reveal moves into the menu.
-  const revealInMenu = canReveal && canReset;
+  // A temporary password the student has not replaced yet; gone once they set their own.
+  const canSendWhatsApp =
+    canManage && invitation.credentials_available && ['PENDING', 'ACCEPTED'].includes(invitation.status);
+  // A dialog stays open even if the refreshed row no longer offers its action.
+  if (!canManage || (!invitation.username && !shown && !replacing && !whatsapp)) return null;
 
   const fetchCredentials = async (purpose) =>
     (await api.post(`/api/invitations/${invitation.id}/credentials/`, purpose ? { purpose } : undefined)).data;
@@ -253,6 +295,17 @@ export function InvitationActionCell({ invitation, user, onChanged }) {
     }
   };
 
+  const shareLoginLink = async () => {
+    setError('');
+    setNotice('');
+    try {
+      await navigator.clipboard.writeText(LEARN_URL);
+      setNotice('Login link copied.');
+    } catch {
+      setError(`Clipboard unavailable. The login link is ${LEARN_URL}`);
+    }
+  };
+
   const showReplaced = async (kind) => {
     const credentials = await fetchCredentials();
     setReplacing(null);
@@ -268,55 +321,66 @@ export function InvitationActionCell({ invitation, user, onChanged }) {
     credentialsTitle = 'New temporary password';
     credentialsNote = REPLACEMENTS[shown.replaced].done;
   }
-  const primaryButton = 'bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary';
+  const name = invitation.student_name || invitation.username;
 
   return (
     <div className="space-y-1">
-      <div className="flex items-center gap-1">
-        {canReset ? (
-          <Button type="button" size="sm" variant="ghost" className={primaryButton} disabled={pending} onClick={() => setReplacing('reset')}>
-            Reset Password
-          </Button>
-        ) : canReveal ? (
-          <Button type="button" size="sm" variant="ghost" className={primaryButton} disabled={pending} onClick={reveal}>
-            Reveal Password
+      {/* Right-aligned, so the ⋯ button keeps the same place whether or not Send WhatsApp shows. */}
+      <div className="flex items-center justify-end gap-2">
+        {canSendWhatsApp ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="border-success/30 bg-success/5 text-success hover:bg-success/10 hover:text-success"
+            disabled={pending}
+            onClick={() => setWhatsapp('send')}
+          >
+            <WhatsAppIcon />
+            Send WhatsApp
           </Button>
         ) : null}
-        {canRegenerate || canReveal ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-8"
-                disabled={pending}
-                aria-label={`More actions for ${invitation.student_name || invitation.username}`}
-              >
-                <MoreHorizontalIcon className="size-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {canRegenerate ? (
-                <DropdownMenuItem onSelect={() => setReplacing('regenerate')}>
-                  <RefreshCwIcon />
-                  Regenerate Temporary Password
-                </DropdownMenuItem>
-              ) : null}
-              {revealInMenu ? (
-                <DropdownMenuItem onSelect={reveal}>
-                  <EyeIcon />
-                  Reveal Password
-                </DropdownMenuItem>
-              ) : null}
-              {canReveal ? (
-                <DropdownMenuItem onSelect={copyLoginDetails}>
-                  <CopyIcon />
-                  Copy Login Details
-                </DropdownMenuItem>
-              ) : null}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ) : null}
+        {/* Not modal: the page and table can still scroll, and the menu moves with its
+            button; once the button is scrolled out of sight the menu hides with it. */}
+        <DropdownMenu modal={false}>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="data-[state=open]:bg-accent size-8"
+              disabled={pending}
+              aria-label={`More actions for ${name}`}
+            >
+              <MoreHorizontalIcon className="size-4" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" collisionPadding={MENU_COLLISION_PADDING} hideWhenDetached>
+            <DropdownMenuItem disabled={!canReveal} onSelect={reveal}>
+              <EyeIcon />
+              Reveal Password
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={!canRegenerate && !canReset}
+              onSelect={() => setReplacing(canReset ? 'reset' : 'regenerate')}
+            >
+              <RefreshCwIcon />
+              Reset Password
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={!canReveal} onSelect={copyLoginDetails}>
+              <CopyIcon />
+              Copy Login Details
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={shareLoginLink}>
+              <LinkIcon />
+              Share Login Link
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => setWhatsapp('resend')}>
+              <SendIcon />
+              Resend Invitation
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
       {error ? (
         <p role="alert" className="text-destructive text-sm">
@@ -340,6 +404,9 @@ export function InvitationActionCell({ invitation, user, onChanged }) {
           onChanged={onChanged}
         />
       ))}
+      {whatsapp ? (
+        <SendWhatsAppDialog invitation={invitation} mode={whatsapp} onClose={() => setWhatsapp(null)} onChanged={onChanged} />
+      ) : null}
       <Dialog open={Boolean(shown)} onOpenChange={(open) => (!open ? setShown(null) : null)}>
         <DialogContent>
           <DialogHeader>

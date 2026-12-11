@@ -544,6 +544,16 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'communications.tasks.purge_communication_events',
         'schedule': crontab(minute='40', hour='3'),
     },
+    # Learn login details on WhatsApp (invitations.whatsapp): every minute the
+    # queued messages an enabled trigger wrote, and the retries that are due,
+    # are sent; stale ones cancelled and stuck sends recovered as unknown. A
+    # tick no worker takes in time expires. Nothing is sent while
+    # COMMUNICATIONS_SENDING_ENABLED is off.
+    'dispatch-invitation-whatsapp': {
+        'task': 'invitations.tasks.dispatch_invitation_messages',
+        'schedule': crontab(minute='*'),
+        'options': {'expires': 55},
+    },
     # Tutor Earnings (earnings.ledger): every 10 minutes the eligible classes
     # with no earning yet are priced and added to the ledger -- each once,
     # ever. A tick no worker takes in time expires; nothing runs while
@@ -652,5 +662,8 @@ COMMUNICATIONS_INTERAKT_TEMPLATE_NAMES = {
     for key in (
         'DEMO_ACKNOWLEDGEMENT', 'DEMO_CONFIRMED', 'DEMO_AFTER_ACTIVITY',
         'DIAGNOSTIC_ACKNOWLEDGEMENT', 'DIAGNOSTIC_CONFIRMED', 'DIAGNOSTIC_AFTER_ACTIVITY',
+        # The Learn login details (invitations.whatsapp), version 1 of each template. Optional: while one
+        # is unset only that template is refused (the Invitations page says so); booking messages still go.
+        'STUDENT_INVITATION', 'STUDENT_PASSWORD_RESET',
     )
 }

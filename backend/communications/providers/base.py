@@ -48,6 +48,9 @@ class OutgoingMessage:
     # its version number: what a provider that sends approved templates maps the values onto.
     body: str = ''
     template_version: int = 1
+    # Placeholder names whose values go to the provider exactly as given -- a Learn temporary password --
+    # never re-written as plain text (formatting.whatsapp_value would turn its "_" into a look-alike).
+    verbatim: tuple = ()
 
 
 @dataclass(frozen=True)
