@@ -2,10 +2,13 @@
 The parent message templates as the PRD gives them: version 1 of each, the
 wording of the Eduport Plus Demo & Diagnostic Management PRD, section 3.11.1
 (Demo) and 3.11.2 (Diagnostic), character for character -- its curly and
-straight apostrophes, emoji, blank lines and **bold** included. The one
-change, by the Phase 2 decisions: the Diagnostic confirmed message's link is
+straight apostrophes, emoji, blank lines and **bold** included. The changes:
+by the Phase 2 decisions, the Diagnostic confirmed message's link is
 {{meeting_link}}, the booking's tutor Meet link, as Diagnostic tests are
-taught over Google Meet too (the PRD wrote {{diagnostic_link}}). Message 4 of
+taught over Google Meet too (the PRD wrote {{diagnostic_link}}); and, for the
+approved Interakt templates (11 Dec 2026), every message is signed **Eduport
+Plus** alone, without the BDE's name -- the BDE's number stays in the two
+confirmed messages. Message 4 of
 each type has no template: it is a call for the BDE, with no text for the
 parent -- so the PRD's ten messages are eight templates.
 
@@ -20,7 +23,7 @@ from django.db import connections
 TEACHER = '\U0001F469\u200D\U0001F3EB'  # woman teacher (a joined emoji sequence)
 PENCIL = '\u270F\uFE0F'  # pencil, emoji presentation
 
-SIGNATURE = '**{{bde_name}}**\n\n**Eduport Plus**'
+SIGNATURE = '**Eduport Plus**'
 
 TEMPLATES = [
     ('DEMO_ACKNOWLEDGEMENT', 'DEMO', 'ACKNOWLEDGEMENT', 'Demo – Initial acknowledgement', (

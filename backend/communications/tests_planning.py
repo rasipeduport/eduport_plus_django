@@ -131,13 +131,11 @@ class NewBookingTests(CommunicationTestCase):
                 prefix = booking_type.lower()
                 expected = (prd_text(f'{booking_type}_ACKNOWLEDGEMENT')
                             .replace(f'{{{{{prefix}_date}}}}', 'Wed, 28 Oct 2026')
-                            .replace(f'{{{{{prefix}_time}}}}', '7:30 PM')
-                            .replace('{{bde_name}}', 'Bde Anil'))
+                            .replace(f'{{{{{prefix}_time}}}}', '7:30 PM'))
                 self.assertEqual((ack.status, ack.body), (MessageStatus.PENDING, expected))
                 self.assertEqual(ack.recipient_phone, booking.lead.phone_key)
                 self.assertEqual(ack.template_version.version, 1)
-                self.assertEqual(ack.variables, {f'{prefix}_date': 'Wed, 28 Oct 2026', f'{prefix}_time': '7:30 PM',
-                                                 'bde_name': 'Bde Anil'})
+                self.assertEqual(ack.variables, {f'{prefix}_date': 'Wed, 28 Oct 2026', f'{prefix}_time': '7:30 PM'})
                 self.assertEqual((ack.scheduled_for, ack.send_before), (NOW, booking.slot.starts_at))
                 # Written, not sent: no channel, no attempt, no sent time.
                 self.assertEqual((ack.channel, ack.sent_at, ack.attempt_count), ('', None, 0))
@@ -148,15 +146,17 @@ class NewBookingTests(CommunicationTestCase):
         confirmed = self.messages(booking)['DEMO_CONFIRMED']
         self.assertEqual((confirmed.status, confirmed.body, confirmed.template_version), (MessageStatus.WAITING, '', None))
 
-    def test_an_unowned_leads_acknowledgement_waits_without_a_central_contact(self):
-        ack = self.messages(self.book(owned=False))['DEMO_ACKNOWLEDGEMENT']
-        self.assertEqual((ack.status, ack.body), (MessageStatus.WAITING, ''))
-
-    @override_settings(COMMUNICATIONS_FALLBACK_SENDER_NAME='Eduport Plus Team', COMMUNICATIONS_FALLBACK_SENDER_PHONE='+91 80000 00000')
-    def test_an_unowned_lead_signs_with_the_central_contact(self):
+    def test_an_unowned_leads_acknowledgement_needs_no_central_contact(self):
+        # It carries no sender's details: it is signed by Eduport Plus alone.
         ack = self.messages(self.book(owned=False))['DEMO_ACKNOWLEDGEMENT']
         self.assertEqual(ack.status, MessageStatus.PENDING)
-        self.assertTrue(ack.body.endswith('**Eduport Plus Team**\n\n**Eduport Plus**'))
+        self.assertTrue(ack.body.endswith('\n\n**Eduport Plus**'))
+
+    @override_settings(COMMUNICATIONS_FALLBACK_SENDER_NAME='Eduport Plus Team', COMMUNICATIONS_FALLBACK_SENDER_PHONE='+91 80000 00000')
+    def test_an_unowned_leads_messages_never_carry_the_central_name(self):
+        ack = self.messages(self.book(owned=False))['DEMO_ACKNOWLEDGEMENT']
+        self.assertEqual(ack.status, MessageStatus.PENDING)
+        self.assertNotIn('Eduport Plus Team', ack.body)
 
     def test_a_repeated_submission_plans_nothing_more(self):
         values = dict(student='Riya', phone='0507700001', ref=self.links[DEMO].token)
@@ -261,7 +261,7 @@ class CompletionTests(CommunicationTestCase):
                 key = f'{booking_type}_AFTER_ACTIVITY'
                 after = self.messages(booking)[key]
                 self.assertEqual(after.status, MessageStatus.PENDING)
-                self.assertEqual(after.body, prd_text(key).replace('{{bde_name}}', 'Bde Anil'))
+                self.assertEqual(after.body, prd_text(key))
                 task = self.tasks(booking)[Step.AFTER_ACTIVITY]
                 self.assertEqual((task.active_from, task.due_at), (at, at + 3 * HOUR))
                 # It goes within 24 hours of completion or not at all.

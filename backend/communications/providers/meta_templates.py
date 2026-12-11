@@ -17,7 +17,7 @@ placeholders of the body in the order they first appear. Any of it can be set
 for a version in its ``provider_refs["meta"]``::
 
     {"name": "demo_acknowledgement", "language": "en_GB",
-     "parameter_format": "positional", "parameters": ["demo_date", "demo_time", "bde_name"]}
+     "parameter_format": "positional", "parameters": ["demo_date", "demo_time"]}
 
 Parameters go by name ("named", the default: Meta checks each against the
 template, so a date can never land where a time belongs) or by position.
@@ -62,7 +62,6 @@ SAMPLE_VALUES = {
     'student_name': 'Aarav',
     'tutor_name': 'Anita',
     'meeting_link': 'https://meet.google.com/abc-defg-hij',
-    'bde_name': 'Rahul',
     'bde_phone': '+919876543210',
 }
 
