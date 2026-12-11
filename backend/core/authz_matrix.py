@@ -632,6 +632,10 @@ SCENARIOS = [
     # Reset Password (an activated account): the same audience.
     Scenario('invitations.credentials.reset', 'post', '/api/invitations/{inv_pending}/credentials/reset/',
              {'last_password_reset_at': None}),
+    # Learn login details on WhatsApp (invitations.whatsapp): preview and send, for the same audience.
+    Scenario('invitations.whatsapp.preview', 'get', '/api/invitations/{inv_pending}/whatsapp/'),
+    Scenario('invitations.whatsapp.send', 'post', '/api/invitations/{inv_pending}/whatsapp/',
+             {'resend': False, 'template_version': 1}),
     Scenario('invitations.list', 'get', '/api/invitations/'),
     Scenario('invitations.list.alias', 'get', '/api/invitations/create-student-invitation/'),
     Scenario('invitations.create.student', 'post', '/api/invitations/', lambda w: {

@@ -7,6 +7,7 @@ from django.contrib.auth import get_user_model
 from django.utils.dateparse import parse_datetime
 from core.permissions import ByMethod, HasAppPermission
 from activity.utils import log_activity
+from . import whatsapp
 from .credentials import regenerable, regenerate_credentials, resettable
 from .models import Invitation
 from students.models import Student
@@ -26,7 +27,7 @@ MANUAL_INVITATIONS_RETIRED = {
 }
 
 
-def invitation_data(inv):
+def invitation_data(inv, whatsapp_summary=None):
     student = inv.student
     # A historical row names its student by code until the command-line
     # transition (issue_learn_credentials) links it, without re-enrolling or
@@ -46,6 +47,8 @@ def invitation_data(inv):
         'created_at': inv.created_at, 'extra_data': inv.extra_data,
         'invited_by': str(inv.invited_by_id) if inv.invited_by_id else None,
         'invited_by_profile': {'id': str(inv.invited_by_id), 'full_name': inv.invited_by.full_name, 'email': inv.invited_by.email} if inv.invited_by_id else None,
+        # Where its login details stand on WhatsApp (invitations.whatsapp.summary): never a number or text.
+        'whatsapp': whatsapp_summary,
     }
 
 
@@ -58,8 +61,9 @@ class CreateInvitationView(APIView):
     )]
 
     def get(self, request):
-        return Response([invitation_data(inv) for inv in Invitation.objects.select_related(
-            'student', 'account', 'invited_by').all()])
+        invitations = list(Invitation.objects.select_related('student', 'account', 'invited_by').all())
+        summaries = whatsapp.summaries(invitations)
+        return Response([invitation_data(inv, summaries[inv.pk]) for inv in invitations])
 
     def post(self, request):
         return Response(MANUAL_INVITATIONS_RETIRED, status=status.HTTP_410_GONE)
@@ -170,3 +174,52 @@ class InvitationResetPasswordView(ReplacePasswordView):
     refusal = {'error': 'ACCOUNT_NOT_ACTIVATED', 'message': 'This account is not activated yet. Regenerate its temporary password instead.'}
     changed = 'This password was reset moments ago. Reveal the temporary password instead of resetting it again.'
     action, done = 'invitation.password_reset', 'reset'
+
+
+class InvitationWhatsAppView(APIView):
+    """
+    The Learn login details on WhatsApp (invitations.whatsapp), for the
+    audience of reveal: view + change invitation (the Admin role group).
+
+    GET  the preview of Send WhatsApp: the configured template filled for the
+         student with the password masked, the number it goes to, why it cannot
+         be sent (``problem``) and whether it would send the same login details
+         a second time (``duplicate``). Reads no password.
+    POST {"resend": bool, "template_version": int|null}: write and send it now.
+         ``resend`` must be true to send login details already sent (or maybe
+         sent); ``template_version`` is the version the preview showed, so a
+         template edited since is refused rather than sent unseen. 409 with
+         the problem's code when it cannot go -- nothing is written then --
+         else 200 with the outcome (SENT, RETRYING, FAILED, UNKNOWN ...) and
+         the row's new WhatsApp summary. The password is never in an answer.
+    """
+    permission_classes = [IsAuthenticated, HasAppPermission('accounts.view_invitations'),
+                          HasAppPermission('accounts.change_invitation')]
+
+    def get(self, request, pk):
+        inv = Invitation.objects.select_related('student', 'account').filter(pk=pk).first()
+        if not inv or not inv.account_id:
+            return Response({'error': 'CREDENTIALS_UNAVAILABLE', 'message': whatsapp.NO_ACCOUNT.message}, status=404)
+        return Response(whatsapp.preview(inv))
+
+    def post(self, request, pk):
+        data = request.data if isinstance(request.data, dict) else {}
+        resend = data.get('resend', False)
+        version = data.get('template_version')
+        if not isinstance(resend, bool) or (version is not None and (type(version) is not int or version < 1)):
+            return Response({'error': 'INVALID_INPUT', 'message': 'resend must be true or false and template_version '
+                                                                  'the version the preview showed.'}, status=400)
+        try:
+            message, report = whatsapp.send_manual(pk, request.user, resend=resend, template_version=version,
+                                                   request=request)
+        except whatsapp.Refused as refused:
+            return Response({'error': refused.problem.code, 'message': refused.problem.message},
+                            status=refused.problem.status)
+        inv = Invitation.objects.select_related('student', 'account').get(pk=pk)
+        return Response({
+            'outcome': report.outcome,
+            'message': report.detail or whatsapp.OUTCOME_TEXT.get(report.outcome, ''),
+            'message_id': str(message.pk),
+            'status': message.status,
+            'whatsapp': whatsapp.summary(inv, list(inv.whatsapp_messages.all())),
+        })

@@ -270,6 +270,63 @@ Our Academic Counsellor will be reaching out to you shortly to guide you further
 *Eduport Plus*
 ```
 
+## Learn login details (Invitations page)
+
+The Invitations page sends a student's Learn login details on WhatsApp through the same provider, safety switch and allow-list as the booking messages (`invitations.whatsapp`). An administrator sends them from a row's **Send WhatsApp**. Three automatic triggers can also send them: invitation created at enrollment, temporary password regenerated, and password reset.
+
+Two templates are used. Neither is required for booking messages: while one is unset, only its messages are refused, with `TEMPLATE_NOT_APPROVED`, and the Send WhatsApp preview names the missing setting.
+
+| Internal template | Interakt code name setting | Variables in order | Used for |
+|---|---|---|---|
+| `STUDENT_INVITATION` | `COMMUNICATIONS_INTERAKT_TEMPLATE_STUDENT_INVITATION` | `{{1}}` student name, `{{2}}` Learn URL, `{{3}}` username, `{{4}}` temporary password | Send WhatsApp on a pending account; the Invitation created and Temporary password regenerated triggers |
+| `STUDENT_PASSWORD_RESET` | `COMMUNICATIONS_INTERAKT_TEMPLATE_STUDENT_PASSWORD_RESET` | same as above | Send WhatsApp on an activated account after a reset; the Password reset trigger |
+
+Where each value comes from:
+
+- **Student name:** the student record.
+- **Learn URL:** the backend's `LEARN_URL` setting.
+- **Username and temporary password:** the account's sealed temporary credentials, read at send time through the same decryption the Reveal Password action uses. The password is never stored with the message, never logged and never shown in the preview, which masks it.
+
+The Learn URL, username and password are sent exactly as they are. No formatting characters are replaced, so a password containing `_` or `*` still works. A value with whitespace is refused rather than sent altered.
+
+**Editing the wording.** The templates and the triggers are configured in Django admin under *Invitations*. The wording can use `{{student_name}}`, `{{student_code}}`, `{{username}}`, `{{temporary_password}}` and `{{learn_url}}`, and it is checked when saved. Saving new wording raises the template's version. The new version must name its Interakt template in `provider_refs`, for example `{"interakt": {"name": "student_invitation_v2"}}`, or it is refused, the same rule as the booking templates.
+
+**Triggers** are all off until an administrator switches them on in Django admin. "Invitation created" only sends for an enrollment, never for a legacy import. Each event sends at most once for each issued password, so a retried event does not send twice. A message queued for a password that has since been replaced, or for an account that has since been activated, is cancelled rather than sent. The Celery beat task `invitations.tasks.dispatch_invitation_messages` runs every minute. It sends queued messages and retries refused ones after 1, 5 and 15 minutes, 4 attempts in all. An `OUTCOME_UNKNOWN` message is never sent again automatically.
+
+**Before enabling: Meta's rules.** The message contains a password. Confirm with Interakt that Meta approves a Utility template carrying login credentials. Meta may require the Authentication category or refuse it.
+
+### Template text to create in Interakt
+
+#### student_invitation
+
+```text
+Hi {{1}},
+
+Welcome to Eduport Plus!
+
+Your Learn account is ready.
+
+Learn URL: {{2}}
+Username: {{3}}
+Temporary Password: {{4}}
+
+Please log in and change your password after your first login.
+```
+
+#### student_password_reset
+
+```text
+Hi {{1}},
+
+Your Eduport Plus Learn password has been reset.
+
+Learn URL: {{2}}
+Username: {{3}}
+Temporary Password: {{4}}
+
+Please log in and choose a new password when asked.
+```
+
 ## Prerequisites before any live send
 
 None of these can be checked from the code. Each needs the Interakt account owner.
