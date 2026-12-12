@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { CircleAlertIcon, CircleCheckIcon, InfoIcon, TriangleAlertIcon } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
@@ -38,14 +38,15 @@ function Notice({ tone, children, role = 'status' }) {
 /**
  * Send WhatsApp / Resend Invitation (`mode`, 'send' or 'resend'): the Learn
  * login details on WhatsApp (backend invitations.whatsapp). Mounted only while
- * open. It reads the preview first -- the configured template filled for the
- * student with the password masked, the number it goes to, and why it cannot
- * go or would send the same details again -- then sends on confirmation, with
- * the template version shown so a template changed meanwhile is refused, and
- * says how the send went. Login details already sent (or maybe sent) go again
- * only from here, after that warning. The password is never read or shown:
- * the server fills it in as it hands the message to WhatsApp. `onChanged`
- * reads the list again after a send.
+ * open. Kept to the student, the number it goes to and the message as it will
+ * read (the server's preview, password masked), with a notice only when
+ * something stops the send -- sending switched off, a number not allowed -- or
+ * when the same details would go again. It sends on confirmation against the
+ * previewed template version (not shown), so a template changed meanwhile is
+ * refused, and says how the send went. Login details already sent (or maybe
+ * sent) go again only from here, after that warning. The password is never
+ * read or shown: the server fills it in as it hands the message to WhatsApp.
+ * `onChanged` reads the list again after a send.
  */
 export function SendWhatsAppDialog({ invitation, mode, onClose, onChanged }) {
   const [preview, setPreview] = useState(null);
@@ -53,6 +54,7 @@ export function SendWhatsAppDialog({ invitation, mode, onClose, onChanged }) {
   const [sendError, setSendError] = useState('');
   const [result, setResult] = useState(null);
   const [pending, setPending] = useState(false);
+  const previewHeading = useId();
 
   useEffect(() => {
     let current = true;
@@ -95,14 +97,15 @@ export function SendWhatsAppDialog({ invitation, mode, onClose, onChanged }) {
         if (!next && !pending) onClose();
       }}
     >
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
+      {/* A column whose message preview takes the room left, so Cancel and Send stay in view on a short screen. */}
+      <DialogContent className="flex flex-col sm:max-w-lg">
+        <DialogHeader className="text-left">
           <DialogTitle className="flex items-center gap-2">
             <WhatsAppIcon className="text-success size-5" />
             {title}
           </DialogTitle>
-          <DialogDescription>
-            Send the Learn login details of {invitation.student_name} ({invitation.student_code}) on WhatsApp.
+          <DialogDescription className="break-words">
+            {[invitation.student_name, invitation.student_code].filter(Boolean).join(' · ')}
           </DialogDescription>
         </DialogHeader>
 
@@ -118,25 +121,25 @@ export function SendWhatsAppDialog({ invitation, mode, onClose, onChanged }) {
         ) : null}
 
         {preview ? (
-          <div className="min-w-0 space-y-3">
-            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-              <dt className="text-muted-foreground">To</dt>
-              <dd className="min-w-0 break-words">{preview.recipient || 'No mobile number'}</dd>
-              <dt className="text-muted-foreground">Template</dt>
-              <dd className="min-w-0 break-words">
-                {preview.template ? `${preview.template.name} (v${preview.template.version})` : 'None configured'}
-              </dd>
+          <div className="flex min-h-0 min-w-0 flex-col gap-4">
+            <dl className="flex min-w-0 items-baseline gap-3 text-sm">
+              <dt className="text-muted-foreground shrink-0">To</dt>
+              <dd className="min-w-0 font-medium break-words tabular-nums">{preview.recipient || 'No mobile number'}</dd>
             </dl>
             {preview.preview ? (
-              <div className="border-success/20 bg-success/5 rounded-lg border p-3">
-                <p className="text-muted-foreground mb-2 text-xs font-medium">Message preview</p>
-                <pre className="font-sans text-sm break-words whitespace-pre-wrap">{preview.preview}</pre>
-              </div>
+              <section aria-labelledby={previewHeading} className="flex min-h-0 min-w-0 flex-col gap-1.5">
+                <h3 id={previewHeading} className="text-muted-foreground text-xs font-medium">
+                  Message Preview
+                </h3>
+                <pre
+                  tabIndex={0}
+                  aria-labelledby={previewHeading}
+                  className="border-success/20 bg-success/5 min-h-24 overflow-y-auto rounded-lg border p-3 font-sans text-sm break-words whitespace-pre-wrap"
+                >
+                  {preview.preview}
+                </pre>
+              </section>
             ) : null}
-            <p className="text-muted-foreground text-xs">
-              The temporary password is filled in when the message is sent. It is never shown here or stored with the
-              message.
-            </p>
             {preview.problem ? (
               <Notice tone="error" role="alert">
                 {preview.problem.message}

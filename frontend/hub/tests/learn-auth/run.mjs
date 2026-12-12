@@ -409,14 +409,20 @@ test('A Reset Password brings Send WhatsApp back; the student setting their own 
   await open('invitations-page', { user: admin });
   assert.ok(text().includes('Enrolled Student')); assert.ok(!button('Send WhatsApp'), 'the temporary password was used');
 });
-test('Send WhatsApp previews the configured template (password masked), then sends on confirmation and reads the list again', async () => {
+test('Send WhatsApp shows the student, the number and the message (password masked), then sends on confirmation and reads the list again', async () => {
   let changed = 0;
   whatsappServer(previewOf());
   await open('invitations', { data: [invitation], user: admin, onChanged: () => { changed++; } });
   await click(button('Send WhatsApp'));
   assert.deepEqual(globalThis.__salesApi.calls.map(e => `${e.method} ${e.url}`), ['GET /api/invitations/invite/whatsapp/'], 'only the preview is read');
-  for (const expected of ['Send WhatsApp', '+971501234567', 'Learn invitation (v3)', 'Hi Enrolled Student,', 'Username: edp12345', `Temporary Password: ${MASK}`,
-    'The temporary password is filled in when the message is sent.']) assert.ok(dialogText().includes(expected), expected);
+  for (const expected of ['Send WhatsApp', 'Enrolled Student · EDP12345', 'To', '+971501234567', 'Message Preview', 'Hi Enrolled Student,',
+    'Username: edp12345', `Temporary Password: ${MASK}`]) assert.ok(dialogText().includes(expected), expected);
+  // Nothing else: no template name or version, no explanations.
+  for (const gone of ['Learn invitation', '(v3)', 'Template', 'filled in when the message is sent', 'Send the Learn login details'])
+    assert.ok(!dialogText().includes(gone), gone);
+  assert.equal(dialogText().split(MASK).length - 1, 1, 'the masked password appears in the preview only');
+  assert.deepEqual([...document.querySelectorAll('[role="dialog"] button')].map(el => el.textContent.trim()).filter(Boolean),
+    ['Cancel', 'Send WhatsApp', 'Close'], 'Cancel, Send WhatsApp and the dialog\'s own close button');
   assert.equal(changed, 0);
   await click(dialogButton('Send WhatsApp'));
   assert.deepEqual(posts(), ['/api/invitations/invite/whatsapp/']);
@@ -427,6 +433,20 @@ test('Send WhatsApp previews the configured template (password masked), then sen
   assert.equal(localStorage.length, 0); assert.equal(sessionStorage.length, 0);
   await click(dialogButton('Close'));
   assert.equal(document.querySelectorAll('[role="dialog"]').length, 0);
+});
+test('The sending-switched-off notice shows only while WhatsApp sending is off', async () => {
+  const off = { code: 'SENDING_DISABLED', message: 'WhatsApp sending is switched off (COMMUNICATIONS_SENDING_ENABLED).' };
+  whatsappServer(previewOf({ problem: off })); await open('invitations', { data: [invitation], user: admin });
+  await click(button('Send WhatsApp'));
+  assert.ok(dialogText().includes('WhatsApp sending is switched off'));
+  assert.ok(dialogText().includes('Hi Enrolled Student,'), 'the message is still previewed');
+  assert.ok(dialogButton('Send WhatsApp').disabled);
+  await cleanup(); cleanup = null;
+  whatsappServer(previewOf()); await open('invitations', { data: [invitation], user: admin });
+  await click(button('Send WhatsApp'));
+  assert.ok(!dialogText().includes('switched off'));
+  assert.equal(document.querySelectorAll('[role="dialog"] [role="alert"]').length, 0, 'no notice at all while sending is on');
+  assert.ok(!dialogButton('Send WhatsApp').disabled);
 });
 test('Cancel closes the WhatsApp preview without sending', async () => {
   whatsappServer(previewOf()); await open('invitations', { data: [invitation], user: admin });
@@ -520,7 +540,7 @@ test('Search and the invitation status filter, applied together from the URL; an
   serve(() => ({})); await open('invitations', { data, user: admin });
   assert.ok(document.querySelector('input[aria-label="Search invitations"]'));
   assert.deepEqual([...document.querySelectorAll('[role="combobox"]')].map(el => el.getAttribute('aria-label')),
-    ['Filter by invitation status', 'Filter by student status', 'Rows per page']);
+    ['Filter by invitation status', 'Rows per page']);
   assert.ok(!text().includes('WhatsApp status'));
   await cleanup(); cleanup = null;
   await open('invitations', { data, user: admin }, '/invitations?status=ACCEPTED');
