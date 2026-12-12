@@ -1,7 +1,7 @@
 from django.urls import path
 from .autopay_views import AutopayScheduleView, BeginAutopayView, RestartInitialCheckoutView, ParentAutopayActionView
-from .account_views import (BillingContactView, CancelAutopayView, IdentityCorrectionView, ResolveReviewView, SalesDashboardView,
-                            StripeReviewView)
+from .account_views import (BillingContactView, CancelAutopayView, ConvertAutopayView, IdentityCorrectionView, ResolveReviewView,
+                            SalesDashboardView, StripeReviewView)
 from .additional_hours_views import (AdditionalHoursClosingView, AdditionalHoursEligibilityView, AdditionalHoursPaymentsView,
                                      AdditionalHoursPaymentVoidView, AdditionalHoursProofView, AdditionalHoursRegisterView,
                                      AdditionalHoursStripeExpireView, AdditionalHoursStripeLinksView, AdditionalHoursView,
@@ -41,6 +41,7 @@ urlpatterns = [
     path('enquiries/<uuid:pk>/sale/billing-contact/', BillingContactView.as_view(), name='billing_contact'),
     path('accounts/<uuid:pk>/identity-correction/', IdentityCorrectionView.as_view(), name='identity_correction'),
     path('autopay/<uuid:pk>/cancel/', CancelAutopayView.as_view(), name='cancel_autopay'),
+    path('autopay/<uuid:pk>/convert/', ConvertAutopayView.as_view(), name='convert_autopay'),
     path('stripe-review/', StripeReviewView.as_view(), name='stripe_review'),
     path('stripe-review/<uuid:pk>/resolve/', ResolveReviewView.as_view(), name='resolve_stripe_review'),
     # Sales and collections across every student, for administrators.

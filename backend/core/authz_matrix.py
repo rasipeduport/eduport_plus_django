@@ -866,12 +866,15 @@ SCENARIOS += [
 
 
 # Student financial identity: billing contact (BDE/Admin), audited identity
-# correction, Autopay cancellation and the Stripe review queue (Admin only).
+# correction, Autopay cancellation or conversion and the Stripe review queue (Admin only).
 SCENARIOS += [
     Scenario('student_accounts.billing_contact', 'put', '/api/sales/enquiries/{lead_a}/sale/billing-contact/', {'email': 'billing@matrix.test'}),
     Scenario('student_accounts.correction', 'post', '/api/sales/accounts/{stu_a}/identity-correction/',
              {'student_name': 'Matrix Child', 'reason': 'Matrix identity correction reason.'}),
     Scenario('student_accounts.cancel_autopay', 'post', '/api/sales/autopay/{stu_a}/cancel/', {'reason': 'Matrix cancellation reason.'}),
+    Scenario('student_accounts.cancel_autopay_preview', 'get', '/api/sales/autopay/{stu_a}/cancel/'),
+    Scenario('student_accounts.convert_autopay', 'post', '/api/sales/autopay/{stu_a}/convert/', {'reason': 'Matrix conversion reason.'}),
+    Scenario('student_accounts.convert_autopay_preview', 'get', '/api/sales/autopay/{stu_a}/convert/'),
     Scenario('stripe_review.list', 'get', '/api/sales/stripe-review/'),
     Scenario('stripe_review.resolve', 'post', '/api/sales/stripe-review/{stu_a}/resolve/', {'action': 'DISMISS', 'note': 'Matrix review note.'}),
 ]
@@ -898,6 +901,9 @@ SCENARIOS += [
     Scenario('additional_purchases.amount', 'get', '/api/sales/purchases/{stu_a}/amount/?classes=1'),
     Scenario('additional_purchases.collect', 'post', '/api/sales/purchases/{stu_a}/payments/',
              {'request_id': str(fixed_id('additional_payment_request')), 'classes': '1'}),
+    # Add Payment on one EMI of an AutoPay converted to ordinary payment: the same endpoint and audience.
+    Scenario('additional_purchases.collect_emi', 'post', '/api/sales/purchases/{stu_a}/payments/',
+             {'request_id': str(fixed_id('additional_emi_payment_request')), 'installment_id': str(fixed_id('emi_a'))}),
     Scenario('additional_purchases.expire', 'post', '/api/sales/purchases/{stu_a}/payments/{stu_a}/expire/', {}),
 ]
 

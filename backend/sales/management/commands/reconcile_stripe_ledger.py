@@ -2,7 +2,8 @@
 
 An invoice Django already links to an installment must also have the same
 outcome in both: paid, void or uncollectible at Stripe exactly when Django
-records it so (a missed webhook leaves Django behind).
+records it so (a missed webhook leaves Django behind). An EMI paid with Add
+Payment after conversion expects its invoice void, or a draft never finalized.
 
 Stripe access is GET-only: the HTTP client refuses every other method, so this
 command cannot create, change or cancel anything in Stripe. Without
@@ -58,6 +59,8 @@ class Command(BaseCommand):
                           | set(AutopayAttempt.objects.exclude(stripe_checkout_id=None).values_list('stripe_checkout_id', flat=True)))
         known_intents = set(Payment.objects.exclude(stripe_payment_intent=None).values_list('stripe_payment_intent', flat=True))
         linked_installments = {row.stripe_invoice_id: row for row in AutopayInstallment.objects.exclude(stripe_invoice_id=None)}
+        # EMIs paid with Add Payment after conversion: their invoice was voided then (or stayed a paused draft).
+        paid_ordinarily = set(Payment.objects.filter(emi__isnull=False, status='SUCCEEDED').values_list('emi_id', flat=True))
         known_refunds = set(Refund.objects.values_list('stripe_refund_id', flat=True))
         known_disputes = set(Dispute.objects.values_list('stripe_dispute_id', flat=True))
 
@@ -70,6 +73,10 @@ class Command(BaseCommand):
             if installment is None:
                 if invoice.get('status') == 'paid' and invoice.get('amount_paid'):
                     findings.append((ReviewKind.UNMATCHED_INVOICE, invoice, 'Paid invoice not linked to a Django installment.'))
+            elif installment.pk in paid_ordinarily:
+                if invoice.get('status') not in ('void', 'draft'):
+                    findings.append((ReviewKind.INCONSISTENT, invoice, f'Stripe invoice is {invoice.get("status")}; Django records '
+                                     f'installment {installment.position} paid with Add Payment. Nothing was credited or changed.'))
             elif SETTLED.get(invoice.get('status')) != (installment.status if installment.status in SETTLED.values() else None):
                 findings.append((ReviewKind.INCONSISTENT, invoice, f'Stripe invoice is {invoice.get("status")}; Django records '
                                  f'installment {installment.position} as {installment.status}. Nothing was credited or changed.'))

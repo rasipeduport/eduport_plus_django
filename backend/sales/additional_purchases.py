@@ -65,7 +65,8 @@ def sale_summary(sale):
     outstanding = purchase.classes - paid['classes'] if purchase else None
     fully_paid = amount is not None and paid['amount'] >= amount
     link_pending = sale.payments.filter(status=PaymentStatus.PENDING).exists()
-    status = payment_status(fully_paid, agreement is not None, link_pending, paid['amount'])
+    # A cancelled AutoPay no longer collects: what is left is an ordinary balance.
+    status = payment_status(fully_paid, agreement is not None and not agreement.cancelled_at, link_pending, paid['amount'])
     return {
         'id': str(sale.pk), 'kind': sale.kind, 'created_at': sale.created_at.isoformat(),
         'enrolled_at': sale.enrolled_at.isoformat() if sale.enrolled_at else None,
@@ -92,7 +93,7 @@ def blockers(account):
     found = []
     for sale in account.sales.exclude(kind=SaleKind.HISTORICAL).order_by('created_at'):
         summary = sale_summary(sale)
-        if summary['autopay_status'] and summary['autopay_status'] not in ('COMPLETED', 'CANCELLED'):
+        if summary['autopay_status'] and summary['autopay_status'] not in ('COMPLETED', 'CANCELLED', 'CONVERTED'):
             found.append({'code': 'EARLIER_AUTOPAY_ACTIVE', 'sale_id': summary['id'],
                           'message': 'An earlier Autopay agreement is still collecting. Whether a new purchase may start meanwhile is not decided yet.'})
         elif summary['outstanding_amount'] is not None and not summary['fully_paid']:
