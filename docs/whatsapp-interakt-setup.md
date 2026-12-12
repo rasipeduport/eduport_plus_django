@@ -274,12 +274,14 @@ Our Academic Counsellor will be reaching out to you shortly to guide you further
 
 The Invitations page sends a student's Learn login details on WhatsApp through the same provider, safety switch and allow-list as the booking messages (`invitations.whatsapp`). An administrator sends them from a row's **Send WhatsApp**. Three automatic triggers can also send them: invitation created at enrollment, temporary password regenerated, and password reset.
 
-Two templates are used. Neither is required for booking messages: while one is unset, only its messages are refused, with `TEMPLATE_NOT_APPROVED`, and the Send WhatsApp preview names the missing setting.
+Two templates are used. Their Interakt code names are set by default; the setting overrides a name. Neither is required for booking messages. If Interakt has not approved a template under its name, Interakt refuses the send and only that message fails. If a setting is set to an empty value, only its messages are refused, with `TEMPLATE_NOT_APPROVED`, and the Send WhatsApp preview names the setting.
 
-| Internal template | Interakt code name setting | Variables in order | Used for |
+| Internal template | Interakt code name (setting) | Variables in order | Used for |
 |---|---|---|---|
-| `STUDENT_INVITATION` | `COMMUNICATIONS_INTERAKT_TEMPLATE_STUDENT_INVITATION` | `{{1}}` student name, `{{2}}` Learn URL, `{{3}}` username, `{{4}}` temporary password | Send WhatsApp on a pending account; the Invitation created and Temporary password regenerated triggers |
-| `STUDENT_PASSWORD_RESET` | `COMMUNICATIONS_INTERAKT_TEMPLATE_STUDENT_PASSWORD_RESET` | same as above | Send WhatsApp on an activated account after a reset; the Password reset trigger |
+| `STUDENT_INVITATION` | `student_invitation` (`COMMUNICATIONS_INTERAKT_TEMPLATE_STUDENT_INVITATION`) | `{{1}}` username, `{{2}}` password, `{{3}}` Learn URL | Send WhatsApp on a pending account; the Invitation created and Temporary password regenerated triggers |
+| `STUDENT_PASSWORD_RESET` | `student_password_reset` (`COMMUNICATIONS_INTERAKT_TEMPLATE_STUDENT_PASSWORD_RESET`) | `{{1}}` student name, `{{2}}` username, `{{3}}` temporary password, `{{4}}` Learn URL | Send WhatsApp on an activated account after a reset; the Password reset trigger |
+
+The values go in the order the placeholders appear in the stored wording (Django admin > *Invitation WhatsApp templates*). Version 1 of each is the text below.
 
 Where each value comes from:
 
@@ -300,31 +302,57 @@ The Learn URL, username and password are sent exactly as they are. No formatting
 #### student_invitation
 
 ```text
-Hi {{1}},
+🎉 *Welcome to Eduport Plus – One-on-One Tuition!*
 
-Welcome to Eduport Plus!
+We’re excited to have you on board! Your personalised learning journey starts here.
 
-Your Learn account is ready.
+Your Eduport Plus student account has been created successfully. Please find your login details below:
 
-Learn URL: {{2}}
-Username: {{3}}
-Temporary Password: {{4}}
+🔐 *Your Login Credentials*
 
-Please log in and change your password after your first login.
+👤 Username: {{1}}
+🔑 Password: {{2}}
+
+🌐 *Login Here:* {{3}}
+
+You can access your learning resources and other academic materials through your student portal.
+
+If you need any assistance logging in, please contact your mentor.
+
+Wishing you a successful learning journey!
+
+*Eduport Plus*
+*We Make Your Child MathPro!* 📚
 ```
 
 #### student_password_reset
 
 ```text
+🎉 *Eduport Plus – Password Reset*
+
 Hi {{1}},
 
-Your Eduport Plus Learn password has been reset.
+Your Eduport Plus student account password has been reset successfully.
 
-Learn URL: {{2}}
-Username: {{3}}
-Temporary Password: {{4}}
+Please find your updated login credentials below:
 
-Please log in and choose a new password when asked.
+🔐 *Your Updated Login Credentials*
+
+👤 Username: {{2}}
+🔑 Temporary Password: {{3}}
+
+🌐 *Login Here:* {{4}}
+
+Please log in using your updated credentials and change your temporary password when prompted.
+
+You can continue accessing your learning resources and academic materials through your student portal.
+
+If you need any assistance logging in, please contact your mentor.
+
+Wishing you a successful learning journey!
+
+*Eduport Plus*
+*We Make Your Child MathPro!* 📚
 ```
 
 ## Prerequisites before any live send
@@ -334,7 +362,7 @@ None of these can be checked from the code. Each needs the Interakt account owne
 1. **The sending number on Interakt.** Confirm in writing with Interakt how the existing Eduport WhatsApp number is connected: shared from our own WhatsApp account, migrated, or connected through Coexistence if it is used in the WhatsApp Business App. Meta's current account model shares numbers between partners instead of migrating them. Interakt's help pages still describe the older migration flow. If the number is used on a phone today, a normal API onboarding can remove it from the WhatsApp app.
 2. **API access.** Interakt's docs say public APIs are not available on the Starter plan, and webhooks need Growth or Advanced. Confirm the account's plan and its rate limit in Developer Settings.
 3. **The Secret Key**, entered directly into the platform's secret store. Never share it in chat or commit it. Its exact format after `Basic` is unverified: the first restricted live call settles it, or Interakt confirms it.
-4. **Six approved templates** in Interakt, created from the text above, category Utility, language `en`. Supply the six code names. Templates approved in another WhatsApp account are not shared with Interakt's account and have to be created again.
+4. **Six approved templates** in Interakt, created from the text above, category Utility, language `en`. Supply the six code names. For the Invitations page, also `student_invitation` and `student_password_reset`, created from the Learn login details text above; their names are already set. Templates approved in another WhatsApp account are not shared with Interakt's account and have to be created again.
 5. **Test recipients:** two phone numbers whose owners agree to receive test messages, for the allow-list.
 6. **Approval for a restricted live test.**
 

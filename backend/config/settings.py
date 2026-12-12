@@ -658,12 +658,13 @@ COMMUNICATIONS_META_PARAMETER_FORMAT = env('COMMUNICATIONS_META_PARAMETER_FORMAT
 COMMUNICATIONS_INTERAKT_API_KEY = env('COMMUNICATIONS_INTERAKT_API_KEY', default='')
 COMMUNICATIONS_INTERAKT_TEMPLATE_LANGUAGE = env('COMMUNICATIONS_INTERAKT_TEMPLATE_LANGUAGE', default='en')
 COMMUNICATIONS_INTERAKT_TEMPLATE_NAMES = {
-    key: env(f'COMMUNICATIONS_INTERAKT_TEMPLATE_{key}', default='')
-    for key in (
-        'DEMO_ACKNOWLEDGEMENT', 'DEMO_CONFIRMED', 'DEMO_AFTER_ACTIVITY',
-        'DIAGNOSTIC_ACKNOWLEDGEMENT', 'DIAGNOSTIC_CONFIRMED', 'DIAGNOSTIC_AFTER_ACTIVITY',
-        # The Learn login details (invitations.whatsapp), version 1 of each template. Optional: while one
-        # is unset only that template is refused (the Invitations page says so); booking messages still go.
-        'STUDENT_INVITATION', 'STUDENT_PASSWORD_RESET',
+    key: env(f'COMMUNICATIONS_INTERAKT_TEMPLATE_{key}', default=default)
+    for key, default in (
+        ('DEMO_ACKNOWLEDGEMENT', ''), ('DEMO_CONFIRMED', ''), ('DEMO_AFTER_ACTIVITY', ''),
+        ('DIAGNOSTIC_ACKNOWLEDGEMENT', ''), ('DIAGNOSTIC_CONFIRMED', ''), ('DIAGNOSTIC_AFTER_ACTIVITY', ''),
+        # The Learn login details (invitations.whatsapp), version 1 of each template: Interakt's code names
+        # for them, which the environment may override. Not required for booking messages; a name Interakt
+        # has not approved is refused by Interakt at the send, and only that message fails.
+        ('STUDENT_INVITATION', 'student_invitation'), ('STUDENT_PASSWORD_RESET', 'student_password_reset'),
     )
 }

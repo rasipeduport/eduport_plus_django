@@ -94,23 +94,41 @@ BODY_LIMIT = meta_templates.BODY_LIMIT
 
 STUDENT_INVITATION = 'STUDENT_INVITATION'
 STUDENT_PASSWORD_RESET = 'STUDENT_PASSWORD_RESET'
+# The wording approved in Interakt as student_invitation and student_password_reset, word for word. A
+# provider takes the values by position, in the order the placeholders first appear here
+# (meta_templates.template_ref): {{1}} username, {{2}} password, {{3}} Learn URL for the invitation;
+# {{1}} student name, {{2}} username, {{3}} temporary password, {{4}} Learn URL for the reset.
 DEFAULT_TEMPLATES = {
     STUDENT_INVITATION: ('Learn invitation', (
-        'Hi {{student_name}},\n\n'
-        'Welcome to Eduport Plus!\n\n'
-        'Your Learn account is ready.\n\n'
-        'Learn URL: {{learn_url}}\n'
-        'Username: {{username}}\n'
-        'Temporary Password: {{temporary_password}}\n\n'
-        'Please log in and change your password after your first login.'
+        '🎉 **Welcome to Eduport Plus – One-on-One Tuition!**\n\n'
+        'We’re excited to have you on board! Your personalised learning journey starts here.\n\n'
+        'Your Eduport Plus student account has been created successfully. '
+        'Please find your login details below:\n\n'
+        '🔐 **Your Login Credentials**\n\n'
+        '👤 Username: {{username}}\n'
+        '🔑 Password: {{temporary_password}}\n\n'
+        '🌐 **Login Here:** {{learn_url}}\n\n'
+        'You can access your learning resources and other academic materials through your student portal.\n\n'
+        'If you need any assistance logging in, please contact your mentor.\n\n'
+        'Wishing you a successful learning journey!\n\n'
+        '**Eduport Plus**\n'
+        '**We Make Your Child MathPro!** 📚'
     )),
     STUDENT_PASSWORD_RESET: ('Learn password reset', (
+        '🎉 **Eduport Plus – Password Reset**\n\n'
         'Hi {{student_name}},\n\n'
-        'Your Eduport Plus Learn password has been reset.\n\n'
-        'Learn URL: {{learn_url}}\n'
-        'Username: {{username}}\n'
-        'Temporary Password: {{temporary_password}}\n\n'
-        'Please log in and choose a new password when asked.'
+        'Your Eduport Plus student account password has been reset successfully.\n\n'
+        'Please find your updated login credentials below:\n\n'
+        '🔐 **Your Updated Login Credentials**\n\n'
+        '👤 Username: {{username}}\n'
+        '🔑 Temporary Password: {{temporary_password}}\n\n'
+        '🌐 **Login Here:** {{learn_url}}\n\n'
+        'Please log in using your updated credentials and change your temporary password when prompted.\n\n'
+        'You can continue accessing your learning resources and academic materials through your student portal.\n\n'
+        'If you need any assistance logging in, please contact your mentor.\n\n'
+        'Wishing you a successful learning journey!\n\n'
+        '**Eduport Plus**\n'
+        '**We Make Your Child MathPro!** 📚'
     )),
 }
 # Each trigger's template as seeded; all off until an administrator switches one on.

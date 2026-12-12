@@ -1,8 +1,11 @@
 """Learn login details on WhatsApp (invitations.whatsapp): preview, manual send, triggers, duplicates, failures."""
 import json
 from datetime import timedelta
+from importlib import import_module
 from unittest import mock
 
+from django.apps import apps as django_apps
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
 from django.test import override_settings
@@ -12,6 +15,7 @@ from rest_framework.test import APIClient, APITestCase
 from activity.models import ActivityLog
 from communications.providers import interakt, meta_templates
 from communications.providers.base import OutgoingMessage, SendResult
+from communications.tests_meta import Answer
 from communications.tests_providers import FakeProvider, use_fake_provider
 from students.models import Student
 
@@ -174,10 +178,9 @@ class PreviewTests(WhatsAppTestCase):
         self.assertEqual((data['event'], data['template']['key'], data['template']['version']),
                          ('INVITATION_CREATED', 'STUDENT_INVITATION', 1))
         self.assertEqual((data['recipient'], data['problem'], data['duplicate']), (ALLOWED, None, None))
-        self.assertIn('Hi Aarav Menon,', data['preview'])
-        self.assertIn('Learn URL: https://learn.example.test\n', data['preview'])
-        self.assertIn(f'Username: {inv.account.username}\n', data['preview'])
-        self.assertIn(f'Temporary Password: {whatsapp.PASSWORD_MASK}', data['preview'])
+        self.assertIn(f'👤 Username: {inv.account.username}\n', data['preview'])
+        self.assertIn(f'🔑 Password: {whatsapp.PASSWORD_MASK}\n', data['preview'])
+        self.assertIn('🌐 *Login Here:* https://learn.example.test\n', data['preview'])
         self.assertEqual(data['whatsapp'], {'status': 'NOT_SENT', 'sent_count': 0, 'queued_count': 0,
                                             'last_sent_at': None, 'failure_reason': None})
         self.assertNotIn(password, response.content.decode())
@@ -241,7 +244,7 @@ class ManualSendTests(WhatsAppTestCase):
         self.assertEqual((outgoing.to, outgoing.template_key, outgoing.template_version, timeout),
                          ('971501234567', 'STUDENT_INVITATION', 1, 10))
         self.assertEqual(outgoing.variables['temporary_password'], PASSWORD)
-        self.assertIn(f'Temporary Password: {PASSWORD}', outgoing.text)
+        self.assertIn(f'🔑 Password: {PASSWORD}\n', outgoing.text)
         self.assertEqual(set(outgoing.verbatim), {'username', 'temporary_password', 'learn_url'})
         message = InvitationMessage.objects.get()
         self.assertEqual((message.event, message.status, message.requested_by, message.provider, message.attempt_count,
@@ -484,9 +487,8 @@ class ProviderMappingTests(WhatsAppTestCase):
                        COMMUNICATIONS_INTERAKT_TEMPLATE_LANGUAGE='en')
     def test_interakt_gets_its_template_name_and_the_values_in_order_with_the_password_as_issued(self):
         payload = interakt.send_payload(self.outgoing())
-        self.assertEqual(payload['template']['name'], 'learn_invitation')
-        self.assertEqual(payload['template']['bodyValues'],
-                         ['Aarav Menon', 'https://learn.example.test', 'edp70001', PASSWORD])
+        self.assertEqual(payload['template']['name'], 'learn_invitation')  # The environment may override the name.
+        self.assertEqual(payload['template']['bodyValues'], ['edp70001', PASSWORD, 'https://learn.example.test'])
         with self.assertRaises(meta_templates.TemplateMappingError):
             interakt.send_payload(self.outgoing(password='has a space'))
 
@@ -500,3 +502,177 @@ class ProviderMappingTests(WhatsAppTestCase):
         problem = self.client.get(self.url(inv)).json()['problem']
         self.assertEqual(problem['code'], 'TEMPLATE_NOT_APPROVED')
         self.assertIn('COMMUNICATIONS_INTERAKT_TEMPLATE_STUDENT_INVITATION', problem['message'])
+
+
+# The two templates as created in Interakt, word for word.
+INTERAKT_TEXT = {
+    'student_invitation': """🎉 *Welcome to Eduport Plus – One-on-One Tuition!*
+
+We’re excited to have you on board! Your personalised learning journey starts here.
+
+Your Eduport Plus student account has been created successfully. Please find your login details below:
+
+🔐 *Your Login Credentials*
+
+👤 Username: {{1}}
+🔑 Password: {{2}}
+
+🌐 *Login Here:* {{3}}
+
+You can access your learning resources and other academic materials through your student portal.
+
+If you need any assistance logging in, please contact your mentor.
+
+Wishing you a successful learning journey!
+
+*Eduport Plus*
+*We Make Your Child MathPro!* 📚""",
+    'student_password_reset': """🎉 *Eduport Plus – Password Reset*
+
+Hi {{1}},
+
+Your Eduport Plus student account password has been reset successfully.
+
+Please find your updated login credentials below:
+
+🔐 *Your Updated Login Credentials*
+
+👤 Username: {{2}}
+🔑 Temporary Password: {{3}}
+
+🌐 *Login Here:* {{4}}
+
+Please log in using your updated credentials and change your temporary password when prompted.
+
+You can continue accessing your learning resources and academic materials through your student portal.
+
+If you need any assistance logging in, please contact your mentor.
+
+Wishing you a successful learning journey!
+
+*Eduport Plus*
+*We Make Your Child MathPro!* 📚""",
+}
+LEARN_URL = 'https://learn.eduport.example/login'
+RESET_PASSWORD = 'Zy_xw-VU_ts-RQ_po-NM_lk-JI_hg-FE'
+# Interakt as configured: the Learn templates keep the names config/settings.py gives them, the six booking
+# templates need names of their own for sending to open at all (interakt.configuration_problems).
+INTERAKT = dict(
+    COMMUNICATIONS_WHATSAPP_PROVIDER='interakt', COMMUNICATIONS_INTERAKT_API_KEY='interakt-test-secret-' + 'x' * 24,
+    COMMUNICATIONS_INTERAKT_TEMPLATE_LANGUAGE='en', LEARN_URL=LEARN_URL,
+    COMMUNICATIONS_INTERAKT_TEMPLATE_NAMES={
+        **settings.COMMUNICATIONS_INTERAKT_TEMPLATE_NAMES,
+        **{key: f'test_{key.lower()}' for key in interakt.AUTOMATED_TEMPLATE_KEYS},
+    },
+)
+
+
+class InteraktLoginTemplateTests(WhatsAppTestCase):
+    """The login details through Interakt: the approved names, the wording, and each value in its place."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch('communications.providers.interakt.requests.post',
+                             return_value=Answer(201, {'result': True, 'id': 'interakt-message-1'}))
+        self.post = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def payload(self):
+        [call] = self.post.call_args_list
+        return call.kwargs['json']
+
+    def test_the_two_templates_are_named_for_interakt_as_approved(self):
+        self.assertEqual(
+            {key: settings.COMMUNICATIONS_INTERAKT_TEMPLATE_NAMES[key] for key in ('STUDENT_INVITATION', 'STUDENT_PASSWORD_RESET')},
+            {'STUDENT_INVITATION': 'student_invitation', 'STUDENT_PASSWORD_RESET': 'student_password_reset'})
+
+    def test_the_seeded_wording_is_the_interakt_template_and_numbers_the_values_in_its_order(self):
+        expected = {
+            'STUDENT_INVITATION': ('student_invitation', ('username', 'temporary_password', 'learn_url')),
+            'STUDENT_PASSWORD_RESET': ('student_password_reset',
+                                       ('student_name', 'username', 'temporary_password', 'learn_url')),
+        }
+        for key, (name, parameters) in expected.items():
+            with self.subTest(key):
+                template = InvitationMessageTemplate.objects.get(pk=key)
+                self.assertEqual((template.version, template.provider_refs), (1, {}))
+                ref = interakt.template_ref(OutgoingMessage(message_id='m', to='0', text='', template_key=key,
+                                                            body=template.body, template_version=1))
+                self.assertEqual((ref.name, ref.language, ref.parameters), (name, 'en', parameters))
+                self.assertEqual(meta_templates.approved_text(template.body, ref), INTERAKT_TEXT[name])
+                self.assertEqual(whatsapp.template_problems(template.body), [])
+
+    @override_settings(**INTERAKT)
+    def test_an_invitation_sends_username_password_and_learn_url(self):
+        with mock.patch('invitations.credentials.secrets.token_urlsafe', return_value=PASSWORD):
+            inv = self.invitation()
+        with self.assertLogs(level='DEBUG') as logs:
+            response = self.send(inv, template_version=1)
+        self.assertEqual((response.status_code, response.json()['outcome']), (200, 'SENT'), response.content)
+        message = InvitationMessage.objects.get()
+        self.assertEqual(self.payload(), {
+            'fullPhoneNumber': '971501234567', 'callbackData': str(message.pk), 'type': 'Template',
+            'template': {'name': 'student_invitation', 'languageCode': 'en',
+                         'bodyValues': [inv.account.username, PASSWORD, LEARN_URL]},
+        })
+        self.assertEqual((message.provider, message.provider_message_id), ('interakt', 'interakt-message-1'))
+        self.assertNotIn(PASSWORD, '\n'.join(logs.output))
+        self.assert_no_password_anywhere(PASSWORD, response)
+
+    @override_settings(**INTERAKT)
+    def test_a_password_reset_sends_the_student_name_username_new_password_and_learn_url(self):
+        inv = self.invitation(name='Aarav Menon')
+        # The name is the student record's, not the Learn account's.
+        Student.objects.filter(pk=inv.student_id).update(full_name='Diya Rahman')
+        User.objects.filter(pk=inv.account_id).update(full_name='Account Holder')
+        self.activate(inv)
+        with mock.patch('invitations.credentials.secrets.token_urlsafe', return_value=RESET_PASSWORD):
+            reset = self.client.post(f'/api/invitations/{inv.pk}/credentials/reset/', {'last_password_reset_at': None},
+                                     format='json')
+        self.assertEqual(reset.status_code, 200, reset.content)
+        inv.refresh_from_db()
+        self.assertEqual(reveal_credentials(inv), RESET_PASSWORD)
+        with self.assertLogs(level='DEBUG') as logs:
+            response = self.send(inv)
+        self.assertEqual(response.json()['outcome'], 'SENT', response.content)
+        self.assertEqual(self.payload()['template'], {
+            'name': 'student_password_reset', 'languageCode': 'en',
+            'bodyValues': ['Diya Rahman', inv.account.username, RESET_PASSWORD, LEARN_URL],
+        })
+        self.assertNotIn(RESET_PASSWORD, '\n'.join(logs.output))
+        self.assert_no_password_anywhere(RESET_PASSWORD, response)
+
+    @override_settings(**INTERAKT)
+    def test_the_sending_switch_and_the_allow_list_still_hold_every_send_back(self):
+        inv = self.invitation()
+        with override_settings(COMMUNICATIONS_SENDING_ENABLED=False):
+            self.assertEqual(self.send(inv).json()['error'], 'SENDING_DISABLED')
+        outsider = self.invitation('EDP70021', mobile='+919876543210')
+        self.assertEqual(self.send(outsider).json()['error'], 'RECIPIENT_NOT_ALLOWED')
+        self.assertFalse(self.post.called)
+        self.assertEqual(InvitationMessage.objects.count(), 0)
+        self.assertFalse(InvitationMessageTrigger.objects.filter(auto_send=True).exists())
+
+
+class InteraktWordingMigrationTests(WhatsAppTestCase):
+    def setUp(self):
+        super().setUp()
+        self.migration = import_module('invitations.migrations.0007_interakt_login_templates')
+
+    def test_the_migration_carries_the_seeded_wording(self):
+        self.assertEqual(self.migration.INTERAKT_WORDING, {key: body for key, (_name, body) in whatsapp.DEFAULT_TEMPLATES.items()})
+
+    def test_only_the_first_seeded_wording_moves_and_the_version_and_provider_names_stay(self):
+        first = self.migration.FIRST_WORDING
+        InvitationMessageTemplate.objects.filter(pk='STUDENT_INVITATION').update(
+            body=first['STUDENT_INVITATION'], provider_refs={'interakt': {'name': 'kept'}})
+        edited = 'Hi {{student_name}}, edited by an administrator: {{username}} {{temporary_password}} at {{learn_url}}.'
+        InvitationMessageTemplate.objects.filter(pk='STUDENT_PASSWORD_RESET').update(body=edited, version=2)
+        self.migration.to_interakt_wording(django_apps, None)
+        invitation = InvitationMessageTemplate.objects.get(pk='STUDENT_INVITATION')
+        self.assertEqual((invitation.body, invitation.version, invitation.provider_refs),
+                         (self.migration.INTERAKT_WORDING['STUDENT_INVITATION'], 1, {'interakt': {'name': 'kept'}}))
+        self.assertEqual(InvitationMessageTemplate.objects.get(pk='STUDENT_PASSWORD_RESET').body, edited)
+        self.migration.to_first_wording(django_apps, None)
+        self.assertEqual(InvitationMessageTemplate.objects.get(pk='STUDENT_INVITATION').body, first['STUDENT_INVITATION'])
+        self.assertFalse(InvitationMessageTrigger.objects.filter(auto_send=True).exists())
