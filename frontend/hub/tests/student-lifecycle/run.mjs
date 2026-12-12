@@ -475,39 +475,22 @@ test('Invitations: a Student Status column beside Invitation Status, with the St
   });
 });
 
-test('Invitations: the Student Status filter works alone, with the invitation filter and with the search, kept in the URL', async () => {
+test('Invitations: one status filter (the invitation\'s); a stale student_status in the URL filters nothing', async () => {
   serve(() => ({}));
   await open('invitations', { data: INVITES, user: inviter, onChanged() {}, path: '/invitations' });
-  assert.deepEqual(await optionsOf('Filter by student status'), ['All Student Statuses', 'Pending', 'Activated', 'Inactive', 'Expired']);
+  assert.equal(document.querySelector('[aria-label="Filter by student status"]'), null, 'no student status filter');
   assert.deepEqual(await optionsOf('Filter by invitation status'), ['All Invitation Statuses', 'Credentials not issued', 'Pending', 'Activated', 'Expired']);
-  await choose('Filter by student status', 'Activated');
-  assert.deepEqual(invitedNames(), ['Student 03', 'Student 05'], 'by the student record, whatever the invitation says');
-  assert.equal(where(), '/invitations?student_status=activated');
   await choose('Filter by invitation status', 'Pending');
-  assert.deepEqual(invitedNames(), ['Student 05'], 'both filters together');
+  assert.deepEqual(invitedNames(), ['Student 01', 'Student 05'], 'by the invitation, whatever the student record says');
+  assert.equal(where(), '/invitations?status=PENDING');
   await click(button('Clear all filters'));
   assert.equal(rows().length, 6);
   assert.equal(where(), '/invitations');
   await cleanup(); cleanup = null;
 
-  await open('invitations', { data: INVITES, user: inviter, onChanged() {}, path: '/invitations?q=Student%2004&student_status=expired' });
-  assert.deepEqual(invitedNames(), ['Student 04'], 'with the search');
-  await cleanup(); cleanup = null;
-  await open('invitations', { data: INVITES, user: inviter, onChanged() {}, path: '/invitations?status=PENDING&student_status=inactive' });
-  assert.ok(text().includes('No invitations match these filters'));
-  await cleanup(); cleanup = null;
-  await open('invitations', { data: INVITES, user: inviter, onChanged() {}, path: '/invitations?student_status=active' });
-  assert.equal(rows().length, 6, 'an unknown value filters nothing');
-});
-
-test('Invitations: picking a student status goes back to the first page; the pager counts the filtered rows', async () => {
-  serve(() => ({}));
-  const many = Array.from({ length: 13 }, (_, i) => invitation(i + 1, 'PENDING', i % 2 ? 'activated' : 'pending'));
-  await open('invitations', { data: many, user: inviter, onChanged() {}, path: '/invitations?page=2' });
-  assert.equal(rows().length, 3);
-  await choose('Filter by student status', 'Pending');
-  assert.equal(where(), '/invitations?student_status=pending');
-  assert.equal(clean(document.querySelector('nav[aria-label="Pagination"] [role="status"]').textContent), '1 – 7 of 7');
+  await open('invitations', { data: INVITES, user: inviter, onChanged() {}, path: '/invitations?student_status=inactive' });
+  assert.equal(rows().length, 6, 'an old student_status link shows every invitation');
+  assert.equal(button('Clear all filters'), undefined, 'and does not count as a filter');
 });
 
 test('Invitations page: each read shows the student status as it is now; the invitation counts still count invitations', async () => {
