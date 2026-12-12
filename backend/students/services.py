@@ -100,15 +100,13 @@ def serialize_student(student):
             agreement = AutopayAgreement.objects.select_related('created_by').filter(purchase=purchase).first()
             if agreement:
                 from sales.payments import received
+                from sales.autopay import attention_status as autopay_attention
                 future = agreement.installments.filter(position__gt=0).exclude(status='PAID')
                 if agreement.collection_engine == 'STRIPE_BILLING':
                     future = future.filter(due_at__gt=timezone.now())
-                next_row = future.first()
-                attention = agreement.installments.filter(status__in=[
-                    'FAILED', 'REQUIRES_CUSTOMER_ACTION', 'REQUIRES_RECONCILIATION', 'UNKNOWN', 'VOID', 'UNCOLLECTIBLE']).first()
-                attention_status = attention.status if attention else None
-                if agreement.collection_engine == 'STRIPE_BILLING' and agreement.billing_status in ('REQUIRES_REVIEW', 'ERROR', 'UNKNOWN'):
-                    attention_status = agreement.billing_status
+                # A cancelled AutoPay collects nothing more; what is left is paid by hand.
+                next_row = None if agreement.cancelled_at else future.first()
+                attention_status = autopay_attention(agreement, agreement.installments.values_list('status', flat=True))
                 autopay_summary = {'id': str(agreement.pk), 'status': agreement.status, 'setup_status': agreement.setup_status,
                     'billing_timezone': agreement.billing_timezone, 'next_collection_at': next_row.due_at.isoformat() if next_row else None,
                     'remaining_amount': plain(purchase.amount - received(purchase.sale)['amount']),

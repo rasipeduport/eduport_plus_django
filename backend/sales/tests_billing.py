@@ -432,6 +432,9 @@ class BillingTests(QuoteTestCase, APITestCase):
             seen.append(response.json()['autopay'])
         self.assertEqual(seen[0], seen[1], 'the assigned mentor reads what an administrator reads')
         [brief] = seen[0]
+        # The invoice voided at Stripe flagged the agreement for review: Finance says why. Nothing was filed against it.
+        self.assertEqual((brief['attention_status'], brief['review_reason'], brief['issues']), ('REQUIRES_REVIEW',
+                         'An installment invoice is void or uncollectible. Its unpaid allocation remains visible for Admin review.', []))
         self.assertEqual({key: brief[key] for key in ('id', 'purchase_kind', 'status', 'package_amount', 'paid_amount',
                           'remaining_amount', 'installments_total', 'installments_paid')},
                          {'id': str(agreement.pk), 'purchase_kind': 'NEW', 'status': 'ACTIVE', 'package_amount': '500',
@@ -468,7 +471,7 @@ class BillingTests(QuoteTestCase, APITestCase):
         response = self.client.get('/api/sales/dashboard/', {'from': today, 'to': today})
         self.assertEqual(response.status_code, 200, response.content)
         data = response.json()
-        self.assertEqual(data['autopay']['counts'], {'ACTIVE': 1, 'SETTING_UP': 0, 'COMPLETED': 0, 'CANCELLED': 0})
+        self.assertEqual(data['autopay']['counts'], {'ACTIVE': 1, 'SETTING_UP': 0, 'COMPLETED': 0, 'CANCELLED': 0, 'CONVERTED': 0})
         self.assertEqual(data['autopay']['collected'], {'count': 1, 'amount': '150'})
         # The failed installment is still to be collected (Stripe retries it); the voided one never will be.
         self.assertEqual(data['autopay']['due'], {'days': 30, 'count': 1, 'amount': '150'})
