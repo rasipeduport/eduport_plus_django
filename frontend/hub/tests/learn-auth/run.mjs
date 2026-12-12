@@ -128,7 +128,7 @@ const menuTrigger = () => document.querySelector('button[aria-haspopup="menu"]')
 const menuItems = () => [...document.querySelectorAll('[role="menuitem"]')];
 const menuItem = label => menuItems().find(el => el.textContent.trim() === label);
 const enabledItems = () => menuItems().filter(el => el.getAttribute('aria-disabled') !== 'true').map(el => el.textContent.trim());
-const MENU = ['Reveal Password', 'Reset Password', 'Copy Login Details', 'Share Login Link', 'Resend Invitation'];
+const MENU = ['Reveal Password', 'Reset Password', 'Share Login Link', 'Resend Invitation'];
 const openMenu = async () => {
   const trigger = menuTrigger(); assert.ok(trigger, 'a row menu');
   trigger.focus();
@@ -140,16 +140,8 @@ const dialogText = () => [...document.querySelectorAll('[role="dialog"]')].map(e
 const dialogButton = label => [...(document.querySelector('[role="dialog"]')?.querySelectorAll('button') ?? [])].find(el => el.textContent === label);
 const posts = () => globalThis.__salesApi.calls.filter(e => e.method === 'POST').map(e => e.url);
 const noSecretInputs = () => assert.ok(![...document.querySelectorAll('input:not([type="checkbox"])')].some(el => el.value));
-async function withClipboard(run, refuse = false) {
-  const written = [];
-  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value) => {
-    if (refuse) throw new Error('blocked');
-    written.push(value);
-  } } });
-  try { await run(written); } finally { delete navigator.clipboard; }
-}
 
-test('The list has the approved columns; a row offers Send WhatsApp and the five-item menu, reading nothing until one is chosen', async () => {
+test('The list has the approved columns; a row offers Send WhatsApp and the four-item menu, reading nothing until one is chosen', async () => {
   serve(() => ({})); await open('invitations', { data: [regenerable], user: admin });
   const headers = [...document.querySelectorAll('th')].map(th => th.textContent.trim());
   assert.deepEqual(headers, ['', 'Student', 'EDP ID', 'Username', 'Invitation Status', 'Student Status', 'Invited At', 'Actions']);
@@ -228,41 +220,167 @@ test('A regeneration refused as stale says so, reveals nothing and reads the lis
   noSecretInputs();
   assert.equal(changed, 1);
 });
-test('Copy Login Details reveals through the audited endpoint and copies; a refused clipboard shows them to copy by hand', async () => {
-  const secret = { username: 'edp12345', temporary_password: 'copied-secret', student_code: 'EDP12345' };
-  await withClipboard(async (written) => {
-    serve(() => secret); await open('invitations', { data: [regenerable], user: admin });
-    await choose('Copy Login Details');
-    assert.deepEqual(posts(), ['/api/invitations/invite/credentials/']);
-    assert.deepEqual(globalThis.__salesApi.calls[0].data, { purpose: 'copy' }, 'logged as a copy');
-    assert.equal(written.length, 1);
-    assert.match(written[0], /Username: edp12345\nTemporary password: copied-secret\n/);
-    assert.ok(text().includes('Login details copied.'));
-    assert.equal(document.querySelectorAll('[role="dialog"]').length, 0);
-  });
-  await cleanup(); cleanup = null;
-  await withClipboard(async (written) => {
-    serve(() => secret); await open('invitations', { data: [regenerable], user: admin });
-    await choose('Copy Login Details');
-    assert.equal(written.length, 0);
-    assert.ok(dialogText().includes('Clipboard unavailable. Copy the credentials manually.'));
-    assert.ok([...document.querySelectorAll('input')].some(el => el.value === 'copied-secret'));
-  }, true);
+// Share Login Link opens WhatsApp itself: window.open, stubbed to record what it was given.
+async function withWindowOpen(run, opens = true) {
+  const opened = [];
+  const original = window.open;
+  window.open = (url, target) => {
+    const tab = opens ? { opener: window } : null;
+    opened.push({ url, target, tab });
+    return tab;
+  };
+  try { await run(opened); } finally { window.open = original; }
+}
+// Generated passwords are token_urlsafe ([A-Za-z0-9_-]); this one adds what a URL or WhatsApp could
+// mangle besides. It must arrive exactly as issued.
+const SHARED_PASSWORD = 'Ab_9-c+D*x &%2#y=?/';
+// The Student Invitation message, word for word as approved, filled for the stub's account.
+const SHARED_MESSAGE = `🎉 *Welcome to Eduport Plus – One-on-One Tuition!*
+
+We’re excited to have you on board! Your personalised learning journey starts here.
+
+Your Eduport Plus student account has been created successfully. Please find your login details below:
+
+🔐 *Your Login Credentials*
+
+👤 Username: edp12345
+🔑 Password: ${SHARED_PASSWORD}
+
+🌐 *Login Here:* http://learn.test
+
+You can access your learning resources and other academic materials through your student portal.
+
+If you need any assistance logging in, please contact your mentor.
+
+Wishing you a successful learning journey!
+
+*Eduport Plus*
+*We Make Your Child MathPro!* 📚`;
+const NO_TEMPORARY_PASSWORD = 'There is no temporary password to share. Use Reset Password to issue a new one.';
+// The preview answers the number; the reveal answers `credentials` (or what it is given to fail with).
+const shareServer = (recipient, credentials = { username: 'edp12345', temporary_password: SHARED_PASSWORD, student_code: 'EDP12345' }) =>
+  serve(e => (e.url === '/api/invitations/invite/whatsapp/'
+    ? { recipient, preview: `Username: edp12345\nPassword: ${'•'.repeat(8)}`, problem: null, duplicate: null }
+    : (typeof credentials === 'function' ? credentials() : credentials)));
+const requests = () => globalThis.__salesApi.calls.map(e => `${e.method} ${e.url}`);
+// WhatsApp's own share address, never the wa.me short link (its redirect turns 4-byte emoji into "�").
+const shareUrl = (number) => `https://api.whatsapp.com/send/?phone=${number}&text=${encodeURIComponent(SHARED_MESSAGE)}`;
+// Each emoji as UTF-8, written out by hand: a UTF-16 or Latin-1 encoding, or a "�" (EF BF BD), cannot match.
+const EMOJI_UTF8 = { '🎉': '%F0%9F%8E%89', '🔐': '%F0%9F%94%90', '👤': '%F0%9F%91%A4', '🔑': '%F0%9F%94%91', '🌐': '%F0%9F%8C%90', '📚': '%F0%9F%93%9A' };
+function assertShareUrl(url, number) {
+  const parsed = new URL(url);
+  assert.equal(`${parsed.origin}${parsed.pathname}`, 'https://api.whatsapp.com/send/', 'not the wa.me short link');
+  assert.equal(parsed.searchParams.get('phone'), number);
+  const raw = url.slice(url.indexOf('&text=') + '&text='.length);
+  assert.equal(decodeURIComponent(raw), SHARED_MESSAGE, 'encoded exactly once: one decode gives the message back');
+  for (const [emoji, bytes] of Object.entries(EMOJI_UTF8)) {
+    assert.ok(raw.includes(bytes), `${emoji} as UTF-8`);
+    assert.ok(decodeURIComponent(raw).includes(emoji), emoji);
+  }
+  assert.ok(!raw.includes('%EF%BF%BD') && !decodeURIComponent(raw).includes('\uFFFD'), 'no replacement character');
+  assert.ok(!/%u[0-9A-F]{4}/i.test(raw), 'no UTF-16 escapes');
+  assert.ok(decodeURIComponent(raw).includes(`🔑 Password: ${SHARED_PASSWORD}\n`), 'the password verbatim');
+}
+
+test('Copy Login Details is gone from the menu', async () => {
+  serve(() => ({})); await open('invitations', { data: [regenerable], user: admin });
+  await openMenu();
+  assert.ok(!menuItem('Copy Login Details'));
+  assert.ok(!text().includes('Copy Login Details'));
 });
-test('Share Login Link copies the configured Learn URL only: no password, no request', async () => {
-  await withClipboard(async (written) => {
-    serve(() => ({})); await open('invitations', { data: [{ ...invitation, status: 'ACCEPTED', credentials_available: false }], user: admin });
+test('Share Login Link opens WhatsApp on the student’s number with the exact Student Invitation message, for the admin to send', async () => {
+  const resetWaiting = { ...invitation, status: 'ACCEPTED', credentials_available: true, password_resettable: true };
+  for (const row of [invitation, resetWaiting]) {
+    await withWindowOpen(async (opened) => {
+      shareServer('+971501234567'); await open('invitations', { data: [row], user: admin });
+      await choose('Share Login Link');
+      assert.deepEqual(requests(), ['GET /api/invitations/invite/whatsapp/', 'POST /api/invitations/invite/credentials/'],
+        'the number, then the password through the audited reveal; nothing sent, no Interakt');
+      assert.deepEqual(globalThis.__salesApi.calls[1].data, { purpose: 'copy' }, 'logged as Login details copied');
+      assert.equal(opened.length, 1);
+      assert.equal(opened[0].url, shareUrl('971501234567'));
+      assertShareUrl(opened[0].url, '971501234567');
+      assert.equal(new URL(opened[0].url).searchParams.get('text'), SHARED_MESSAGE, 'WhatsApp reads back the exact message');
+      assert.equal(opened[0].target, '_blank');
+      // Compared by identity: a failing assert.equal would print the whole jsdom window.
+      assert.ok(opened[0].tab.opener === null, 'the WhatsApp tab cannot reach back into the Hub');
+      assert.ok(!document.querySelector('[role="alert"]'));
+      assert.ok(!document.querySelector('[role="dialog"]'), 'no dialog: WhatsApp is where the admin presses Send');
+      assert.ok(!document.body.innerHTML.includes(SHARED_PASSWORD), 'the password is not left in the page');
+      assert.equal(localStorage.length, 0); assert.equal(sessionStorage.length, 0);
+    });
+    await cleanup(); cleanup = null;
+  }
+});
+test('Share Login Link without a usable number says why, and never reads the password', async () => {
+  for (const [recipient, says] of [[null, 'No mobile number on the student profile.'], ['', 'No mobile number on the student profile.'],
+    ['9876543210', 'The mobile number 9876543210 has no country code.']]) {
+    await withWindowOpen(async (opened) => {
+      shareServer(recipient); await open('invitations', { data: [invitation], user: admin });
+      await choose('Share Login Link');
+      assert.equal(opened.length, 0, String(recipient));
+      assert.equal(document.querySelector('[role="alert"]')?.textContent, says);
+      assert.deepEqual(requests(), ['GET /api/invitations/invite/whatsapp/'], 'no reveal is logged for nothing');
+    });
+    await cleanup(); cleanup = null;
+  }
+  await withWindowOpen(async (opened) => {
+    serve(() => failWith(404, { error: 'CREDENTIALS_UNAVAILABLE', message: 'This invitation has no Learn account yet.' }));
+    await open('invitations', { data: [invitation], user: admin });
     await choose('Share Login Link');
-    assert.deepEqual(written, ['http://learn.test']);
-    assert.ok(text().includes('Login link copied.'));
+    assert.equal(opened.length, 0);
+    assert.equal(document.querySelector('[role="alert"]')?.textContent, 'This invitation has no Learn account yet.');
+    assert.deepEqual(requests(), ['GET /api/invitations/invite/whatsapp/']);
+  });
+});
+test('Share Login Link without a temporary password says why and opens nothing, never an incomplete message', async () => {
+  // The row already says so: nothing is read at all.
+  await withWindowOpen(async (opened) => {
+    shareServer('+971501234567'); await open('invitations', { data: [{ ...invitation, status: 'ACCEPTED', credentials_available: false }], user: admin });
+    await choose('Share Login Link');
+    assert.equal(opened.length, 0);
+    assert.equal(document.querySelector('[role="alert"]')?.textContent, NO_TEMPORARY_PASSWORD);
     assert.equal(globalThis.__salesApi.calls.length, 0);
   });
   await cleanup(); cleanup = null;
-  await withClipboard(async () => {
-    serve(() => ({})); await open('invitations', { data: [invitation], user: admin });
+  const cases = [
+    [() => failWith(409, { error: 'CREDENTIALS_ACTIVATED', message: 'The account is activated. Its temporary password has been erased.' }),
+      'The account is activated. Its temporary password has been erased.', 1],
+    [() => failWith(503, { detail: 'Learn credential delivery is unavailable. Configure LEARN_INVITATION_KEYS before collecting tuition.' }),
+      'Learn credential delivery is unavailable. Configure LEARN_INVITATION_KEYS before collecting tuition.', 0],
+    [() => Promise.reject(new Error('Network Error')), 'Could not read the temporary password. WhatsApp was not opened.', 0],
+    [{ username: 'edp12345', temporary_password: '', student_code: 'EDP12345' }, NO_TEMPORARY_PASSWORD, 0],
+    [{ username: '', temporary_password: SHARED_PASSWORD, student_code: 'EDP12345' }, NO_TEMPORARY_PASSWORD, 0],
+  ];
+  for (const [credentials, says, refreshes] of cases) {
+    let changed = 0;
+    await withWindowOpen(async (opened) => {
+      shareServer('+971501234567', credentials);
+      await open('invitations', { data: [invitation], user: admin, onChanged: () => { changed++; } });
+      await choose('Share Login Link');
+      assert.equal(opened.length, 0, says);
+      assert.equal(document.querySelector('[role="alert"]')?.textContent, says);
+      assert.equal(changed, refreshes, 'a password erased since the list was read reads the list again');
+      assert.ok(!document.querySelector('a[href*="whatsapp.com"], a[href*="wa.me"]'));
+    });
+    await cleanup(); cleanup = null;
+  }
+});
+test('When the browser blocks the WhatsApp tab, Share Login Link offers the link to open by hand, once', async () => {
+  await withWindowOpen(async (opened) => {
+    shareServer('+919876543210'); await open('invitations', { data: [invitation], user: admin });
     await choose('Share Login Link');
-    assert.ok(text().includes('Clipboard unavailable. The login link is http://learn.test'));
-  }, true);
+    assert.equal(opened.length, 1);
+    const link = [...document.querySelectorAll('a')].find(el => el.textContent === 'Open WhatsApp');
+    assert.ok(link, 'a link to open by hand');
+    assert.equal(link.getAttribute('href'), shareUrl('919876543210'));
+    assertShareUrl(link.href, '919876543210');
+    assert.equal(link.getAttribute('target'), '_blank');
+    assert.equal(link.getAttribute('rel'), 'noopener noreferrer');
+    link.addEventListener('click', e => e.preventDefault());
+    await click(link);
+    assert.ok(!document.querySelector('a[href*="whatsapp.com"], a[href*="wa.me"]'), 'the link carrying the password is gone once opened');
+  }, false);
 });
 test('An activated row the API offers no reset for has nothing to reveal, reset or copy', async () => {
   serve(() => ({}));
@@ -637,7 +755,7 @@ test('The ⋯ menu opens from its own row’s button, over the table, without lo
   assert.ok(!document.querySelector('table').contains(menu), 'rendered outside the table, so nothing clips it');
   assert.ok(!document.body.hasAttribute('data-scroll-locked') && document.body.style.pointerEvents !== 'none', 'the page still scrolls');
   assert.deepEqual(menuItems().map(el => el.textContent.trim()), MENU);
-  assert.deepEqual(enabledItems(), ['Reveal Password', 'Copy Login Details', 'Share Login Link', 'Resend Invitation'], 'eligibility unchanged: nothing to reset on this row');
+  assert.deepEqual(enabledItems(), ['Reveal Password', 'Share Login Link', 'Resend Invitation'], 'eligibility unchanged: nothing to reset on this row');
 });
 test('The Activity Log names credential and WhatsApp events and never shows a password', async () => {
   const { actionLabel, describeActivity } = harness;

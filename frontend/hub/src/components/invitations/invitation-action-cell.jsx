@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   CopyIcon,
   EyeIcon,
@@ -33,8 +33,46 @@ import api from '@/lib/api';
 import { SendWhatsAppDialog } from './send-whatsapp-dialog';
 import { WhatsAppIcon } from './whatsapp-icon';
 
-// Where students sign in to Learn, as the Hub is built with it (the link Share Login Link copies).
+// Where students sign in to Learn, as the Hub is built with it (VITE_LEARN_URL, required for
+// every deployed build: vite.config.js). The link Share Login Link sends.
 const LEARN_URL = import.meta.env.VITE_LEARN_URL || 'http://localhost:3001';
+// A full international number, as the API gives a valid one: "+", the country code, then the
+// number (backend communications.formatting). Anything else has no country code to dial.
+const INTERNATIONAL_NUMBER = /^\+[1-9]\d{6,14}$/;
+const NO_TEMPORARY_PASSWORD = 'There is no temporary password to share. Use Reset Password to issue a new one.';
+
+// WhatsApp's own share address, with the number and the message filled in (the message
+// percent-encoded once, as UTF-8). Not the wa.me short link: its redirect to this address
+// turns every emoji outside the Basic Multilingual Plane (🎉 🔐 👤 🔑 🌐 📚) into "�".
+const whatsAppShareUrl = (number, text) =>
+  `https://api.whatsapp.com/send/?phone=${number.replace(/\D/g, '')}&text=${encodeURIComponent(text)}`;
+
+// What Share Login Link puts in WhatsApp for the administrator to send: the Student Invitation
+// message, word for word, with the username and temporary password exactly as issued.
+const invitationMessage = ({ username, temporary_password: password }) =>
+  [
+    '🎉 *Welcome to Eduport Plus – One-on-One Tuition!*',
+    '',
+    'We’re excited to have you on board! Your personalised learning journey starts here.',
+    '',
+    'Your Eduport Plus student account has been created successfully. Please find your login details below:',
+    '',
+    '🔐 *Your Login Credentials*',
+    '',
+    `👤 Username: ${username}`,
+    `🔑 Password: ${password}`,
+    '',
+    `🌐 *Login Here:* ${LEARN_URL}`,
+    '',
+    'You can access your learning resources and other academic materials through your student portal.',
+    '',
+    'If you need any assistance logging in, please contact your mentor.',
+    '',
+    'Wishing you a successful learning journey!',
+    '',
+    '*Eduport Plus*',
+    '*We Make Your Child MathPro!* 📚',
+  ].join('\n');
 
 // The ⋯ menu stays anchored to its button (Radix places it, flipping and shifting
 // at the viewport edges, and follows it while the page or table scrolls), kept
@@ -43,13 +81,13 @@ const MENU_COLLISION_PADDING = { top: 72, right: 8, bottom: 8, left: 8 };
 
 const errorMessage = (err, fallback) => err.response?.data?.message || err.response?.data?.detail || fallback;
 
-// What Copy Login Details and the credentials dialog put on the clipboard.
+// What the credentials dialog's Copy credentials puts on the clipboard.
 const loginDetails = (invitation, credentials) =>
   `Eduport Plus Learn\n${invitation.student_name} · ${credentials.student_code}\nUsername: ${credentials.username}\nTemporary password: ${credentials.temporary_password}\nChange your password at first sign in.`;
 
-function CredentialsBody({ invitation, credentials, copyFailed }) {
+function CredentialsBody({ invitation, credentials }) {
   const [copied, setCopied] = useState(false);
-  const [error, setError] = useState(copyFailed ? 'Clipboard unavailable. Copy the credentials manually.' : '');
+  const [error, setError] = useState('');
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(loginDetails(invitation, credentials));
@@ -222,17 +260,23 @@ function ReplacePasswordDialog({ kind, invitation, open, onOpenChange, onReplace
  *   Reveal Password      the temporary password, through the audited reveal
  *   Reset Password       a new temporary password: regenerated while the
  *                        account is pending, reset once it is activated
- *   Copy Login Details   username and temporary password to the clipboard
- *   Share Login Link     the Learn sign-in link to the clipboard (no password)
+ *   Share Login Link     WhatsApp opened on the student's number with the
+ *                        Student Invitation message filled in -- username,
+ *                        temporary password, Learn link -- for the
+ *                        administrator to send; nothing is sent from here.
+ *                        The number is read from the Send WhatsApp preview,
+ *                        then the password through the audited reveal
+ *                        (logged as a copy)
  *   Resend Invitation    Send WhatsApp again, warning first when these login
  *                        details were already sent
  *
  * An item that does not apply to the row is shown disabled. The student's own
  * password is never readable; a temporary one is read through the audited
- * reveal endpoint and kept in memory only while its dialog is open.
+ * reveal endpoint and kept in memory only while its dialog is open, or until
+ * the WhatsApp link Share Login Link built is opened.
  */
 export function InvitationActionCell({ invitation, user, onChanged }) {
-  // { credentials, replaced, copyFailed } while the credentials dialog is open;
+  // { credentials, replaced } while the credentials dialog is open;
   // `replaced` names the REPLACEMENTS entry that just issued the password.
   const [shown, setShown] = useState(null);
   // The REPLACEMENTS entry whose confirmation is open.
@@ -240,14 +284,9 @@ export function InvitationActionCell({ invitation, user, onChanged }) {
   // 'send' or 'resend' while the WhatsApp dialog is open.
   const [whatsapp, setWhatsapp] = useState(null);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  // The WhatsApp link Share Login Link built when the browser would not open it by itself.
+  const [shareUrl, setShareUrl] = useState('');
   const [pending, setPending] = useState(false);
-
-  useEffect(() => {
-    if (!notice) return undefined;
-    const timer = setTimeout(() => setNotice(''), 4000);
-    return () => clearTimeout(timer);
-  }, [notice]);
 
   const canManage = can(user, PERMISSIONS.changeInvitation) && can(user, PERMISSIONS.viewInvitations);
   const canReveal = canManage && invitation.credentials_available;
@@ -259,13 +298,14 @@ export function InvitationActionCell({ invitation, user, onChanged }) {
   // A dialog stays open even if the refreshed row no longer offers its action.
   if (!canManage || (!invitation.username && !shown && !replacing && !whatsapp)) return null;
 
+  // `purpose` 'copy' is logged as Login details copied rather than a reveal (backend invitations.views).
   const fetchCredentials = async (purpose) =>
     (await api.post(`/api/invitations/${invitation.id}/credentials/`, purpose ? { purpose } : undefined)).data;
 
   const reveal = async () => {
     setPending(true);
     setError('');
-    setNotice('');
+    setShareUrl('');
     try {
       setShown({ credentials: await fetchCredentials() });
     } catch (err) {
@@ -275,34 +315,44 @@ export function InvitationActionCell({ invitation, user, onChanged }) {
     }
   };
 
-  const copyLoginDetails = async () => {
-    setPending(true);
-    setError('');
-    setNotice('');
-    try {
-      // Logged as a copy, not a reveal (backend invitations.views).
-      const credentials = await fetchCredentials('copy');
-      try {
-        await navigator.clipboard.writeText(loginDetails(invitation, credentials));
-        setNotice('Login details copied.');
-      } catch {
-        setShown({ credentials, copyFailed: true });
-      }
-    } catch (err) {
-      setError(errorMessage(err, 'Could not retrieve credentials.'));
-    } finally {
-      setPending(false);
-    }
-  };
-
   const shareLoginLink = async () => {
     setError('');
-    setNotice('');
+    setShareUrl('');
+    // The row already says there is no temporary password: nothing to read, nothing to open.
+    if (!invitation.credentials_available) {
+      setError(NO_TEMPORARY_PASSWORD);
+      return;
+    }
+    setPending(true);
+    let failure = "Could not read the student's mobile number.";
     try {
-      await navigator.clipboard.writeText(LEARN_URL);
-      setNotice('Login link copied.');
-    } catch {
-      setError(`Clipboard unavailable. The login link is ${LEARN_URL}`);
+      // The number first, as the API normalizes it (the preview reads no password and sends
+      // nothing), so a missing one never reads the password.
+      const { recipient } = (await api.get(`/api/invitations/${invitation.id}/whatsapp/`)).data ?? {};
+      if (!recipient) {
+        setError('No mobile number on the student profile.');
+        return;
+      }
+      if (!INTERNATIONAL_NUMBER.test(recipient)) {
+        setError(`The mobile number ${recipient} has no country code.`);
+        return;
+      }
+      failure = 'Could not read the temporary password. WhatsApp was not opened.';
+      const credentials = await fetchCredentials('copy');
+      if (!credentials?.username || !credentials?.temporary_password) {
+        setError(NO_TEMPORARY_PASSWORD);
+        return;
+      }
+      const url = whatsAppShareUrl(recipient, invitationMessage(credentials));
+      const tab = window.open(url, '_blank');
+      if (tab) tab.opener = null;
+      else setShareUrl(url);
+    } catch (err) {
+      setError(errorMessage(err, failure));
+      // The password was erased or replaced since the list was read.
+      if (err.response?.status === 409) onChanged?.();
+    } finally {
+      setPending(false);
     }
   };
 
@@ -366,10 +416,6 @@ export function InvitationActionCell({ invitation, user, onChanged }) {
               <RefreshCwIcon />
               Reset Password
             </DropdownMenuItem>
-            <DropdownMenuItem disabled={!canReveal} onSelect={copyLoginDetails}>
-              <CopyIcon />
-              Copy Login Details
-            </DropdownMenuItem>
             <DropdownMenuItem onSelect={shareLoginLink}>
               <LinkIcon />
               Share Login Link
@@ -387,9 +433,19 @@ export function InvitationActionCell({ invitation, user, onChanged }) {
           {error}
         </p>
       ) : null}
-      {notice ? (
-        <p role="status" className="text-success text-sm">
-          {notice}
+      {shareUrl ? (
+        <p role="status" className="text-sm">
+          {/* The link carries the password: gone once it is opened. */}
+          <a
+            href={shareUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-success font-medium underline"
+            onClick={() => setTimeout(() => setShareUrl(''))}
+          >
+            Open WhatsApp
+          </a>{' '}
+          to share the login details.
         </p>
       ) : null}
 
@@ -413,7 +469,7 @@ export function InvitationActionCell({ invitation, user, onChanged }) {
             <DialogTitle>{credentialsTitle}</DialogTitle>
             <DialogDescription>{credentialsNote}</DialogDescription>
           </DialogHeader>
-          {shown ? <CredentialsBody invitation={invitation} credentials={shown.credentials} copyFailed={shown.copyFailed} /> : null}
+          {shown ? <CredentialsBody invitation={invitation} credentials={shown.credentials} /> : null}
         </DialogContent>
       </Dialog>
     </div>
