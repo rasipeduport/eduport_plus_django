@@ -168,6 +168,10 @@ class Payment(models.Model):
     # Who actually paid, as Stripe reported it (name, email, phone, country,
     # card brand/last4/country). Evidence only: never used to identify a student.
     payer_details = models.JSONField(default=dict, blank=True)
+    # Add Payment on an AutoPay converted to ordinary payment (sales.student_finance): the EMI this payment
+    # collects, for exactly its amount and classes. Received, it settles that EMI (sales 0027 triggers).
+    emi = models.ForeignKey('sales.AutopayInstallment', on_delete=models.PROTECT, null=True, blank=True,
+                            related_name='ordinary_payments')
     verified_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(default=timezone.now, editable=False)
 
@@ -186,6 +190,10 @@ class Payment(models.Model):
             models.UniqueConstraint(fields=['sale'], condition=Q(status='PENDING', collection_scope='INITIAL'), name='sales_one_pending_initial'),
             models.CheckConstraint(condition=Q(collection_scope='INITIAL') | Q(collection_scope='BILLING_INSTALLMENT', purpose='TUITION', purchase__isnull=False), name='sales_payment_collection_scope'),
             models.UniqueConstraint(fields=['sale'], condition=Q(purpose='TOKEN', status='SUCCEEDED'), name='sales_one_received_token'),
+            # An EMI has at most one ordinary payment open or received; an expired or failed one frees it.
+            models.UniqueConstraint(fields=['emi'], condition=Q(status__in=['PENDING', 'SUCCEEDED']), name='sales_one_live_emi_payment'),
+            models.CheckConstraint(condition=Q(emi__isnull=True) | Q(purpose='TUITION', collection_scope='INITIAL', purchase__isnull=False),
+                                   name='sales_emi_payment_shape'),
         ]
 
 

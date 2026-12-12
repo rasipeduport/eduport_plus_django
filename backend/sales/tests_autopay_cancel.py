@@ -1,4 +1,5 @@
-"""Cancel AutoPay: Stripe first, every installment kept, nothing collects again, and the change recorded for good.
+"""Cancel AutoPay: Stripe first, every installment kept, every open invoice voided, nothing collects again, and the
+change recorded for good. What is unpaid stays not collected until an administrator converts it (tests_autopay_convert).
 
 Stripe transport is mocked (fixtures from tests_billing); nothing reaches Stripe.
 """
@@ -27,6 +28,8 @@ from .tests_quotes import QuoteTestCase
 HELPERS = ('setUp', 'new_lead', 'url', 'start', 'webhook', 'schedule', 'preview', 'begin', 'checkout_event', 'initial_paid',
            'ready', 'provisioned', 'invoice', 'deliver')
 REASON = 'Parent asked to stop AutoPay after this term.'
+# Another review sales.billing raises, word for word: an invoice whose terms differ from its frozen installment.
+TERMS_DIFFER = 'Stripe invoice terms differ from the frozen installment. Collection requires review.'
 
 
 @override_settings(STRIPE_SECRET_KEY='sk_test_unit_only', STRIPE_WEBHOOK_SECRET='whsec_unit_only',
@@ -95,11 +98,12 @@ class AutopayCancellationTests(QuoteTestCase, APITestCase):
         data = response.json()
         self.assertFalse(data['can_cancel_autopay'])
         autopay_data = data['autopay']
+        # Cancelled is not converted: nothing is collected by hand until an administrator converts it.
         self.assertEqual((autopay_data['status'], autopay_data['manual_payment'], autopay_data['unpaid_installments'],
-                          autopay_data['unpaid_amount'], autopay_data['next_collection_at']), ('CANCELLED', True, 3, '400', None))
-        self.assertEqual([row['awaiting_manual_payment'] for row in autopay_data['installments']], [False, True, True, True])
-        self.assertEqual((autopay_data['cancellation']['status'], autopay_data['cancellation']['requested_by']),
-                         ('APPLIED', self.admin.full_name))
+                          autopay_data['unpaid_amount'], autopay_data['next_collection_at']), ('CANCELLED', False, 3, '400', None))
+        self.assertEqual([row['awaiting_manual_payment'] for row in autopay_data['installments']], [False, False, False, False])
+        self.assertEqual((autopay_data['cancellation']['status'], autopay_data['cancellation']['requested_by'],
+                          autopay_data['cancellation']['kind'], autopay_data['conversion']), ('APPLIED', self.admin.full_name, 'CANCEL', None))
         # Stripe then reports the stop: expected, so no review flag and no change.
         with mock.patch('sales.stripe_gateway.client', return_value=gateway):
             self.assertEqual(self.webhook(self.subscription_event(subscription)).status_code, 200)
@@ -198,7 +202,7 @@ class AutopayCancellationTests(QuoteTestCase, APITestCase):
         agreement.refresh_from_db()
         self.assertEqual((agreement.status, agreement.stripe_schedule_id), ('CANCELLED', None))
 
-    def test_open_invoices_are_shown_and_voided_only_when_confirmed(self):
+    def test_open_invoices_are_shown_and_every_one_is_voided_once_confirmed(self):
         agreement, gateway, subscription = self.provisioned()
         first = agreement.installments.get(position=1)
         agreed = (first.amount, first.classes, first.due_at)
@@ -210,14 +214,19 @@ class AutopayCancellationTests(QuoteTestCase, APITestCase):
         preview = self.review(agreement, gateway)
         self.assertEqual(preview.status_code, 200, preview.content)
         facts = preview.json()
-        self.assertEqual((facts['can_cancel'], facts['unpaid_count'], facts['outstanding_amount']), (True, 3, '400'))
+        self.assertEqual((facts['kind'], facts['can_cancel'], facts['unpaid_count'], facts['outstanding_amount']), ('CANCEL', True, 3, '400'))
         self.assertEqual(facts['stripe']['open_invoices'], [{'id': 'in_native_1', 'number': 'EDP-1', 'status': 'open',
             'amount': '150', 'position': 1, 'hosted_invoice_url': 'https://invoice.stripe.com/i/native', 'processing': False}])
         gateway.v1.subscription_schedules.cancel.assert_not_called()  # Reading changes nothing.
         stale = self.cancel(agreement, gateway, reason=REASON, void_invoice_ids=['in_native_9'])
         self.assertEqual((stale.status_code, stale.json()['error'], [row['id'] for row in stale.json()['open_invoices']]),
                          (409, 'OPEN_INVOICES_CHANGED', ['in_native_1']))
+        # Every open invoice is voided: a request that would leave one payable is refused before anything changes.
+        unconfirmed = self.cancel(agreement, gateway, reason=REASON)
+        self.assertEqual((unconfirmed.status_code, unconfirmed.json()['error'], [row['id'] for row in unconfirmed.json()['open_invoices']]),
+                         (409, 'OPEN_INVOICES_CHANGED', ['in_native_1']))
         self.assertFalse(AutopayChange.objects.exists())
+        gateway.v1.subscription_schedules.cancel.assert_not_called()
         gateway.v1.invoices.void_invoice.return_value = {**open_invoice, 'status': 'void'}
         response = self.cancel(agreement, gateway, reason=REASON, void_invoice_ids=['in_native_1'])
         self.assertEqual(response.status_code, 200, response.content)
@@ -230,33 +239,42 @@ class AutopayCancellationTests(QuoteTestCase, APITestCase):
         [voided] = self.logged('autopay.invoice_voided')
         self.assertEqual((voided.actor_id, voided.context['invoice'], voided.context['amount'], voided.context['position']),
                          (self.admin.pk, 'in_native_1', '150', 1))
-        self.assertTrue(response.json()['autopay']['installments'][1]['awaiting_manual_payment'])
+        # Voided, it is not collected by hand either until an administrator converts the agreement.
+        self.assertFalse(response.json()['autopay']['installments'][1]['awaiting_manual_payment'])
         # Stripe's own void event is expected: no review.
         self.deliver(agreement, gateway, first, 'invoice.voided', 'void')
         agreement.refresh_from_db()
         self.assertEqual((agreement.status, agreement.billing_status), ('CANCELLED', 'PROVISIONED'))
 
-    def test_an_open_invoice_not_confirmed_stays_payable_and_a_paid_off_agreement_stays_cancelled(self):
+    def test_an_invoice_paid_as_it_is_voided_is_credited_once_and_a_paid_off_agreement_stays_cancelled(self):
         agreement, gateway, subscription = self.provisioned()
         rows = list(agreement.installments.filter(position__gt=0))
         self.deliver(agreement, gateway, rows[0], 'invoice.payment_failed', 'open', intent_status='requires_payment_method')
         gateway.v1.invoices.list.return_value = page([self.invoice(agreement, rows[0], 'open')])
         self.stripe_stops(gateway, subscription)
+        # The parent pays it on its Stripe page a moment before the void: Stripe refuses the void, and reads back paid.
+        gateway.v1.invoices.void_invoice.side_effect = stripe.InvalidRequestError('fixture: this invoice is paid', None)
+        gateway.v1.invoices.retrieve.return_value = self.invoice(agreement, rows[0], 'paid')
         self.client.force_authenticate(self.admin)
-        response = self.cancel(agreement, gateway, reason=REASON)
+        response = self.cancel(agreement, gateway, reason=REASON, void_invoice_ids=['in_native_1'])
         self.assertEqual(response.status_code, 200, response.content)
-        gateway.v1.invoices.void_invoice.assert_not_called()
-        self.assertEqual([row['id'] for row in AutopayChange.objects.get().result['left_open']], ['in_native_1'])
+        gateway.v1.invoices.void_invoice.assert_called_once_with('in_native_1')
+        change = AutopayChange.objects.get()
+        self.assertEqual(([row['id'] for row in change.result['already_paid']], change.result['voided'], change.result['left_open']),
+                         (['in_native_1'], [], []))
+        # Until its own event credits it, that EMI shows as paid at Stripe; nothing is left payable.
         installments = response.json()['autopay']['installments']
-        self.assertEqual([row['awaiting_manual_payment'] for row in installments], [False, False, True, True])
-        # The parent's payment link is not repeated in the cancellation summary, which the Finance tab shows.
-        self.assertEqual(response.json()['autopay']['cancellation']['left_open_invoices'],
-                         [{'id': 'in_native_1', 'number': 'EDP-1', 'status': 'open', 'amount': '150', 'position': 1}])
-        # The parent pays on the invoices' Stripe pages: each is credited once, and AutoPay stays cancelled.
+        self.assertEqual([row['paid_at_stripe'] for row in installments], [False, True, False, False])
+        self.assertEqual([row['awaiting_manual_payment'] for row in installments], [False, False, False, False])
+        cancellation = response.json()['autopay']['cancellation']
+        self.assertEqual((cancellation['already_paid_invoices'], cancellation['left_open_invoices']),
+                         ([{'id': 'in_native_1', 'number': 'EDP-1', 'status': 'paid', 'amount': '150', 'position': 1}], []))
+        # Stripe's events credit each paid invoice once, and AutoPay stays cancelled even once everything is paid.
         for row in rows:
             self.deliver(agreement, gateway, row)
         agreement.refresh_from_db()
         self.assertEqual((agreement.status, Student.objects.get().total_class_quota), ('CANCELLED', D(10)))
+        self.assertEqual([row['paid_at_stripe'] for row in autopay.agreement_data(agreement)['installments']], [False] * 4)
 
     def test_a_payment_stripe_is_still_processing_refuses_cancellation(self):
         agreement, gateway, _ = self.provisioned()
@@ -368,7 +386,7 @@ class AutopayCancellationTests(QuoteTestCase, APITestCase):
         agreement.refresh_from_db()
         self.assertEqual((agreement.status, agreement.setup_status), ('CANCELLED', 'READY'))
 
-    def test_finance_dashboard_and_student_list_show_the_balance_as_manual_payment(self):
+    def test_finance_dashboard_and_student_list_show_the_cancelled_balance_as_not_collected(self):
         agreement, gateway, subscription = self.provisioned()
         gateway.v1.invoices.list.return_value = page([])
         self.stripe_stops(gateway, subscription)
@@ -377,6 +395,9 @@ class AutopayCancellationTests(QuoteTestCase, APITestCase):
         finance = self.client.get(f'/api/sales/students/{student.pk}/finance/').json()
         self.assertEqual((finance['purchases'][0]['payment_status'], finance['summary']['autopay_amount']), ('AUTOPAY', '400'))
         self.assertEqual(dashboard._autopay(timezone.now(), [])['due']['count'], 3)
+        # While it collects, an administrator may cancel or convert it (who may is can_manage_autopay's).
+        brief = finance['autopay'][0]
+        self.assertEqual((brief['cancel_allowed'], brief['convert_allowed'], finance['can_manage_autopay']), (True, True, True))
         self.assertEqual(self.cancel(agreement, gateway, reason=REASON).status_code, 200)
         finance = self.client.get(f'/api/sales/students/{student.pk}/finance/').json()
         purchase = finance['purchases'][0]
@@ -385,9 +406,12 @@ class AutopayCancellationTests(QuoteTestCase, APITestCase):
         self.assertEqual((finance['summary']['autopay_amount'], finance['summary']['pending_amount']), ('0', '400'))
         brief = finance['autopay'][0]
         self.assertEqual((brief['status'], brief['manual_payment'], brief['unpaid_installments'], brief['unpaid_amount'],
-                          brief['next_collection_at'], brief['cancelled_by'], brief['cancellation_source']),
-                         ('CANCELLED', True, 3, '400', None, self.admin.full_name, 'ADMIN'))
-        self.assertEqual([row['awaiting_manual_payment'] for row in brief['schedule']], [False, True, True, True])
+                          brief['next_collection_at'], brief['next_retry_at'], brief['cancelled_by'], brief['cancellation_source']),
+                         ('CANCELLED', False, 3, '400', None, None, self.admin.full_name, 'ADMIN'))
+        # Not collected, and not offered for Add Payment: the administrator may convert it, not cancel it again.
+        self.assertEqual([row['awaiting_manual_payment'] for row in brief['schedule']], [False, False, False, False])
+        self.assertEqual([row['can_add_payment'] for row in brief['schedule']], [False, False, False, False])
+        self.assertEqual((brief['cancel_allowed'], brief['convert_allowed'], brief['conversion']), (False, True, None))
         self.assertEqual([row['status'] for row in brief['schedule']], ['PAID', 'SCHEDULED', 'SCHEDULED', 'SCHEDULED'])
         [row] = dashboard._purchases()
         self.assertEqual((row['plan'], row['status']), ('AUTOPAY', 'PARTIALLY_PAID'))
@@ -414,6 +438,62 @@ class AutopayCancellationTests(QuoteTestCase, APITestCase):
                 self.assertEqual(autopay.agreement_data(agreement)['attention_status'], expected)
                 self.assertEqual(serialize_student(Student.objects.get())['autopay']['attention_status'], expected)
 
+    def test_cancelling_clears_the_review_an_uncollectible_invoice_raised_and_keeps_every_installment(self):
+        agreement, gateway, subscription = self.provisioned()
+        first = agreement.installments.get(position=1)
+        self.deliver(agreement, gateway, first, 'invoice.payment_failed', 'open', intent_status='requires_payment_method')
+        # Its retries exhausted, Stripe marks the invoice uncollectible (its retry settings): the agreement needs review.
+        self.deliver(agreement, gateway, first, 'invoice.marked_uncollectible', 'uncollectible', intent_status='requires_payment_method')
+        agreement.refresh_from_db()
+        self.assertEqual((agreement.billing_status, agreement.billing_issue_scope, agreement.billing_message),
+                         ('REQUIRES_REVIEW', 'RECONCILIATION', billing.INVOICE_UNCOLLECTIBLE))
+        self.assertEqual(autopay.agreement_data(agreement)['attention_status'], 'REQUIRES_REVIEW')
+        uncollectible = self.invoice(agreement, first, 'uncollectible')
+        gateway.v1.invoices.list.return_value = page([uncollectible])
+        gateway.v1.invoices.void_invoice.return_value = {**uncollectible, 'status': 'void'}
+        self.stripe_stops(gateway, subscription)
+        before = self.terms(agreement)
+        self.client.force_authenticate(self.admin)
+        response = self.cancel(agreement, gateway, reason=REASON, void_invoice_ids=['in_native_1'])
+        self.assertEqual(response.status_code, 200, response.content)
+        gateway.v1.invoices.void_invoice.assert_called_once_with('in_native_1')
+        agreement.refresh_from_db()
+        # Cancelling is the administrator's decision on it: that review is cleared, and the agreement reads Cancelled.
+        self.assertEqual((agreement.status, agreement.billing_status, agreement.billing_issue_scope, agreement.billing_message),
+                         ('CANCELLED', 'PROVISIONED', '', ''))
+        self.assertIsNone(autopay.agreement_data(agreement)['attention_status'])
+        self.assertIsNone(serialize_student(Student.objects.get())['autopay']['attention_status'])
+        brief = self.client.get(f'/api/sales/students/{Student.objects.get().pk}/finance/').json()['autopay'][0]
+        self.assertEqual((brief['status'], brief['attention_status'], brief['review_reason']), ('CANCELLED', None, None))
+        # Every installment keeps its amount, classes and date, and nothing is credited; the EMI shows its invoice voided.
+        after = self.terms(agreement)
+        self.assertEqual([row[2:5] for row in after], [row[2:5] for row in before])
+        self.assertEqual(([row[1] for row in before], [row[1] for row in after]),
+                         (['PAID', 'UNCOLLECTIBLE', 'SCHEDULED', 'SCHEDULED'], ['PAID', 'VOID', 'SCHEDULED', 'SCHEDULED']))
+        self.assertEqual((Payment.objects.filter(status='SUCCEEDED').count(), Student.objects.get().total_class_quota), (1, D(2)))
+
+    def test_cancelling_keeps_a_review_raised_for_another_reason(self):
+        agreement, gateway, subscription = self.provisioned()
+        first = agreement.installments.get(position=1)
+        self.deliver(agreement, gateway, first, 'invoice.payment_failed', 'open', intent_status='requires_payment_method')
+        self.deliver(agreement, gateway, first, 'invoice.marked_uncollectible', 'uncollectible', intent_status='requires_payment_method')
+        # Another review is raised afterwards, so the agreement now needs review for that one.
+        billing.problem(agreement.pk, TERMS_DIFFER)
+        flag = ('REQUIRES_REVIEW', 'RECONCILIATION', TERMS_DIFFER)
+        agreement.refresh_from_db()
+        self.assertEqual((agreement.billing_status, agreement.billing_issue_scope, agreement.billing_message), flag)
+        uncollectible = self.invoice(agreement, first, 'uncollectible')
+        gateway.v1.invoices.list.return_value = page([uncollectible])
+        gateway.v1.invoices.void_invoice.return_value = {**uncollectible, 'status': 'void'}
+        self.stripe_stops(gateway, subscription)
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.cancel(agreement, gateway, reason=REASON, void_invoice_ids=['in_native_1']).status_code, 200)
+        agreement.refresh_from_db()
+        # The uncollectible invoice is voided, but that other review is not this decision's to clear: it stays.
+        self.assertEqual((agreement.status, agreement.billing_status, agreement.billing_issue_scope, agreement.billing_message),
+                         ('CANCELLED', *flag))
+        self.assertEqual(autopay.agreement_data(agreement)['attention_status'], 'REQUIRES_REVIEW')
+
     def test_the_database_keeps_each_change_as_it_was_requested(self):
         agreement, gateway, subscription = self.provisioned()
 
@@ -424,7 +504,7 @@ class AutopayCancellationTests(QuoteTestCase, APITestCase):
         def refused(action, message):
             with self.assertRaisesMessage(DatabaseError, message), transaction.atomic():
                 action()
-        starts_open = 'an AutoPay change starts open, after the first payment is verified, on an agreement not cancelled yet'
+        starts_open = 'an AutoPay change starts open, after the first payment is verified, on an agreement it can still change'
         keeps_request = 'an AutoPay change keeps its request, and is final once applied'
         refused(lambda: change(status='APPLIED', completed_at=timezone.now()).save(force_insert=True), starts_open)
         opened = change()
@@ -445,7 +525,71 @@ class AutopayCancellationTests(QuoteTestCase, APITestCase):
         opened.refresh_from_db()
         self.assertEqual((opened.status, opened.message), ('APPLIED', ''))
         refused(lambda: rows.update(message='Edited after applying.'), keeps_request)  # Final once applied.
-        refused(lambda: change().save(force_insert=True), starts_open)  # A cancelled agreement takes no new change.
+        refused(lambda: change().save(force_insert=True), starts_open)  # A cancelled agreement is not cancelled again.
+
+    def test_a_stop_stripe_made_on_its_own_waits_for_the_administrators_cancellation_which_voids_what_is_left(self):
+        agreement, gateway, subscription = self.provisioned()
+        first, second, third = agreement.installments.filter(position__gt=0)
+        self.deliver(agreement, gateway, first, 'invoice.payment_failed', 'open', intent_status='requires_payment_method')
+        # Stripe cancels the subscription itself (its retry settings, or someone in its Dashboard): Django follows and
+        # flags it, and voids nothing -- no administrator confirmed that.
+        subscription['status'] = gateway.v1.subscription_schedules.retrieve.return_value['status'] = 'canceled'
+        with mock.patch('sales.stripe_gateway.client', return_value=gateway):
+            self.assertEqual(self.webhook(self.subscription_event(subscription)).status_code, 200)
+        agreement.refresh_from_db()
+        self.assertEqual((agreement.status, agreement.cancellation_source, agreement.cancelled_by, agreement.billing_status,
+                          agreement.billing_message), ('CANCELLED', 'STRIPE', None, 'REQUIRES_REVIEW', billing.SUBSCRIPTION_STOPPED))
+        self.deliver(agreement, gateway, second, 'invoice.finalized', 'open')  # Finalized in the Dashboard meanwhile.
+        gateway.v1.invoices.void_invoice.assert_not_called()
+        second.refresh_from_db()
+        self.assertEqual(second.stripe_invoice_status, 'open')
+        # The administrator decides: Cancel AutoPay is still offered, and every invoice still payable is listed.
+        payable = [self.invoice(agreement, first, 'open'), self.invoice(agreement, second, 'open')]
+        gateway.v1.invoices.list.return_value = page(payable)
+        self.client.force_authenticate(self.admin)
+        facts = self.review(agreement, gateway).json()
+        self.assertEqual((facts['can_cancel'], facts['refusal'], [row['id'] for row in facts['stripe']['open_invoices']]),
+                         (True, None, ['in_native_1', 'in_native_2']))
+        status = self.client.get(f'/api/sales/students/{Student.objects.get().pk}/finance/').json()['autopay'][0]
+        self.assertEqual((status['cancel_allowed'], status['convert_allowed']), (True, True))
+
+        def void(invoice_id):
+            row = agreement.installments.get(stripe_invoice_id=invoice_id)
+            return self.invoice(agreement, row, 'void')
+        gateway.v1.invoices.void_invoice.side_effect = void
+        response = self.cancel(agreement, gateway, reason=REASON, void_invoice_ids=['in_native_1', 'in_native_2'])
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(sorted(call.args[0] for call in gateway.v1.invoices.void_invoice.call_args_list), ['in_native_1', 'in_native_2'])
+        # Already stopped at Stripe: read back as stopped, never cancelled twice.
+        gateway.v1.subscription_schedules.cancel.assert_not_called()
+        gateway.v1.subscriptions.cancel.assert_not_called()
+        agreement.refresh_from_db()
+        # Stripe's stop stays recorded as it happened; the decision is the administrator's change, and the flag is cleared.
+        self.assertEqual((agreement.status, agreement.cancellation_source, agreement.billing_status, agreement.billing_message),
+                         ('CANCELLED', 'STRIPE', 'PROVISIONED', ''))
+        change = AutopayChange.objects.get()
+        self.assertEqual((change.kind, change.status, change.requested_by, change.reason, change.previous_state['status']),
+                         ('CANCEL', 'APPLIED', self.admin, REASON, 'CANCELLED'))
+        self.assertEqual([row['id'] for row in change.result['voided']], ['in_native_1', 'in_native_2'])
+        self.assertEqual(list(agreement.installments.filter(position__gt=0).values_list('status', flat=True)), ['VOID', 'VOID', 'SCHEDULED'])
+        [cancelled] = self.logged('autopay.cancelled')
+        self.assertEqual((cancelled.actor_id, cancelled.changes), (self.admin.pk, {'status': {'old': 'CANCELLED', 'new': 'CANCELLED'}}))
+        # Decided: Cancel is not offered again (sending it again is safe); conversion still is.
+        facts = self.review(agreement, gateway).json()
+        self.assertEqual((facts['can_cancel'], facts['refusal']['error']), (False, 'ALREADY_CANCELLED'))
+        self.assertEqual(self.cancel(agreement, gateway, reason='A second attempt to cancel.').status_code, 200)
+        self.assertEqual(AutopayChange.objects.count(), 1)
+        # An invoice someone finalizes afterwards is voided at once: the administrator confirmed voiding every one.
+        gateway.v1.invoices.void_invoice.reset_mock()
+        gateway.v1.invoices.void_invoice.side_effect = lambda invoice_id: self.invoice(agreement, third, 'void')
+        self.deliver(agreement, gateway, third, 'invoice.finalized', 'open')
+        gateway.v1.invoices.void_invoice.assert_called_once_with('in_native_3')
+        third.refresh_from_db()
+        agreement.refresh_from_db()
+        self.assertEqual((third.status, third.stripe_invoice_status, agreement.billing_status), ('VOID', 'void', 'PROVISIONED'))
+        [late] = self.logged('autopay.late_invoice_voided')
+        self.assertEqual((late.actor_id, late.context['invoice'], late.context['position'], late.context['amount']),
+                         (None, 'in_native_3', 3, '100'))
 
 
 class AutopayChangeMigrationTests(TransactionTestCase):

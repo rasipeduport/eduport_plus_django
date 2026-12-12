@@ -2,9 +2,10 @@
 
 After enrollment the student's purchases -- the initial sale and each additional
 purchase -- are collected here, never from the enquiry (payments.enrolled_refusal).
-Nothing here computes money of its own: amounts come from payments.allocation,
-direct receipts pass payments.check_receipt and store_proof as the BDE's do, and
-payments.succeed settles them. Every verified payment adds its own classes to the
+Nothing here computes money of its own: amounts come from payments.allocation
+(or, for Add Payment on an AutoPay converted to ordinary payment, from the EMI's
+frozen amount and classes), direct receipts pass payments.check_receipt and
+store_proof as the BDE's do, and payments.succeed settles them. Every verified payment adds its own classes to the
 student's quota, once (sales.class_credits). A prefilled student's opening hours
 (students.StudentOpeningBalance) count as purchased and paid classes; they have
 no purchase or payment of their own.
@@ -15,13 +16,13 @@ from django.db import transaction
 from django.db.models import Sum
 from django.utils import timezone
 
-from . import autopay, payments, quotes
+from . import autopay, payments, quotes, review
 from .additional_purchases import blockers, sale_summary, student_and_account
-from .autopay_models import AutopayAgreement, AutopayInstallment
+from .autopay_models import AutopayAgreement, AutopayAttempt, AutopayInstallment
 from .ledger_models import Refund
 from .payment_models import Payment, PaymentMethod, PaymentStatus, Purchase, Sale, SaleKind
 from .pricing import plain
-from .student_accounts import account_data, lock_identity, refusal
+from .student_accounts import account_data, is_admin, lock_identity, refusal
 
 ZERO = Decimal('0')
 # Refunds still open or settled; until a refund policy is approved they change neither balances nor classes.
@@ -99,43 +100,111 @@ def history_rows(rows):
     return data
 
 
-def schedule_row(row, installment):
-    """One payment of an agreement's frozen schedule (autopay.agreement_data): the first payment, then each EMI."""
-    payment = installment.payment
+def schedule_row(row, installment, ordinary=None, collectible=False):
+    """One payment of an agreement's frozen schedule (autopay.agreement_data): the first payment, then each EMI.
+
+    ``ordinary`` is the payment Add Payment recorded for this EMI after conversion (open or received), and
+    ``collectible`` whether Add Payment may collect this EMI now (emi_refusal).
+    """
+    paid_ordinarily = ordinary is not None and ordinary.status == PaymentStatus.SUCCEEDED
+    payment = ordinary if paid_ordinarily else installment.payment
     failed = [attempt for attempt in row['attempts'] if attempt['error_code']]
+    if paid_ordinarily:
+        method_label = payment.get_method_display()
+        reference = payment.transaction_reference or payment.stripe_payment_intent or None
+    else:
+        method_label = ('Stripe · Autopay' if row['position'] else payment.get_method_display()) if payment else None
+        reference = row['stripe_invoice_number'] or (payment.stripe_payment_intent if payment else None) or None
     return {
         'id': row['id'], 'position': row['position'], 'classes': row['classes'], 'amount': row['amount'],
         'due_at': row['due_at'], 'paid_at': row['paid_at'], 'status': row['status'],
-        'method_label': ('Stripe · Autopay' if row['position'] else payment.get_method_display()) if payment else None,
-        'reference': row['stripe_invoice_number'] or (payment.stripe_payment_intent if payment else None) or None,
+        'method_label': method_label, 'reference': reference,
         'failure_code': failed[-1]['error_code'] if failed else None,
-        'failure_message': (payment.failure_message or None) if payment else None,
+        'failure_message': (installment.payment.failure_message or None) if installment.payment else None,
         # A paid invoice is the instalment's receipt. An unpaid one is the parent's
         # payment page, which stays with administrators on the enquiry (payments.sale_data).
-        'invoice_url': (installment.stripe_invoice_url or None) if row['status'] == 'PAID' else None,
+        # An EMI paid with Add Payment has its payment as the receipt: its voided invoice never is.
+        'invoice_url': (installment.stripe_invoice_url or None) if row['status'] == 'PAID' and not paid_ordinarily else None,
         'stripe_invoice_status': row['stripe_invoice_status'] or None,
         'awaiting_manual_payment': row['awaiting_manual_payment'],
+        'paid_at_stripe': row['paid_at_stripe'],
+        # Add Payment (a converted AutoPay): the payment for this EMI, and whether it may be collected now.
+        'ordinary_payment': {'id': str(ordinary.pk), 'status': ordinary.status, 'method': ordinary.method} if ordinary else None,
+        'link_pending': ordinary is not None and ordinary.status == PaymentStatus.PENDING,
+        'can_add_payment': collectible,
     }
 
 
+def emi_refusal(sale, agreement, installment):
+    """Why Add Payment cannot collect this EMI now (a SalesError), or None.
+
+    Only a converted AutoPay is collected this way: EMIs in order, one at a time, each for exactly its own amount and
+    classes. Never one Stripe reported paid on its invoice, one whose invoice a parent can still pay, or one whose
+    automatic card charge (older agreements) has no final result yet. The caller holds the sale lock to act on it.
+    """
+    from .billing import LIVE_ATTEMPTS
+    if agreement.status != 'CONVERTED':
+        return refusal('NOT_CONVERTED', 'Add Payment collects the EMIs of an AutoPay converted to ordinary payment. '
+                       'Convert this AutoPay first.', 409)
+    if installment.status == 'PAID':
+        return refusal('EMI_PAID', 'This EMI is already paid.', 409)
+    earliest = agreement.installments.filter(position__gt=0).exclude(status='PAID').order_by('position').first()
+    if earliest.pk != installment.pk:
+        return refusal('EARLIER_EMI_UNPAID', f'Collect EMI {earliest.position} first: EMIs are collected in order, one at a time.', 409)
+    if installment.position in autopay.paid_at_stripe(agreement):
+        return refusal('PAID_AT_STRIPE', 'Stripe reported this EMI paid on its invoice. It is credited once Stripe confirms the '
+                       'payment; no other payment is needed.', 409)
+    if installment.stripe_invoice_status in autopay.PAYABLE_INVOICES:
+        return refusal('INVOICE_PAYABLE', 'This EMI’s Stripe invoice can still be paid by the parent. It must be voided before '
+                       'another payment is taken.', 409)
+    if agreement.collection_engine == 'LEGACY_PI' and AutopayAttempt.objects.filter(
+            installment=installment, status__in=[*LIVE_ATTEMPTS, 'REQUIRES_RECONCILIATION']).exists():
+        return refusal('PAYMENT_IN_PROGRESS', 'An automatic card charge for this EMI has no final result yet. Wait until it is '
+                       'resolved, then add the payment.', 409)
+    if sale.payments.filter(status=PaymentStatus.PENDING).exists():
+        return refusal('PAYMENT_PENDING', 'A payment link is still pending. Let it complete or expire it first.', 409)
+    return None
+
+
 def autopay_brief(agreement):
-    """An Autopay agreement and its schedule, to read; managing it is not the Finance tab's."""
+    """An Autopay agreement and its schedule, the same for the student's mentor and an administrator.
+
+    Whether Cancel AutoPay and Convert to Ordinary Payment suit its state now is here; who may use them is
+    finance()'s can_manage_autopay. After conversion, each unpaid EMI shows whether Add Payment may collect it.
+    Its issues (sales.review) sit beside its status, never in its place: open until an administrator resolves
+    them, then kept with who resolved them, when and why.
+    """
+    from .billing import stop_allowed
     data = autopay.agreement_data(agreement)
     rows = data['installments']
     installments = {str(row.pk): row for row in agreement.installments.select_related('payment')}
+    ordinary = {str(row.emi_id): row for row in Payment.objects.filter(
+        emi__agreement=agreement, status__in=[PaymentStatus.PENDING, PaymentStatus.SUCCEEDED])}
+    earliest = next((row for row in rows if row['position'] > 0 and row['status'] != 'PAID'), None)
+    collectible = earliest is not None and emi_refusal(agreement.purchase.sale, agreement, installments[earliest['id']]) is None
+    # Flagged for review in Stripe Billing (autopay.attention_status is then the flag itself): its message says why.
+    flagged = data['collection_engine'] == 'STRIPE_BILLING' and data['attention_status'] == data['billing_status']
     return {'id': data['id'], 'sale_id': str(agreement.purchase.sale_id), 'purchase_kind': agreement.purchase.sale.kind,
             'reference': agreement.purchase.quote.reference,
             'status': data['status'], 'attention_status': data['attention_status'], 'billing_timezone': data['billing_timezone'],
-            'next_collection_at': data['next_collection_at'], 'package_amount': data['package_amount'],
+            'review_reason': (data['billing_message'] or None) if flagged else None,
+            'issues': review.agreement_issues(agreement),
+            'next_collection_at': data['next_collection_at'],
+            # Stripe's next recovery attempt of a failed EMI; none once collection has stopped (cancelled or converted).
+            'next_retry_at': None if data['cancelled_at'] else data['next_retry_at'],
+            'package_amount': data['package_amount'],
             'paid_amount': plain(Decimal(data['package_amount']) - Decimal(data['remaining_amount'])),
             'remaining_amount': data['remaining_amount'], 'installments_total': len(rows),
             'installments_paid': sum(1 for row in rows if row['status'] == 'PAID'),
             'card_brand': data['card_brand'], 'card_last4': data['card_last4'], 'cancelled_at': data['cancelled_at'],
             'cancelled_by': data['cancelled_by'], 'cancellation_source': data['cancellation_source'],
             'cancellation_reason': data['cancellation_reason'], 'cancellation': data['cancellation'],
+            'conversion': data['conversion'],
+            'cancel_allowed': stop_allowed(agreement, 'CANCEL'), 'convert_allowed': stop_allowed(agreement, 'CONVERT'),
             'manual_payment': data['manual_payment'], 'unpaid_installments': data['unpaid_installments'],
             'unpaid_amount': data['unpaid_amount'],
-            'schedule': [schedule_row(row, installments[row['id']]) for row in rows]}
+            'schedule': [schedule_row(row, installments[row['id']], ordinary.get(row['id']),
+                                      collectible and row is earliest) for row in rows]}
 
 
 def _imported_summary(sale, payments_received, classes, amount):
@@ -197,6 +266,8 @@ def finance(actor, student_id, request=None):
         },
         'purchases': rows,
         'autopay': [autopay_brief(agreement) for agreement in agreements],
+        # Cancel AutoPay and Convert to Ordinary Payment are an administrator's; Add Payment is the mentor's too.
+        'can_manage_autopay': is_admin(actor, request),
         'blockers': found, 'can_add': not found,
         'can_collect': any(row['can_collect'] for row in rows),
         'stripe_configured': payments.stripe_configured(),
@@ -206,7 +277,7 @@ def finance(actor, student_id, request=None):
 def payment_history(actor, student_id, request=None, sale_id=None, status=None, method=None):
     """Every payment on the student's account, newest first, optionally of one purchase, status or method."""
     _student, account = student_and_account(actor, student_id, request)
-    rows = (Payment.objects.filter(sale__account=account).select_related('sale', 'recorded_by', 'imported_record')
+    rows = (Payment.objects.filter(sale__account=account).select_related('sale', 'recorded_by', 'imported_record', 'emi')
             .order_by('-created_at', '-pk'))
     if sale_id:
         rows = rows.filter(sale_id=sale_id)
@@ -223,7 +294,7 @@ def state(actor, sale_id, request=None):
     purchase = _purchase(sale)
     paid = payments.received(sale)
     summary = sale_summary(sale)
-    rows = list(sale.payments.select_related('recorded_by', 'sale').order_by('created_at', 'pk'))
+    rows = list(sale.payments.select_related('recorded_by', 'sale', 'emi').order_by('created_at', 'pk'))
     agreement = AutopayAgreement.objects.select_related('purchase__quote', 'purchase__sale', 'created_by').filter(purchase=purchase).first()
     return {
         'sale': {'id': str(sale.pk), 'kind': sale.kind, 'created_at': sale.created_at.isoformat(),
@@ -256,9 +327,10 @@ def amount(actor, sale_id, data, request=None):
 
 
 def collect(actor, sale_id, data, request=None):
-    """A one-time Stripe link, or a direct receipt with its proof, for some or all of a purchase's unpaid classes.
+    """A one-time Stripe link, or a direct receipt with its proof, for some or all of a purchase's unpaid classes --
+    or, with ``installment_id`` (Add Payment on an AutoPay converted to ordinary payment), for that one EMI.
 
-    The amount is always calculated here from the purchase; a receipt must state exactly that amount.
+    The amount is always calculated here, from the purchase or the EMI; a receipt must state exactly that amount.
     """
     enrolled_sale(actor, sale_id, request)  # Refuse before opening the transaction; checked again under the lock.
     if data['method'] != PaymentMethod.STRIPE:
@@ -284,21 +356,35 @@ def _record(actor, sale_id, data, request=None):
                     raise refusal('IDEMPOTENCY_CONFLICT', 'That request ID was already used for a different collection.', 409)
                 return existing
             purchase = _purchase(sale)
-            if AutopayAgreement.objects.filter(purchase=purchase).exists():
+            agreement = AutopayAgreement.objects.filter(purchase=purchase).first()
+            emi = None
+            if data.get('installment_id'):
+                # Add Payment: one EMI of a converted AutoPay, earliest first, for exactly its own amount and classes.
+                found = agreement and agreement.installments.filter(pk=data['installment_id'], position__gt=0).first()
+                if not found:
+                    raise refusal('NOT_FOUND', 'No such EMI on this purchase.', 404)
+                agreement, emi = autopay.lock_installment(found.pk)
+                refused = emi_refusal(sale, agreement, emi)
+                if refused:
+                    raise refused
+            elif agreement is not None:
                 raise refusal('AUTOPAY_EXISTS', 'This purchase is collected by its Autopay agreement.', 409)
             if sale.payments.filter(status=PaymentStatus.PENDING).exists():
                 raise refusal('PAYMENT_PENDING', 'A payment link is still pending. Let it complete or expire it first.', 409)
             if not direct and not payments.stripe_configured():
                 raise refusal('STRIPE_NOT_CONFIGURED', 'Configure matching Stripe credentials before collecting through Stripe.', 503)
-            due, classes = payments.allocation(purchase.amount, purchase.classes, payments.received(sale), data['classes'],
-                                               purchase.collection_mode)
+            if emi is not None:
+                due, classes = emi.amount, emi.classes
+            else:
+                due, classes = payments.allocation(purchase.amount, purchase.classes, payments.received(sale), data['classes'],
+                                                   purchase.collection_mode)
             if direct:
                 payments.check_receipt(data, due)
             payment = Payment(id=data['request_id'], request_id=data['request_id'], sale=sale, purchase=purchase, purpose='TUITION',
                               method=data['method'], collection_mode=purchase.collection_mode, amount=due, classes=classes,
                               recorded_by=actor, payment_date=data.get('payment_date') or timezone.localdate(),
                               received_confirmed=data.get('received_confirmed', False) if direct else False,
-                              transaction_reference=data.get('transaction_reference', '') if direct else '')
+                              transaction_reference=data.get('transaction_reference', '') if direct else '', emi=emi)
             if direct:
                 stored_proof = payments.store_proof(payment, data['proof'])
             payment.save(force_insert=True)
@@ -310,7 +396,8 @@ def _record(actor, sale_id, data, request=None):
                 from .checkout import prepare
                 prepare(payment)
             payments.audit('payment.create', sale, actor, request, payment=str(payment.pk), amount=plain(due),
-                           classes=plain(classes), method=payment.method)
+                           classes=plain(classes), method=payment.method,
+                           **({'emi': str(emi.pk), 'emi_position': emi.position} if emi is not None else {}))
             return payment
     except Exception:
         if stored_proof:

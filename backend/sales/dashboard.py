@@ -50,7 +50,8 @@ OUTSTANDING_ROWS = 8
 RECENT_ROWS = 8
 # Autopay collections due within this many days are the ones coming up.
 DUE_DAYS = 30
-FINISHED_AGREEMENTS = ('COMPLETED', 'CANCELLED')
+# No longer collecting automatically: paid off, cancelled, or converted to ordinary payment (collected EMI by EMI).
+FINISHED_AGREEMENTS = ('COMPLETED', 'CANCELLED', 'CONVERTED')
 # Installments that will not be collected: paid, cancelled with their agreement, or written off in Stripe.
 CLOSED_INSTALLMENTS = ('PAID', 'CANCELLED', 'VOID', 'UNCOLLECTIBLE')
 PAYMENT_TYPES = ('INITIAL', 'TOKEN', 'AUTOPAY_INITIAL', 'BALANCE', 'AUTOPAY_INSTALLMENT', 'ADDITIONAL')
@@ -249,7 +250,7 @@ def _autopay(now, received):
         agreement__cancelled_at__isnull=True)
     collected = [payment for payment, kind in received if kind == 'AUTOPAY_INSTALLMENT']
     return {
-        'counts': {status: counts[status] for status in ('ACTIVE', 'SETTING_UP', 'COMPLETED', 'CANCELLED')},
+        'counts': {status: counts[status] for status in ('ACTIVE', 'SETTING_UP', 'COMPLETED', 'CANCELLED', 'CONVERTED')},
         'collected': {'count': len(collected), 'amount': plain(_total(payment.amount for payment in collected))},
         'due': {'days': DUE_DAYS, 'count': due.count(), 'amount': plain(due.aggregate(n=Sum('amount'))['n'] or ZERO)},
         'attention': attention,

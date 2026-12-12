@@ -28,8 +28,14 @@ logger = logging.getLogger(__name__)
 STOPPED_SCHEDULES = ('canceled', 'completed', 'released', 'aborted')
 STOPPED_SUBSCRIPTIONS = ('canceled', 'incomplete_expired')
 STOPPED_IN_STRIPE = 'The Stripe schedule was stopped or released. Review outstanding installments; historical terms were preserved.'
+SUBSCRIPTION_STOPPED = 'Stripe subscription collection is stopped. Review its status and recovery settings; outstanding installments were preserved.'
 LATE_COLLECTION = ('Stripe is still collecting for an AutoPay an administrator cancelled. Cancel its schedule in Stripe; '
                    'no classes are credited for it automatically.')
+# An EMI's invoice Stripe marked uncollectible once its payment kept failing (its retry settings). Cancel AutoPay and
+# Convert to Ordinary Payment void that invoice and are the administrator's decision on it, so either clears this
+# review once applied (_apply). Kept apart from the review a void made in Stripe raises, which they never clear.
+INVOICE_UNCOLLECTIBLE = ('An installment invoice was marked uncollectible in Stripe. Its unpaid allocation remains visible '
+                         'for Admin review.')
 INVOICE_EVENTS = {'invoice.created', 'invoice.finalized', 'invoice.updated', 'invoice.finalization_failed',
                   'invoice.payment_failed', 'invoice.payment_action_required', 'invoice.paid',
                   'invoice.voided', 'invoice.marked_uncollectible', 'invoice.payment_succeeded'}
@@ -215,7 +221,7 @@ def refresh_current_method(agreement, gateway=None, subscription=None):
         agreement.card_brand, agreement.card_last4 = method.get('card', {}).get('brand', ''), method.get('card', {}).get('last4', '')
         agreement.setup_status, agreement.setup_message = 'READY', ''
         agreement.ready_at = agreement.ready_at or timezone.now()
-        if agreement.status not in ('COMPLETED', 'CANCELLED'):
+        if agreement.status not in ('COMPLETED', 'CANCELLED', 'CONVERTED'):
             agreement.status = 'ACTIVE'
         if subscription_id:
             agreement.stripe_subscription_id = subscription_id
@@ -223,7 +229,7 @@ def refresh_current_method(agreement, gateway=None, subscription=None):
             agreement.billing_status, agreement.billing_message, agreement.billing_issue_scope = 'PROVISIONED', '', ''
     except (stripe.StripeError, ValueError, payments.SalesError, StripeCustomer.DoesNotExist) as exc:
         agreement.setup_status = 'UNSUPPORTED' if agreement.setup_status == 'UNSUPPORTED' else 'INCOMPLETE'
-        if agreement.status not in ('COMPLETED', 'CANCELLED'):
+        if agreement.status not in ('COMPLETED', 'CANCELLED', 'CONVERTED'):
             agreement.status = 'SETUP_INCOMPLETE'
         agreement.setup_message = str(exc)[:255] if isinstance(exc, ValueError) else 'Current Billing payment-method verification is incomplete. Admin follow-up is required.'
     agreement.save(update_fields=['stripe_subscription_id', 'stripe_payment_method_id', 'card_brand', 'card_last4',
@@ -458,7 +464,7 @@ def provision_ready():
     ids = AutopayAgreement.objects.filter(collection_engine=ENGINE, initial_paid_at__isnull=False,
         setup_status='READY', stripe_schedule_id__isnull=True, cancelled_at__isnull=True,
         billing_status__in=['NOT_PROVISIONED', 'SUBMITTING', 'UNKNOWN']).exclude(
-        pk__in=AutopayChange.objects.filter(kind='CANCEL', status='SUBMITTING').values('agreement_id')).values_list('pk', flat=True)
+        pk__in=AutopayChange.objects.filter(kind__in=STOP_KINDS, status='SUBMITTING').values('agreement_id')).values_list('pk', flat=True)
     for agreement_id in list(ids):
         try:
             provision(agreement_id)
@@ -629,8 +635,20 @@ def _reconcile_invoice(event, record):
         raise
     agreement.stripe_subscription_status = subscription.get('status', '')
     agreement.save(update_fields=['stripe_subscription_status'])
+    if invoice.get('status') in autopay.PAYABLE_INVOICES and stopped_by_admin(agreement):
+        # Finalized after an administrator's Cancel or Convert was applied: they confirmed voiding every payable
+        # invoice of this agreement, so this one is voided too and never left payable.
+        invoice = _void_late(gateway, agreement, installment, invoice)
     if installment.status == 'PAID':
-        if invoice.get('status') != 'paid':
+        ordinary = installment.ordinary_payments.filter(status='SUCCEEDED').exists()
+        if ordinary and invoice.get('status') == 'paid':
+            # Paid twice: with Add Payment after conversion, then on its old Stripe invoice. Never credited again: an
+            # issue on the agreement, shown on the student's Finance tab until an administrator resolves it.
+            from . import review
+            review.paid_twice('INVOICE', agreement, installment, invoice, record)
+            record.outcome, record.error = 'REJECTED', 'EMI already paid by an ordinary payment; invoice payment not credited. Refund required.'
+            return
+        if invoice.get('status') != 'paid' and not ordinary:
             problem(agreement.pk, 'A previously settled invoice changed at Stripe. Review its history; no automatic quota reversal was made.')
         record.outcome = 'DUPLICATE'; return
     installment.stripe_invoice_id = invoice['id']
@@ -677,7 +695,9 @@ def _reconcile_invoice(event, record):
         installment.status = 'VOID' if status == 'void' else 'UNCOLLECTIBLE'
         payment.status = 'FAILED'; payment.save(update_fields=['status'])
         installment.save(update_fields=['status'])
-        if not (status == 'void' and requested_void(agreement, invoice['id'])):
+        if status == 'uncollectible':
+            problem(agreement.pk, INVOICE_UNCOLLECTIBLE)
+        elif not requested_void(agreement):
             problem(agreement.pk, 'An installment invoice is void or uncollectible. Its unpaid allocation remains visible for Admin review.')
     elif event['type'] in ('invoice.payment_failed', 'invoice.payment_action_required'):
         # Retrieve current intent for accurate failure/SCA details; do not create or confirm one.
@@ -725,7 +745,7 @@ def process_event(event, record):
                 # AutoPay is cancelled or being cancelled: the card no longer matters and nothing may collect.
                 # Stripe's stop is the administrator's; a subscription still live after cancellation is stopped.
                 if subscription.get('status') in STOPPED_SUBSCRIPTIONS:
-                    stopped_in_stripe(agreement, 'Stripe subscription collection is stopped. Review its status and recovery settings; outstanding installments were preserved.')
+                    stopped_in_stripe(agreement, SUBSCRIPTION_STOPPED)
                 elif agreement.cancelled_at:
                     _stop_late_collection(agreement)
                 record.outcome = 'PROCESSED'; return
@@ -739,9 +759,9 @@ def process_event(event, record):
                 mark_current_method_problem(agreement)
             if subscription.get('status') in ('canceled', 'incomplete_expired'):
                 agreement.refresh_from_db()
-                stopped_in_stripe(agreement, 'Stripe subscription collection is stopped. Review its status and recovery settings; outstanding installments were preserved.')
+                stopped_in_stripe(agreement, SUBSCRIPTION_STOPPED)
             elif subscription.get('status') in ('unpaid', 'paused') and agreement.installments.exclude(status='PAID').exists():
-                problem(agreement.pk, 'Stripe subscription collection is stopped. Review its status and recovery settings; outstanding installments were preserved.')
+                problem(agreement.pk, SUBSCRIPTION_STOPPED)
             elif subscription.get('pause_collection'):
                 problem(agreement.pk, 'Stripe invoice collection is paused. Review the native subscription settings; no unpaid classes were credited.')
             record.outcome = 'PROCESSED'
@@ -762,8 +782,10 @@ def process_event(event, record):
 def stopped_in_stripe(agreement, message):
     """Keep Django in step when collection stops at Stripe.
 
-    While an administrator's cancellation is being confirmed, the stop is theirs: it is recorded with their name,
-    reason and requester, and raises no review. Any other stop is recorded as Stripe's and flagged for review.
+    While an administrator's cancellation or conversion is being confirmed, the stop is theirs: it is recorded with
+    their name, reason and requester, and raises no review (a conversion becomes CONVERTED once it is applied, after
+    every payable invoice is voided). Any other stop is recorded as Stripe's and flagged: the administrator then
+    decides, with Cancel AutoPay or Convert to Ordinary Payment. Nothing is voided without that decision.
     """
     if agreement.cancelled_at or not agreement.installments.exclude(status='PAID').exists():
         return
@@ -779,23 +801,76 @@ def stopped_in_stripe(agreement, message):
     problem(agreement.pk, message)
 
 
-# ---------------------------------------------------------------- cancellation by an administrator
+# ---------------------------------------------------------------- Cancel AutoPay and Convert to Ordinary Payment
 #
-# Cancelling stops collection for good. Every installment keeps its amount, classes, date and status; paid ones, their
-# payments and the classes they credited stay as they are. What is still unpaid is collected by hand from then on.
+# Both stop collection for good, and void every invoice a parent could still pay at Stripe, after the administrator
+# confirms them. Every installment keeps its amount, classes, date and status; paid ones, their payments and the
+# classes they credited stay as they are. CANCEL leaves what is unpaid for a later decision (it can be converted);
+# CONVERT (final) opens Add Payment for it: one ordinary payment per EMI, earliest first (sales.student_finance).
 
+# The administrator's changes that stop collection: Cancel AutoPay, and Convert to Ordinary Payment.
+STOP_KINDS = ('CANCEL', 'CONVERT')
 # Older agreements charge cards from Django: a charge in one of these states could still complete.
 LIVE_ATTEMPTS = ('SUBMITTING', 'PENDING', 'UNKNOWN', 'REQUIRES_CUSTOMER_ACTION')
 
 
 def cancelling(agreement):
-    """The administrator's cancellation of this agreement still being confirmed with Stripe, if any."""
-    return AutopayChange.objects.filter(agreement=agreement, kind='CANCEL', status='SUBMITTING').first()
+    """The administrator's cancellation or conversion of this agreement still being confirmed with Stripe, if any."""
+    return AutopayChange.objects.filter(agreement=agreement, kind__in=STOP_KINDS, status='SUBMITTING').first()
 
 
-def requested_void(agreement, invoice_id):
-    """Whether an administrator's cancellation asked Stripe to void this invoice: an expected void, not a problem."""
-    return AutopayChange.objects.filter(agreement=agreement, kind='CANCEL', void_invoice_ids__contains=[invoice_id]).exists()
+def requested_void(agreement):
+    """Whether an administrator asked to stop this agreement (Cancel or Convert), which voids every payable invoice:
+    a void is then expected, not a problem."""
+    return AutopayChange.objects.filter(agreement=agreement, kind__in=STOP_KINDS).exists()
+
+
+def stopped_by_admin(agreement):
+    """Whether an administrator's Cancel or Convert of this agreement is applied: Stripe confirmed it stopped."""
+    return AutopayChange.objects.filter(agreement=agreement, kind__in=STOP_KINDS, status='APPLIED').exists()
+
+
+def _stripe_stopped(agreement):
+    """Stopped by Stripe on its own and not yet decided: an administrator may still cancel it (or convert it)."""
+    return (agreement.cancellation_source == 'STRIPE'
+            and not AutopayChange.objects.filter(agreement=agreement, kind='CANCEL', status='APPLIED').exists())
+
+
+def _void_late(gateway, agreement, installment, invoice):
+    """Void an invoice Stripe finalized after the administrator's stop was applied, and record it. Returns Stripe's invoice."""
+    try:
+        invoice = data(gateway.v1.invoices.void_invoice(invoice['id']))
+    except stripe.InvalidRequestError:
+        invoice = data(gateway.v1.invoices.retrieve(invoice['id']))  # Voided or paid meanwhile: read back, never assumed.
+    if invoice.get('status') == 'void':
+        payments.audit('autopay.late_invoice_voided', agreement.purchase.sale, None, agreement=str(agreement.pk),
+                       invoice=invoice['id'], number=invoice.get('number') or None, position=installment.position,
+                       amount=plain(installment.amount))
+    return invoice
+
+
+def _already(agreement, kind):
+    """Whether the agreement already is what ``kind`` makes it: sending the request again changes nothing."""
+    if kind == 'CONVERT':
+        return agreement.status == 'CONVERTED'
+    return agreement.status != 'CONVERTED' and bool(agreement.cancelled_at) and not _stripe_stopped(agreement)
+
+
+def stop_refusal(agreement, kind):
+    """Why an administrator cannot cancel (CANCEL) or convert (CONVERT) this agreement now (a SalesError), or None."""
+    if _already(agreement, kind):
+        return (payments.refusal('ALREADY_CONVERTED', 'AutoPay is already converted to ordinary payment.', 409) if kind == 'CONVERT'
+                else payments.refusal('ALREADY_CANCELLED', 'AutoPay is already cancelled.', 409))
+    if agreement.status == 'CONVERTED':
+        return payments.refusal('ALREADY_CONVERTED', 'AutoPay is already converted to ordinary payment. Its EMIs are '
+                                'collected with Add Payment; it cannot be cancelled.', 409)
+    return cancel_refusal(agreement)
+
+
+def stop_allowed(agreement, kind):
+    """Whether this agreement's state lets an administrator cancel (CANCEL) or convert (CONVERT) it now, before Stripe
+    is checked. The same for every reader: who may act is checked separately (student_accounts.is_admin)."""
+    return not cancelling(agreement) and stop_refusal(agreement, kind) is None
 
 
 def cancel_refusal(agreement):
@@ -815,11 +890,13 @@ def cancel_refusal(agreement):
 def can_cancel(actor, agreement, request=None):
     """Whether this user may cancel the agreement's AutoPay now: the Hub's Cancel AutoPay action."""
     from .student_accounts import is_admin
-    return (bool(agreement) and not agreement.cancelled_at and is_admin(actor, request)
-            and not cancelling(agreement) and cancel_refusal(agreement) is None)
+    return bool(agreement) and is_admin(actor, request) and stop_allowed(agreement, 'CANCEL')
 
 
 def _in_progress(change):
+    if change.kind == 'CONVERT':
+        return SalesError('CONVERT_IN_PROGRESS', 'A conversion of this AutoPay to ordinary payment is already being confirmed '
+                          'with Stripe. It finishes automatically.', 409, request_id=str(change.pk))
     return SalesError('CANCEL_IN_PROGRESS', 'A cancellation of this AutoPay is already being confirmed with Stripe. '
                       'It finishes automatically.', 409, request_id=str(change.pk))
 
@@ -827,7 +904,7 @@ def _in_progress(change):
 def _admin_agreement(actor, agreement_id, request):
     from .student_accounts import is_admin
     if not is_admin(actor, request):
-        raise payments.refusal('FORBIDDEN', 'Only an administrator can cancel Autopay.', 403)
+        raise payments.refusal('FORBIDDEN', 'Only an administrator can cancel Autopay or convert it to ordinary payment.', 403)
     agreement = AutopayAgreement.objects.select_related('purchase__sale').filter(pk=agreement_id).first()
     if agreement is None:
         raise payments.refusal('NOT_FOUND', 'No such Autopay agreement.', 404)
@@ -857,13 +934,15 @@ def _subscription_ids(agreement, schedules):
     return ids
 
 
-def _invoices(gateway, agreement, subscription_ids):
-    """The agreement's invoices Stripe has not settled: drafts, and open or uncollectible ones a parent can still pay."""
+def _invoices(gateway, agreement, subscription_ids, paid=False):
+    """The agreement's invoices Stripe has not settled: drafts, and open or uncollectible ones a parent can still pay.
+    With ``paid``, its paid invoices as well."""
+    statuses = ('draft', *autopay.PAYABLE_INVOICES, *(('paid',) if paid else ()))
     rows = []
     for subscription_id in subscription_ids:
         for invoice in gateway.v1.invoices.list({'subscription': subscription_id, 'limit': 100}).auto_paging_iter():
             invoice = data(invoice)
-            if (invoice.get('status') in ('draft', *autopay.PAYABLE_INVOICES)
+            if (invoice.get('status') in statuses
                     and identifier(invoice.get('customer')) == agreement.stripe_customer_id):
                 rows.append(invoice)
     return rows
@@ -961,7 +1040,8 @@ def _stop_late_collection(agreement, remote=None):
 
 
 def _check_invoices(agreement, void_ids):
-    """Before anything changes: no invoice payment is in flight, and every invoice to void is open on this agreement."""
+    """Before anything changes: no invoice payment is in flight, and the invoices confirmed for voiding are exactly
+    the ones a parent can still pay on this agreement -- every one is voided, none is left payable."""
     from .stripe_gateway import client
     try:
         gateway = client()
@@ -972,10 +1052,10 @@ def _check_invoices(agreement, void_ids):
         raise payments.refusal('STRIPE_UNAVAILABLE', 'Stripe could not be reached to check open invoices. Nothing changed; try again.', 503) from exc
     if busy:
         raise payments.refusal('PAYMENT_PROCESSING', 'Stripe is still processing a payment of an open invoice. Wait for its '
-                               'result, then cancel AutoPay.', 409)
-    if not set(void_ids) <= {row['id'] for row in payable}:
-        raise SalesError('OPEN_INVOICES_CHANGED', 'The open invoices changed since you reviewed them. Review them again before '
-                         'cancelling.', 409, open_invoices=[_invoice_row(agreement, row) for row in payable])
+                               'result, then try again.', 409)
+    if set(void_ids) != {row['id'] for row in payable}:
+        raise SalesError('OPEN_INVOICES_CHANGED', 'The open invoices changed since you reviewed them. Review them again: every '
+                         'open invoice is voided.', 409, open_invoices=[_invoice_row(agreement, row) for row in payable])
 
 
 def _snapshot(agreement):
@@ -991,22 +1071,25 @@ def _snapshot(agreement):
                                     for row in agreement.installments.filter(position__gt=0).exclude(status='PAID')]}
 
 
-def cancel_preview(actor, agreement_id, request=None):
-    """What cancelling would do, read from Django and Stripe without changing either: the confirmation dialog's facts."""
+def cancel_preview(actor, agreement_id, request=None, kind='CANCEL'):
+    """What cancelling (or, kind CONVERT, converting to ordinary payment) would do, read from Django and Stripe without
+    changing either: the confirmation dialog's facts, with every open invoice that will be voided."""
     from .stripe_gateway import client
     agreement = _admin_agreement(actor, agreement_id, request)
     unpaid = list(agreement.installments.filter(position__gt=0).exclude(status='PAID'))
     change = cancelling(agreement)
-    refusal = (payments.refusal('ALREADY_CANCELLED', 'AutoPay is already cancelled.', 409) if agreement.cancelled_at
-               else _in_progress(change) if change else cancel_refusal(agreement))
+    refusal = stop_refusal(agreement, kind)
+    if change and not _already(agreement, kind):
+        refusal = _in_progress(change)
+    allowed = 'can_convert' if kind == 'CONVERT' else 'can_cancel'
     result = {
-        'agreement_id': str(agreement.pk), 'status': agreement.status, 'collection_engine': agreement.collection_engine,
+        'agreement_id': str(agreement.pk), 'kind': kind, 'status': agreement.status, 'collection_engine': agreement.collection_engine,
         'billing_timezone': agreement.billing_timezone,
         'unpaid_installments': [{'id': str(row.pk), 'position': row.position, 'amount': plain(row.amount),
                                  'classes': plain(row.classes), 'due_at': row.due_at.isoformat(), 'status': row.status,
                                  'stripe_invoice_status': row.stripe_invoice_status or None} for row in unpaid],
         'unpaid_count': len(unpaid), 'outstanding_amount': plain(sum((row.amount for row in unpaid), Decimal(0))),
-        'can_cancel': refusal is None, 'refusal': {'error': refusal.code, 'message': refusal.message} if refusal else None,
+        allowed: refusal is None, 'refusal': {'error': refusal.code, 'message': refusal.message} if refusal else None,
         'in_progress': autopay.change_data(change), 'stripe': None,
     }
     if refusal is None and agreement.collection_engine == ENGINE:
@@ -1027,47 +1110,53 @@ def cancel_preview(actor, agreement_id, request=None):
             'draft_invoices': [_invoice_row(agreement, row) for row in invoices if row.get('status') == 'draft'],
         }
         if any(row['processing'] for row in payable):
-            result['can_cancel'] = False
+            result[allowed] = False
             result['refusal'] = {'error': 'PAYMENT_PROCESSING', 'message': 'Stripe is still processing a payment of an open '
-                                 'invoice. Wait for its result, then cancel AutoPay.'}
+                                 'invoice. Wait for its result, then try again.'}
     return result
 
 
-def _cancelled_or_refused(agreement):
-    """True when AutoPay is already cancelled (repeating the request is safe); raises when it cannot be cancelled now.
-    The caller holds the agreement lock."""
+def convert_preview(actor, agreement_id, request=None):
+    """What converting to ordinary payment would do: cancel_preview's facts for a conversion."""
+    return cancel_preview(actor, agreement_id, request, kind='CONVERT')
+
+
+def _done_or_refused(agreement, kind):
+    """True when the agreement already is what ``kind`` makes it (repeating the request is safe); raises when it cannot
+    be changed now. The caller holds the agreement lock."""
     change = cancelling(agreement)
     if change:
         raise _in_progress(change)
-    if agreement.cancelled_at:
+    if _already(agreement, kind):
         return True
-    refusal = cancel_refusal(agreement)
+    refusal = stop_refusal(agreement, kind)
     if refusal:
         raise refusal
     return False
 
 
-def cancel_agreement(actor, agreement_id, values, request=None):
-    """Administrator cancellation (own decision or the parent's request).
+def cancel_agreement(actor, agreement_id, values, request=None, kind='CANCEL'):
+    """Administrator cancellation, or (kind CONVERT) conversion to ordinary payment, on their own decision or the parent's request.
 
     The request is recorded first (an AutopayChange). Stripe is then asked to stop every schedule and subscription
-    of the agreement, to pause draft invoices and -- only those the administrator confirmed -- to void open ones.
-    Django records the cancellation only once Stripe confirms it; until then the change stays open and is finished
+    of the agreement, to pause draft invoices and to void every open one: the administrator confirms them all, as
+    reviewed. Django records the change only once Stripe confirms it; until then it stays open and is finished
     by the same request sent again, by Stripe's own "stopped" event or by the background job. Installments are
     never changed by it, except that an invoice voided here is shown as void.
     """
     agreement = _admin_agreement(actor, agreement_id, request)
+    what = 'conversion' if kind == 'CONVERT' else 'cancellation'
     reason = ' '.join((values.get('reason') or '').split())
     source = values.get('source') or 'ADMIN'
     if len(reason) < 10:
-        raise payments.refusal('REASON_REQUIRED', 'Explain the cancellation (at least 10 characters).')
+        raise payments.refusal('REASON_REQUIRED', f'Explain the {what} (at least 10 characters).')
     if source not in ('ADMIN', 'PARENT_REQUEST'):
-        raise payments.refusal('INVALID_SOURCE', 'Choose who asked for the cancellation.')
+        raise payments.refusal('INVALID_SOURCE', f'Choose who asked for the {what}.')
     request_id = values.get('request_id') or uuid.uuid4()
     void_ids = sorted({str(value) for value in values.get('void_invoice_ids') or []})
     previous = AutopayChange.objects.filter(pk=request_id).first()
     if previous:
-        if (previous.agreement_id != agreement.pk or previous.kind != 'CANCEL' or previous.reason != reason
+        if (previous.agreement_id != agreement.pk or previous.kind != kind or previous.reason != reason
                 or previous.source != source or sorted(previous.void_invoice_ids) != void_ids):
             raise payments.refusal('IDEMPOTENCY_CONFLICT', 'That request ID was already used for a different change.', 409)
         if previous.status == 'SUBMITTING':
@@ -1077,7 +1166,7 @@ def cancel_agreement(actor, agreement_id, values, request=None):
     initial = agreement.installments.get(position=0)
     with transaction.atomic():
         agreement, _ = autopay.lock_installment(initial.pk)
-        if _cancelled_or_refused(agreement):
+        if _done_or_refused(agreement, kind):
             return agreement
     # Read-only checks at Stripe before anything is recorded or changed.
     if agreement.collection_engine == ENGINE:
@@ -1086,25 +1175,32 @@ def cancel_agreement(actor, agreement_id, values, request=None):
         raise SalesError('OPEN_INVOICES_CHANGED', 'This AutoPay has no Stripe invoices to void.', 409, open_invoices=[])
     with transaction.atomic():
         agreement, _ = autopay.lock_installment(initial.pk)
-        if _cancelled_or_refused(agreement):
+        if _done_or_refused(agreement, kind):
             return agreement
         snapshot = _snapshot(agreement)
-        change = AutopayChange.objects.create(id=request_id, agreement=agreement, kind='CANCEL', requested_by=actor,
+        change = AutopayChange.objects.create(id=request_id, agreement=agreement, kind=kind, requested_by=actor,
                                               source=source, reason=reason, void_invoice_ids=void_ids, previous_state=snapshot)
-        payments.audit('autopay.cancel_requested', agreement.purchase.sale, actor, request, agreement=str(agreement.pk),
+        payments.audit('autopay.convert_requested' if kind == 'CONVERT' else 'autopay.cancel_requested', agreement.purchase.sale,
+                       actor, request, agreement=str(agreement.pk),
                        change=str(change.pk), source=source, reason=reason, void_invoices=void_ids,
                        unpaid_installments=len(snapshot['unpaid_installments']),
                        outstanding_amount=plain(sum((Decimal(row['amount']) for row in snapshot['unpaid_installments']), Decimal(0))))
     return carry_out(change.pk, 'REQUEST', request)
 
 
+def convert_agreement(actor, agreement_id, values, request=None):
+    """Administrator conversion to ordinary payment: cancel_agreement's steps, then Add Payment for the unpaid EMIs."""
+    return cancel_agreement(actor, agreement_id, values, request, kind='CONVERT')
+
+
 def carry_out(change_id, via='BACKGROUND', request=None):
-    """Do at Stripe what an open cancellation asks, confirm each step, then record it. Safe to repeat at any point."""
+    """Do at Stripe what an open cancellation or conversion asks, confirm each step, then record it. Safe to repeat at any point."""
     from .stripe_gateway import client
     change = AutopayChange.objects.select_related('agreement__purchase__sale').get(pk=change_id)
     agreement = change.agreement
     if change.status != 'SUBMITTING':
         return agreement
+    # Nothing is left open: every payable invoice is voided (left_open stays empty, kept for the change's history).
     outcome = {'via': via, 'schedules': [], 'subscriptions': [], 'paused_drafts': [], 'voided': [], 'already_paid': [],
                'left_open': []}
     if agreement.collection_engine == ENGINE:
@@ -1116,10 +1212,11 @@ def carry_out(change_id, via='BACKGROUND', request=None):
             schedules, subscriptions, _cancelled = _stop_collection(gateway, agreement, schedules)
             outcome['schedules'] = [{'id': row['id'], 'status': row.get('status')} for row in schedules]
             outcome['subscriptions'] = [{'id': row['id'], 'status': row.get('status')} for row in subscriptions]
-            invoices = _invoices(gateway, agreement, [row['id'] for row in subscriptions])
+            invoices = _invoices(gateway, agreement, [row['id'] for row in subscriptions], paid=True)
             outcome['paused_drafts'] = _pause_drafts(gateway, agreement, invoices)
             payable = {row['id']: row for row in invoices if row.get('status') in autopay.PAYABLE_INVOICES}
-            for invoice_id in change.void_invoice_ids:
+            # The invoices the administrator confirmed, and any that became payable since: every one is voided.
+            for invoice_id in sorted({*change.void_invoice_ids, *payable}):
                 # One voided by an earlier try of this change is no longer open: read back, never voided twice.
                 invoice = payable.get(invoice_id) or data(gateway.v1.invoices.retrieve(invoice_id))
                 if identifier(invoice.get('customer')) != agreement.stripe_customer_id:
@@ -1135,12 +1232,19 @@ def carry_out(change_id, via='BACKGROUND', request=None):
                     outcome['already_paid'].append(_invoice_row(agreement, invoice))  # Credited by its own webhook.
                 else:
                     raise ValueError(f'Stripe did not confirm that invoice {invoice.get("number") or invoice_id} was voided.')
-            # Open invoices nobody confirmed for voiding stay payable on their Stripe page.
-            outcome['left_open'] = [_invoice_row(agreement, row) for key, row in payable.items() if key not in change.void_invoice_ids]
+            # Paid at Stripe before this stop, but not credited in Django yet (its event is late): held from Add Payment,
+            # as one paid while voiding is, until its own event credits it. Its EMI is never collected a second time.
+            held = {row['id'] for row in outcome['already_paid']}
+            for invoice in invoices:
+                if invoice.get('status') == 'paid' and invoice['id'] not in held:
+                    row = _invoice_row(agreement, invoice)
+                    if row['position'] and agreement.installments.filter(position=row['position']).exclude(status='PAID').exists():
+                        outcome['already_paid'].append(row)
         except (stripe.StripeError, ValueError) as exc:
-            note = str(exc) if isinstance(exc, ValueError) else 'Stripe did not respond; the cancellation will be retried.'
+            what = 'conversion' if change.kind == 'CONVERT' else 'cancellation'
+            note = str(exc) if isinstance(exc, ValueError) else f'Stripe did not respond; the {what} will be retried.'
             AutopayChange.objects.filter(pk=change.pk, status='SUBMITTING').update(message=note[:255])
-            raise payments.refusal('STRIPE_UNAVAILABLE', 'Stripe has not confirmed the cancellation yet. It stays in progress and '
+            raise payments.refusal('STRIPE_UNAVAILABLE', f'Stripe has not confirmed the {what} yet. It stays in progress and '
                                    'is retried automatically; you can also try again.', 503) from exc
     return _apply(change.pk, outcome, request)
 
@@ -1159,19 +1263,31 @@ def _mirror_void(agreement, invoice_id):
 
 @transaction.atomic
 def _apply(change_id, outcome, request=None):
-    """Record a cancellation Stripe confirmed: the agreement is cancelled as the administrator decided, voided invoices
-    are shown on their installments, and the change becomes history."""
+    """Record a cancellation or conversion Stripe confirmed: the agreement is CANCELLED or CONVERTED as the administrator
+    decided, voided invoices are shown on their installments, and the change becomes history."""
     change = AutopayChange.objects.get(pk=change_id)
     agreement, _ = autopay.lock_installment(change.agreement.installments.get(position=0).pk)
     change = AutopayChange.objects.select_for_update().select_related('requested_by').get(pk=change_id)
     if change.status != 'SUBMITTING':
         return agreement
     fields = ['status']
-    agreement.status = 'CANCELLED'
+    agreement.status = 'CONVERTED' if change.kind == 'CONVERT' else 'CANCELLED'
     if not agreement.cancelled_at:
         agreement.cancelled_at, agreement.cancelled_by = timezone.now(), change.requested_by
         agreement.cancellation_reason, agreement.cancellation_source = change.reason, change.source
         fields += ['cancelled_at', 'cancelled_by', 'cancellation_reason', 'cancellation_source']
+    elif (agreement.cancellation_source == 'STRIPE' and agreement.billing_status == 'REQUIRES_REVIEW'
+          and agreement.billing_issue_scope == 'RECONCILIATION' and agreement.billing_message in (STOPPED_IN_STRIPE, SUBSCRIPTION_STOPPED)):
+        # Stripe stopped collection on its own and the agreement was flagged for the administrator's decision: this is it.
+        agreement.billing_status, agreement.billing_message, agreement.billing_issue_scope = 'PROVISIONED', '', ''
+        fields += ['billing_status', 'billing_message', 'billing_issue_scope']
+    if (agreement.billing_status == 'REQUIRES_REVIEW' and agreement.billing_issue_scope == 'RECONCILIATION'
+            and agreement.billing_message == INVOICE_UNCOLLECTIBLE):
+        # Flagged because Stripe marked an EMI's invoice uncollectible: this cancellation or conversion is the decision
+        # on it. That invoice was voided with it, or found paid at Stripe and held until its own event credits it
+        # (carry_out applies nothing until every payable invoice is one or the other). Any other review stays.
+        agreement.billing_status, agreement.billing_message, agreement.billing_issue_scope = 'PROVISIONED', '', ''
+        fields += ['billing_status', 'billing_message', 'billing_issue_scope']
     for key, field in (('schedules', 'stripe_schedule'), ('subscriptions', 'stripe_subscription')):
         row = next((row for row in outcome[key] if row['id'] == getattr(agreement, f'{field}_id')), None)
         if row:
@@ -1183,8 +1299,8 @@ def _apply(change_id, outcome, request=None):
     change.status, change.completed_at, change.result, change.message = 'APPLIED', timezone.now(), outcome, ''
     change.save(update_fields=['status', 'completed_at', 'result', 'message'])
     sale, actor = agreement.purchase.sale, change.requested_by
-    payments.audit('autopay.cancelled', sale, actor, request,
-                   changes={'status': {'old': change.previous_state.get('status'), 'new': 'CANCELLED'}},
+    payments.audit('autopay.converted' if change.kind == 'CONVERT' else 'autopay.cancelled', sale, actor, request,
+                   changes={'status': {'old': change.previous_state.get('status'), 'new': agreement.status}},
                    agreement=str(agreement.pk), change=str(change.pk), source=change.source, reason=change.reason,
                    completed_via=outcome['via'], unpaid_installments=len(change.previous_state.get('unpaid_installments', [])),
                    schedules=outcome['schedules'], subscriptions=outcome['subscriptions'],
@@ -1197,11 +1313,11 @@ def _apply(change_id, outcome, request=None):
 
 
 def resume_cancellations(now=None):
-    """Finish cancellations Stripe did not confirm at the time (the background job). Never starts one."""
+    """Finish cancellations and conversions Stripe did not confirm at the time (the background job). Never starts one."""
     cutoff = (now or timezone.now()) - timedelta(minutes=5)
-    for change_id in list(AutopayChange.objects.filter(kind='CANCEL', status='SUBMITTING', created_at__lt=cutoff)
+    for change_id in list(AutopayChange.objects.filter(kind__in=STOP_KINDS, status='SUBMITTING', created_at__lt=cutoff)
                           .values_list('pk', flat=True)):
         try:
             carry_out(change_id)
         except Exception:
-            logger.warning('AutoPay cancellation %s is not confirmed by Stripe yet', change_id, exc_info=True)
+            logger.warning('AutoPay change %s is not confirmed by Stripe yet', change_id, exc_info=True)

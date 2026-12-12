@@ -93,7 +93,7 @@ def blockers(account):
     found = []
     for sale in account.sales.exclude(kind=SaleKind.HISTORICAL).order_by('created_at'):
         summary = sale_summary(sale)
-        if summary['autopay_status'] and summary['autopay_status'] not in ('COMPLETED', 'CANCELLED'):
+        if summary['autopay_status'] and summary['autopay_status'] not in ('COMPLETED', 'CANCELLED', 'CONVERTED'):
             found.append({'code': 'EARLIER_AUTOPAY_ACTIVE', 'sale_id': summary['id'],
                           'message': 'An earlier Autopay agreement is still collecting. Whether a new purchase may start meanwhile is not decided yet.'})
         elif summary['outstanding_amount'] is not None and not summary['fully_paid']:

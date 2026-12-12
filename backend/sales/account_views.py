@@ -59,9 +59,9 @@ class IdentityCorrectionView(APIView):
 class CancelAutopaySerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=2000)
     source = serializers.ChoiceField(choices=['ADMIN', 'PARENT_REQUEST'], default='ADMIN')
-    # The dialog's own ID: sending the same request again carries on the same cancellation.
+    # The dialog's own ID: sending the same request again carries on the same cancellation (or conversion).
     request_id = serializers.UUIDField(required=False)
-    # Open Stripe invoices the administrator confirmed for voiding (irreversible); any other stays payable.
+    # Every open Stripe invoice, as the administrator reviewed them (the preview's): all are voided (irreversible).
     void_invoice_ids = serializers.ListField(child=serializers.CharField(max_length=255), required=False, max_length=20)
 
 
@@ -84,6 +84,30 @@ class CancelAutopayView(APIView):
         from .billing import cancel_agreement
         try:
             agreement = cancel_agreement(request.user, pk, serializer.validated_data, request)
+            return Response(payments.sale_data(request.user, agreement.purchase.sale.enquiry_id, request))
+        except SalesError as exc:
+            return _refused(exc)
+
+
+class ConvertAutopayView(APIView):
+    """GET /api/sales/autopay/<id>/convert/ — what converting to ordinary payment would do, changing nothing.
+    POST — stops automatic collection for good, as cancelling does, then opens Add Payment for the unpaid EMIs."""
+    permission_classes = ADMIN_ONLY
+
+    def get(self, request, pk):
+        from .billing import convert_preview
+        try:
+            return Response(convert_preview(request.user, pk, request))
+        except SalesError as exc:
+            return _refused(exc)
+
+    def post(self, request, pk):
+        serializer = CancelAutopaySerializer(data=request.data)
+        if not serializer.is_valid():
+            return _invalid(serializer, 'Explain why AutoPay is being converted to ordinary payment.')
+        from .billing import convert_agreement
+        try:
+            agreement = convert_agreement(request.user, pk, serializer.validated_data, request)
             return Response(payments.sale_data(request.user, agreement.purchase.sale.enquiry_id, request))
         except SalesError as exc:
             return _refused(exc)

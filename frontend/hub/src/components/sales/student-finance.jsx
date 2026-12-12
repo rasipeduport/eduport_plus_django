@@ -7,7 +7,7 @@ import {
 import api from '@/lib/api';
 import { quotePlanLabel, salesError } from '@/lib/sales';
 import {
-  PAYMENT_METHODS, PAYMENT_STATUSES, PAYMENT_TYPES, PURCHASE_KINDS, PURCHASE_STATUSES, studentFinanceUrl, studentPaymentsUrl,
+  PAYMENT_METHODS, PAYMENT_STATUSES, PAYMENT_TYPES, PURCHASE_KINDS, PURCHASE_STATUSES, paidTwice, studentFinanceUrl, studentPaymentsUrl,
   studentPurchasesUrl, wholeAed,
 } from '@/lib/payments';
 import { cn, formatDate } from '@/lib/utils';
@@ -24,6 +24,8 @@ import { ResponsiveList } from '@/components/page/responsive-list';
 import { FormDialog } from '@/components/form-dialog';
 import { WorkspaceCard } from '@/components/bookings/redemo-workspace/parts';
 import { AutopayAgreement } from '@/components/sales/autopay-summary';
+import { AddEmiPayment } from '@/components/sales/emi-payment';
+import { RefundBadge, RefundNote } from '@/components/enquiries/workspace/enquiry-sales-payment';
 import { useSyllabusPdf } from '@/components/sales/syllabus-pdf';
 import { AddPurchase, PurchaseDetail } from '@/components/sales/additional-purchases';
 import { AdditionalHoursCard } from '@/components/sales/additional-hours';
@@ -52,6 +54,8 @@ export function StudentFinance({ studentId }) {
   const [error, setError] = useState(null);
   const [view, setView] = useState({ name: 'finance' });
   const [choosing, setChoosing] = useState(null);
+  // Add Payment open for one EMI of a converted AutoPay: { agreement, row }.
+  const [adding, setAdding] = useState(null);
   const autopayRef = useRef(null);
   const group = useRefreshGroup();
   const { key: reload, settled } = group;
@@ -95,7 +99,8 @@ export function StudentFinance({ studentId }) {
     <div className="grid min-w-0 gap-6 lg:grid-cols-3">
       <div className="flex min-w-0 flex-col gap-6 lg:col-span-2">
         <FinancePaymentHistory studentId={studentId} purchases={overview.purchases} imported={overview.imported_history ?? null} group={group} />
-        <div ref={autopayRef} className="scroll-mt-6"><AutopayAgreements agreements={overview.autopay} /></div>
+        <div ref={autopayRef} className="scroll-mt-6"><AutopayAgreements agreements={overview.autopay} canManage={overview.can_manage_autopay}
+          onChanged={refresh} onAddPayment={(agreement, row) => setAdding({ agreement, row })} onViewLink={(agreement) => open(agreement.sale_id)} /></div>
       </div>
       {/* What is owed and what to do about it come first on a phone. */}
       <div className="flex min-w-0 flex-col gap-6 max-lg:order-first">
@@ -106,6 +111,10 @@ export function StudentFinance({ studentId }) {
     </div>
     <ChoosePurchase method={choosing} purchases={collectible} onOpenChange={(next) => !next && setChoosing(null)}
       onChoose={(saleId) => { const method = choosing; setChoosing(null); open(saleId, method); }} />
+    {/* A link is shared, and expired, from its purchase; money received pays the EMI at once. */}
+    {adding ? <AddEmiPayment agreement={adding.agreement} row={adding.row} stripeConfigured={overview.stripe_configured}
+      onClose={(stale) => { setAdding(null); if (stale) refresh(); }} onRecorded={() => { setAdding(null); refresh(); }}
+      onLinked={(data) => { setAdding(null); setView({ name: 'purchase', saleId: adding.agreement.sale_id, state: data.state, method: 'STRIPE' }); }} /> : null}
   </div>;
 }
 
@@ -217,8 +226,11 @@ function PaidAt({ row }) {
 }
 
 const referenceOf = (row) => row.transaction_reference || row.stripe_payment_intent || '';
+// Add Payment on a converted AutoPay: the EMI the payment is for.
+const emiOf = (row) => (row.emi ? ` · EMI\u00a0${row.emi.position}` : '');
 
 function PaymentStatus({ row }) {
+  if (paidTwice(row)) return <RefundBadge row={row} />;
   const label = PAYMENT_STATUSES.find((option) => option.value === row.status)?.label ?? row.status;
   return <Badge variant={row.status === 'SUCCEEDED' ? 'success' : row.status === 'PENDING' ? 'warning' : 'outline'}>{label}</Badge>;
 }
@@ -253,11 +265,12 @@ function FinancePaymentHistory({ studentId, purchases, imported = null, group })
       rel="noopener noreferrer" aria-label="Open the payment screenshot (imported)"><ExternalLinkIcon />{label}</a></Button> : '—');
   const columns = [
     { key: 'date', header: 'Date and time', className: 'whitespace-normal', cell: (row) => <PaidAt row={row} /> },
-    { key: 'type', header: 'Payment type', className: 'whitespace-normal', cell: (row) => <span>{PAYMENT_TYPES[row.payment_type] ?? row.payment_type}<span className="text-muted-foreground block text-xs">{row.purchase_reference ?? '—'}</span></span> },
+    { key: 'type', header: 'Payment type', className: 'whitespace-normal', cell: (row) => <span>{PAYMENT_TYPES[row.payment_type] ?? row.payment_type}<span className="text-muted-foreground block text-xs">{row.purchase_reference ?? '—'}{emiOf(row)}</span></span> },
     { key: 'amount', header: 'Amount', cell: (row) => <span>{wholeAed(row.amount)}<span className="text-muted-foreground block text-xs">{row.purpose === 'TOKEN' ? 'No classes' : `${row.classes} classes`}</span></span> },
-    { key: 'method', header: 'Method / reference', className: 'whitespace-normal', cell: (row) => <span className="block max-w-40">{row.method_label}
+    // Capped so the table still fits a 1440 px window when a row's status reads Refund required.
+    { key: 'method', header: 'Method / reference', className: 'whitespace-normal', cell: (row) => <span className="block max-w-30">{row.method_label}
       <span className="text-muted-foreground block truncate text-xs" title={referenceOf(row) || undefined}>{referenceOf(row) || 'No reference'}</span>
-      {row.failure_message ? <span className="text-destructive block text-xs">Declined: {row.failure_message}</span> : null}</span> },
+      {paidTwice(row) ? <RefundNote row={row} /> : row.failure_message ? <span className="text-destructive block text-xs">Declined: {row.failure_message}</span> : null}</span> },
     { key: 'status', header: 'Status', cell: (row) => <PaymentStatus row={row} /> },
     { key: 'receipt', header: 'Receipt', cell: (row) => receipt(row) },
   ];
@@ -275,9 +288,10 @@ function FinancePaymentHistory({ studentId, purchases, imported = null, group })
       : data.results.length ? <ResponsiveList label="Payments" columns={columns} rows={data.results} pending={pending} minTableWidth={640}
         renderCard={(row) => <article className="flex flex-col gap-2 rounded-lg border p-3 text-sm">
           <div className="flex flex-wrap items-start justify-between gap-2"><strong>{wholeAed(row.amount)}</strong><PaymentStatus row={row} /></div>
-          <p>{PAYMENT_TYPES[row.payment_type] ?? row.payment_type} · {row.purchase_reference ?? '—'} · {row.method_label}</p>
+          <p>{PAYMENT_TYPES[row.payment_type] ?? row.payment_type} · {row.purchase_reference ?? '—'}{emiOf(row)} · {row.method_label}</p>
           <p className="text-muted-foreground"><PaidAt row={row} /></p>
           <p className="text-muted-foreground break-all">{referenceOf(row) || 'No reference'}</p>
+          {paidTwice(row) ? <RefundNote row={row} as="p" /> : null}
           {row.proof_url || row.imported?.evidence_url ? <div>{receipt(row, row.proof_url ? 'Receipt' : 'Screenshot')}</div> : null}
         </article>} />
       : <p className="text-muted-foreground text-sm">{active ? 'No payments match these filters.' : 'No payments yet.'}</p>}
@@ -288,11 +302,12 @@ function FinancePaymentHistory({ studentId, purchases, imported = null, group })
 }
 
 /** Every AutoPay agreement on the student's account, each opened on its own; a purchase's schedule is never merged with another's. */
-function AutopayAgreements({ agreements }) {
+function AutopayAgreements({ agreements, canManage, onChanged, onAddPayment, onViewLink }) {
   return <WorkspaceCard icon={RepeatIcon} title="AutoPay agreements"
     action={<Badge variant="secondary">{agreements.length} {agreements.length === 1 ? 'agreement' : 'agreements'}</Badge>}>
     {agreements.length
-      ? <ul aria-label="AutoPay agreements" className="flex flex-col gap-2">{agreements.map((agreement) => <AutopayAgreement key={agreement.id} agreement={agreement} />)}</ul>
+      ? <ul aria-label="AutoPay agreements" className="flex flex-col gap-2">{agreements.map((agreement) => <AutopayAgreement key={agreement.id} agreement={agreement}
+        canManage={canManage} onChanged={onChanged} onAddPayment={onAddPayment} onViewLink={onViewLink} />)}</ul>
       : <div className="bg-success/5 border-success/30 flex items-center gap-3 rounded-lg border p-4 text-sm">
         <CircleCheckIcon className="text-success size-6 shrink-0" aria-hidden="true" />
         <span><strong className="text-success block">No AutoPay agreements</strong>None of this student’s purchases is collected by AutoPay.</span>
@@ -314,11 +329,18 @@ function OutstandingBalance({ overview, onCollect }) {
   </Card>;
 }
 
-/** A purchase whose AutoPay was cancelled with part of it unpaid: nothing on this page collects that (its can_collect stays false). */
-const unpaidAfterCancelledAutopay = (row) => row.autopay_status === 'CANCELLED' && Number(row.outstanding_amount) > 0;
+// A purchase whose AutoPay stopped with part of it unpaid (its can_collect stays false): once cancelled, nothing collects it
+// until an administrator converts it; once converted, its EMIs are collected with Add Payment, in AutoPay agreements.
+const unpaidAfter = (status) => (row) => row.autopay_status === status && Number(row.outstanding_amount) > 0;
+const owedList = (rows) => rows.map((row) => `${row.quote_reference} (${wholeAed(row.outstanding_amount)})`).join(', ');
 
 function QuickActions({ overview, onAdd, onCollect, onDirect, onAutopay }) {
-  const unpaid = overview.purchases.filter(unpaidAfterCancelledAutopay);
+  const unpaid = overview.purchases.filter(unpaidAfter('CANCELLED'));
+  const converted = overview.purchases.filter(unpaidAfter('CONVERTED'));
+  const notes = [
+    converted.length ? `Converted to ordinary payment, still unpaid: ${owedList(converted)}. Collect its EMIs one at a time with Add Payment, in AutoPay agreements.` : '',
+    unpaid.length ? `Still unpaid after AutoPay was cancelled: ${owedList(unpaid)}. It isn’t collected unless an administrator converts the AutoPay to ordinary payment; see AutoPay agreements.` : '',
+  ].filter(Boolean);
   return <WorkspaceCard icon={ZapIcon} title="Quick actions">
     <div className="flex flex-col gap-2">
       <Button onClick={onCollect} disabled={!overview.can_collect}><WalletIcon />Collect pending balance</Button>
@@ -326,8 +348,7 @@ function QuickActions({ overview, onAdd, onCollect, onDirect, onAutopay }) {
       <Button variant="outline" onClick={onDirect} disabled={!overview.can_collect}><BanknoteIcon />Add direct payment</Button>
       <Button variant="outline" onClick={onAutopay}><RepeatIcon />View AutoPay agreements</Button>
     </div>
-    {unpaid.length
-      ? <p className="text-muted-foreground text-xs">Still unpaid after AutoPay was cancelled: {unpaid.map((row) => `${row.quote_reference} (${wholeAed(row.outstanding_amount)})`).join(', ')}. This balance can’t be collected here yet; see AutoPay agreements for its unpaid EMIs.</p>
+    {notes.length ? <p className="text-muted-foreground text-xs">{notes.join(' ')}</p>
       : !overview.can_collect ? <p className="text-muted-foreground text-xs">Nothing can be collected now: every purchase is paid, on AutoPay or awaiting its payment link.</p> : null}
   </WorkspaceCard>;
 }

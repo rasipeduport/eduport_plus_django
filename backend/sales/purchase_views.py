@@ -138,10 +138,21 @@ class PurchaseAmountView(APIView):
 
 class CollectionSerializer(ClassesSerializer, ReceiptSerializer):
     method = serializers.ChoiceField(choices=COLLECTION_METHOD_CHOICES, default=PaymentMethod.STRIPE)
+    classes = serializers.DecimalField(max_digits=9, decimal_places=1, min_value=Decimal('0.5'), required=False)
+    # Add Payment on an AutoPay converted to ordinary payment: that EMI, for its own amount and classes, in place of classes.
+    installment_id = serializers.UUIDField(required=False)
+
+    def validate(self, data):
+        if 'installment_id' in data and 'classes' in data:
+            raise serializers.ValidationError({'installment_id': 'Choose the EMI or the classes to collect, not both.'})
+        if 'installment_id' not in data and 'classes' not in data:
+            raise serializers.ValidationError({'classes': [serializers.Field.default_error_messages['required']]})
+        return data
 
 
 class PurchasePaymentsView(APIView):
-    """POST /api/sales/purchases/<sale id>/payments/ — a one-time Stripe link, or a direct receipt with its proof."""
+    """POST /api/sales/purchases/<sale id>/payments/ — a one-time Stripe link, or a direct receipt with its proof:
+    for some of the purchase's classes, or (installment_id) for one EMI of an AutoPay converted to ordinary payment."""
     permission_classes = MENTOR_PURCHASES
     parser_classes = [JSONParser, MultiPartParser, FormParser]
 

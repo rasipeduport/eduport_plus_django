@@ -20,7 +20,7 @@ from .pricing import plain
 REVIEW_SALT = 'eduport-autopay-review-v1'
 ACTION_SALT = 'eduport-autopay-action-v1'
 DEFAULT_COLLECTION_ENGINE = 'STRIPE_BILLING'
-# Unpaid invoices a parent can still pay on their Stripe page, even after AutoPay is cancelled.
+# Unpaid invoices a parent can still pay on their Stripe page. An administrator's Cancel or Convert voids every one.
 PAYABLE_INVOICES = ('open', 'uncollectible')
 ATTENTION_INSTALLMENTS = ('FAILED', 'REQUIRES_CUSTOMER_ACTION', 'REQUIRES_RECONCILIATION', 'UNKNOWN', 'VOID', 'UNCOLLECTIBLE')
 
@@ -267,11 +267,18 @@ def agreement_data(agreement, include_actions=False):
     if agreement.cancelled_at:
         upcoming = None  # Nothing is collected automatically any more.
     remaining = [row for row in rows if row['position'] > 0 and row['status'] != 'PAID']
+    converted = agreement.status == 'CONVERTED'
+    held = paid_at_stripe(agreement)
     for row in rows:
-        # Once AutoPay is cancelled an unpaid installment is paid by hand, unless its Stripe invoice is still open.
-        row['awaiting_manual_payment'] = (bool(agreement.cancelled_at) and row['position'] > 0 and row['status'] != 'PAID'
-                                          and row['stripe_invoice_status'] not in PAYABLE_INVOICES)
-    change = agreement.changes.select_related('requested_by').filter(kind='CANCEL').order_by('-created_at').first()
+        # Stripe reported its invoice paid, not credited here yet, when the administrator's Cancel or Convert was applied
+        # (paid while voiding, or before it with a late event): its own webhook credits it, so it is never collected again meanwhile.
+        row['paid_at_stripe'] = row['position'] in held and row['status'] != 'PAID'
+        # Only once AutoPay is converted to ordinary payment is an unpaid EMI collected by hand (Add Payment).
+        # A cancelled agreement's EMIs wait for the administrator's decision.
+        row['awaiting_manual_payment'] = (converted and row['position'] > 0 and row['status'] != 'PAID'
+                                          and row['stripe_invoice_status'] not in PAYABLE_INVOICES and not row['paid_at_stripe'])
+    changes = agreement.changes.select_related('requested_by').order_by('-created_at')
+    change = changes.filter(kind='CANCEL').first()
     return {'id': str(agreement.pk), 'status': agreement.status, 'setup_status': agreement.setup_status,
         'setup_message': agreement.setup_message, 'billing_timezone': agreement.billing_timezone,
         'creator': {'id': str(agreement.created_by_id), 'name': agreement.created_by.full_name or agreement.created_by.username,
@@ -279,10 +286,10 @@ def agreement_data(agreement, include_actions=False):
         'package_amount': plain(purchase.amount), 'remaining_amount': plain(purchase.amount - received(purchase.sale)['amount']),
         'next_collection_at': upcoming['due_at'] if upcoming else None, 'installments': rows,
         'attention_status': attention_status(agreement, [row['status'] for row in rows]),
-        # After cancellation: what is left to collect by hand, and the administrator's cancellation as recorded.
-        'manual_payment': bool(agreement.cancelled_at) and bool(remaining),
+        # Once converted: what is left to collect by hand. The administrator's cancellation and conversion as recorded.
+        'manual_payment': converted and bool(remaining),
         'unpaid_installments': len(remaining), 'unpaid_amount': plain(sum((Decimal(row['amount']) for row in remaining), Decimal(0))),
-        'cancellation': change_data(change),
+        'cancellation': change_data(change), 'conversion': change_data(changes.filter(kind='CONVERT').first()),
         'stripe_customer_id': agreement.stripe_customer_id or None, 'stripe_payment_method_id': agreement.stripe_payment_method_id or None,
         'card_brand': agreement.card_brand, 'card_last4': agreement.card_last4, 'livemode': agreement.livemode,
         'initial_paid_at': agreement.initial_paid_at.isoformat() if agreement.initial_paid_at else None,
@@ -313,8 +320,17 @@ def attention_status(agreement, statuses):
     return next((status for status in statuses if status in ATTENTION_INSTALLMENTS), None)
 
 
+def paid_at_stripe(agreement):
+    """Positions of EMIs Stripe reported paid, but not credited in Django yet, when an administrator's Cancel or Convert
+    was applied: paid while it voided the agreement's invoices, or before it with a late event."""
+    held = set()
+    for result in agreement.changes.filter(status='APPLIED').values_list('result', flat=True):
+        held.update(row.get('position') for row in (result or {}).get('already_paid', []))
+    return held - {None}
+
+
 def change_data(change):
-    """An administrator's cancellation as the Hub shows it: who, why, when, and what Stripe confirmed."""
+    """An administrator's cancellation or conversion as the Hub shows it: who, why, when, and what Stripe confirmed."""
     if change is None:
         return None
     result = change.result or {}
@@ -322,7 +338,7 @@ def change_data(change):
     def invoices(key):
         # An unpaid invoice's page is the parent's payment link: administrators reach it from the enquiry, never here.
         return [{name: value for name, value in row.items() if name != 'hosted_invoice_url'} for row in result.get(key, [])]
-    return {'request_id': str(change.pk), 'status': change.status, 'source': change.source, 'reason': change.reason,
+    return {'request_id': str(change.pk), 'kind': change.kind, 'status': change.status, 'source': change.source, 'reason': change.reason,
             'requested_by': change.requested_by.full_name or change.requested_by.username,
             'requested_at': change.created_at.isoformat(),
             'completed_at': change.completed_at.isoformat() if change.completed_at else None,

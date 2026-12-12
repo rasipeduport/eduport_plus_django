@@ -4703,6 +4703,150 @@
     "status": 403
    }
   },
+  "additional_purchases.collect_emi @ admin": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): Add Payment on one EMI of an AutoPay converted to ordinary payment, through the existing collect route (installment_id in place of classes); no new permission: accounts.create_additional_purchases, held by the MENTOR and ADMIN role groups only.",
+   "note": "Same audience as additional_purchases.collect: callers without the permission are refused (403), BDE and Sales TL included. The assigned mentor and administrators reach the service: the matrix students have no additional sale or EMI (NOT_FOUND, 404); another mentor's student is NOT_FOUND (404).",
+   "result": {
+    "error": "NOT_FOUND",
+    "fields": [
+     "error",
+     "message"
+    ],
+    "message": "No such purchase.",
+    "records": [],
+    "status": 404
+   }
+  },
+  "additional_purchases.collect_emi @ anon": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): Add Payment on one EMI of an AutoPay converted to ordinary payment, through the existing collect route (installment_id in place of classes); no new permission: accounts.create_additional_purchases, held by the MENTOR and ADMIN role groups only.",
+   "note": "Same audience as additional_purchases.collect: callers without the permission are refused (403), BDE and Sales TL included. The assigned mentor and administrators reach the service: the matrix students have no additional sale or EMI (NOT_FOUND, 404); another mentor's student is NOT_FOUND (404).",
+   "result": {
+    "detail": "Authentication credentials were not provided.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
+  "additional_purchases.collect_emi @ mentor_a": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): Add Payment on one EMI of an AutoPay converted to ordinary payment, through the existing collect route (installment_id in place of classes); no new permission: accounts.create_additional_purchases, held by the MENTOR and ADMIN role groups only.",
+   "note": "Same audience as additional_purchases.collect: callers without the permission are refused (403), BDE and Sales TL included. The assigned mentor and administrators reach the service: the matrix students have no additional sale or EMI (NOT_FOUND, 404); another mentor's student is NOT_FOUND (404).",
+   "result": {
+    "error": "NOT_FOUND",
+    "fields": [
+     "error",
+     "message"
+    ],
+    "message": "No such purchase.",
+    "records": [],
+    "status": 404
+   }
+  },
+  "additional_purchases.collect_emi @ mentor_b": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): Add Payment on one EMI of an AutoPay converted to ordinary payment, through the existing collect route (installment_id in place of classes); no new permission: accounts.create_additional_purchases, held by the MENTOR and ADMIN role groups only.",
+   "note": "Same audience as additional_purchases.collect: callers without the permission are refused (403), BDE and Sales TL included. The assigned mentor and administrators reach the service: the matrix students have no additional sale or EMI (NOT_FOUND, 404); another mentor's student is NOT_FOUND (404).",
+   "result": {
+    "error": "NOT_FOUND",
+    "fields": [
+     "error",
+     "message"
+    ],
+    "message": "No such purchase.",
+    "records": [],
+    "status": 404
+   }
+  },
+  "additional_purchases.collect_emi @ parent_a": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): Add Payment on one EMI of an AutoPay converted to ordinary payment, through the existing collect route (installment_id in place of classes); no new permission: accounts.create_additional_purchases, held by the MENTOR and ADMIN role groups only.",
+   "note": "Same audience as additional_purchases.collect: callers without the permission are refused (403), BDE and Sales TL included. The assigned mentor and administrators reach the service: the matrix students have no additional sale or EMI (NOT_FOUND, 404); another mentor's student is NOT_FOUND (404).",
+   "result": {
+    "detail": "You do not have permission to perform this action.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
+  "additional_purchases.collect_emi @ su_mentor": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): Add Payment on one EMI of an AutoPay converted to ordinary payment, through the existing collect route (installment_id in place of classes); no new permission: accounts.create_additional_purchases, held by the MENTOR and ADMIN role groups only.",
+   "note": "Same audience as additional_purchases.collect: callers without the permission are refused (403), BDE and Sales TL included. The assigned mentor and administrators reach the service: the matrix students have no additional sale or EMI (NOT_FOUND, 404); another mentor's student is NOT_FOUND (404).",
+   "result": {
+    "error": "NOT_FOUND",
+    "fields": [
+     "error",
+     "message"
+    ],
+    "message": "No such purchase.",
+    "records": [],
+    "status": 404
+   }
+  },
+  "additional_purchases.collect_emi @ su_tutor": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): Add Payment on one EMI of an AutoPay converted to ordinary payment, through the existing collect route (installment_id in place of classes); no new permission: accounts.create_additional_purchases, held by the MENTOR and ADMIN role groups only.",
+   "note": "Same audience as additional_purchases.collect: callers without the permission are refused (403), BDE and Sales TL included. The assigned mentor and administrators reach the service: the matrix students have no additional sale or EMI (NOT_FOUND, 404); another mentor's student is NOT_FOUND (404).",
+   "result": {
+    "error": "NOT_FOUND",
+    "fields": [
+     "error",
+     "message"
+    ],
+    "message": "No such purchase.",
+    "records": [],
+    "status": 404
+   }
+  },
+  "additional_purchases.collect_emi @ superuser": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): Add Payment on one EMI of an AutoPay converted to ordinary payment, through the existing collect route (installment_id in place of classes); no new permission: accounts.create_additional_purchases, held by the MENTOR and ADMIN role groups only.",
+   "note": "Same audience as additional_purchases.collect: callers without the permission are refused (403), BDE and Sales TL included. The assigned mentor and administrators reach the service: the matrix students have no additional sale or EMI (NOT_FOUND, 404); another mentor's student is NOT_FOUND (404).",
+   "result": {
+    "error": "NOT_FOUND",
+    "fields": [
+     "error",
+     "message"
+    ],
+    "message": "No such purchase.",
+    "records": [],
+    "status": 404
+   }
+  },
+  "additional_purchases.collect_emi @ tutor_a": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): Add Payment on one EMI of an AutoPay converted to ordinary payment, through the existing collect route (installment_id in place of classes); no new permission: accounts.create_additional_purchases, held by the MENTOR and ADMIN role groups only.",
+   "note": "Same audience as additional_purchases.collect: callers without the permission are refused (403), BDE and Sales TL included. The assigned mentor and administrators reach the service: the matrix students have no additional sale or EMI (NOT_FOUND, 404); another mentor's student is NOT_FOUND (404).",
+   "result": {
+    "detail": "You do not have permission to perform this action.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
+  "additional_purchases.collect_emi @ tutor_b": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): Add Payment on one EMI of an AutoPay converted to ordinary payment, through the existing collect route (installment_id in place of classes); no new permission: accounts.create_additional_purchases, held by the MENTOR and ADMIN role groups only.",
+   "note": "Same audience as additional_purchases.collect: callers without the permission are refused (403), BDE and Sales TL included. The assigned mentor and administrators reach the service: the matrix students have no additional sale or EMI (NOT_FOUND, 404); another mentor's student is NOT_FOUND (404).",
+   "result": {
+    "detail": "You do not have permission to perform this action.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
+  "additional_purchases.collect_emi @ unknown": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): Add Payment on one EMI of an AutoPay converted to ordinary payment, through the existing collect route (installment_id in place of classes); no new permission: accounts.create_additional_purchases, held by the MENTOR and ADMIN role groups only.",
+   "note": "Same audience as additional_purchases.collect: callers without the permission are refused (403), BDE and Sales TL included. The assigned mentor and administrators reach the service: the matrix students have no additional sale or EMI (NOT_FOUND, 404); another mentor's student is NOT_FOUND (404).",
+   "result": {
+    "detail": "You do not have permission to perform this action.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
   "additional_purchases.create @ admin": {
    "decision": "Additional purchases (2026-11-13): new routes for a Mentor's further purchase for their own student; accounts.create_additional_purchases (accounts.0026) is held by the MENTOR and ADMIN role groups only.",
    "note": "Callers without the permission are refused (403), BDE and Sales TL included. The assigned mentor and administrators reach the service: the matrix students have no student account (NO_STUDENT_ACCOUNT, 409) and no additional sale (NOT_FOUND, 404); another mentor's student is NOT_FOUND (404).",
@@ -36137,8 +36281,8 @@
    }
   },
   "sales_dashboard.read @ admin": {
-   "decision": "Sales Dashboard (2026-11-15): new read-only route; Admin financial oversight only (manage_initial_sales + manage_sales_quotes).",
-   "note": "Non-Admin roles are refused (403), BDEs included (they hold manage_initial_sales but not manage_sales_quotes). Admin and superusers read the dashboard (200).",
+   "decision": "Sales Dashboard (2026-11-15): new read-only route; Admin financial oversight only (manage_initial_sales + manage_sales_quotes). AutoPay recovery Phase 3 (2026-12-12): the AutoPay counts gain CONVERTED, agreements converted to ordinary payment (finished, like COMPLETED and CANCELLED).",
+   "note": "Non-Admin roles are refused (403), BDEs included (they hold manage_initial_sales but not manage_sales_quotes). Admin and superusers read the dashboard (200). Field added only: the same status and records.",
    "result": {
     "fields": [
      "autopay",
@@ -36150,6 +36294,7 @@
      "autopay.counts.ACTIVE",
      "autopay.counts.CANCELLED",
      "autopay.counts.COMPLETED",
+     "autopay.counts.CONVERTED",
      "autopay.counts.SETTING_UP",
      "autopay.due",
      "autopay.due.amount",
@@ -36276,8 +36421,8 @@
    }
   },
   "sales_dashboard.read @ su_mentor": {
-   "decision": "Sales Dashboard (2026-11-15): new read-only route; Admin financial oversight only (manage_initial_sales + manage_sales_quotes).",
-   "note": "Non-Admin roles are refused (403), BDEs included (they hold manage_initial_sales but not manage_sales_quotes). Admin and superusers read the dashboard (200).",
+   "decision": "Sales Dashboard (2026-11-15): new read-only route; Admin financial oversight only (manage_initial_sales + manage_sales_quotes). AutoPay recovery Phase 3 (2026-12-12): the AutoPay counts gain CONVERTED, agreements converted to ordinary payment (finished, like COMPLETED and CANCELLED).",
+   "note": "Non-Admin roles are refused (403), BDEs included (they hold manage_initial_sales but not manage_sales_quotes). Admin and superusers read the dashboard (200). Field added only: the same status and records.",
    "result": {
     "fields": [
      "autopay",
@@ -36289,6 +36434,7 @@
      "autopay.counts.ACTIVE",
      "autopay.counts.CANCELLED",
      "autopay.counts.COMPLETED",
+     "autopay.counts.CONVERTED",
      "autopay.counts.SETTING_UP",
      "autopay.due",
      "autopay.due.amount",
@@ -36367,8 +36513,8 @@
    }
   },
   "sales_dashboard.read @ su_tutor": {
-   "decision": "Sales Dashboard (2026-11-15): new read-only route; Admin financial oversight only (manage_initial_sales + manage_sales_quotes).",
-   "note": "Non-Admin roles are refused (403), BDEs included (they hold manage_initial_sales but not manage_sales_quotes). Admin and superusers read the dashboard (200).",
+   "decision": "Sales Dashboard (2026-11-15): new read-only route; Admin financial oversight only (manage_initial_sales + manage_sales_quotes). AutoPay recovery Phase 3 (2026-12-12): the AutoPay counts gain CONVERTED, agreements converted to ordinary payment (finished, like COMPLETED and CANCELLED).",
+   "note": "Non-Admin roles are refused (403), BDEs included (they hold manage_initial_sales but not manage_sales_quotes). Admin and superusers read the dashboard (200). Field added only: the same status and records.",
    "result": {
     "fields": [
      "autopay",
@@ -36380,6 +36526,7 @@
      "autopay.counts.ACTIVE",
      "autopay.counts.CANCELLED",
      "autopay.counts.COMPLETED",
+     "autopay.counts.CONVERTED",
      "autopay.counts.SETTING_UP",
      "autopay.due",
      "autopay.due.amount",
@@ -36458,8 +36605,8 @@
    }
   },
   "sales_dashboard.read @ superuser": {
-   "decision": "Sales Dashboard (2026-11-15): new read-only route; Admin financial oversight only (manage_initial_sales + manage_sales_quotes).",
-   "note": "Non-Admin roles are refused (403), BDEs included (they hold manage_initial_sales but not manage_sales_quotes). Admin and superusers read the dashboard (200).",
+   "decision": "Sales Dashboard (2026-11-15): new read-only route; Admin financial oversight only (manage_initial_sales + manage_sales_quotes). AutoPay recovery Phase 3 (2026-12-12): the AutoPay counts gain CONVERTED, agreements converted to ordinary payment (finished, like COMPLETED and CANCELLED).",
+   "note": "Non-Admin roles are refused (403), BDEs included (they hold manage_initial_sales but not manage_sales_quotes). Admin and superusers read the dashboard (200). Field added only: the same status and records.",
    "result": {
     "fields": [
      "autopay",
@@ -36471,6 +36618,7 @@
      "autopay.counts.ACTIVE",
      "autopay.counts.CANCELLED",
      "autopay.counts.COMPLETED",
+     "autopay.counts.CONVERTED",
      "autopay.counts.SETTING_UP",
      "autopay.due",
      "autopay.due.amount",
@@ -43984,6 +44132,286 @@
   "student_accounts.cancel_autopay_preview @ unknown": {
    "decision": "AutoPay cancellation hardening (2026-12-11): new read-only route on the existing cancel URL; Admin oversight only, like cancelling.",
    "note": "GET shows what cancelling would do (unpaid installments, open Stripe invoices) and changes nothing. Non-Admin roles are refused (403); Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "detail": "You do not have permission to perform this action.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
+  "student_accounts.convert_autopay @ admin": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): new route POST /api/sales/autopay/<id>/convert/ (Convert to Ordinary Payment), the twin of Cancel AutoPay; Admin oversight only, like cancelling.",
+   "note": "Non-Admin roles are refused (403), the student's mentor included: mentors only collect the converted EMIs (additional_purchases.collect_emi). Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "error": "NOT_FOUND",
+    "fields": [
+     "error",
+     "message"
+    ],
+    "message": "No such Autopay agreement.",
+    "records": [],
+    "status": 404
+   }
+  },
+  "student_accounts.convert_autopay @ anon": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): new route POST /api/sales/autopay/<id>/convert/ (Convert to Ordinary Payment), the twin of Cancel AutoPay; Admin oversight only, like cancelling.",
+   "note": "Non-Admin roles are refused (403), the student's mentor included: mentors only collect the converted EMIs (additional_purchases.collect_emi). Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "detail": "Authentication credentials were not provided.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
+  "student_accounts.convert_autopay @ mentor_a": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): new route POST /api/sales/autopay/<id>/convert/ (Convert to Ordinary Payment), the twin of Cancel AutoPay; Admin oversight only, like cancelling.",
+   "note": "Non-Admin roles are refused (403), the student's mentor included: mentors only collect the converted EMIs (additional_purchases.collect_emi). Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "detail": "You do not have permission to perform this action.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
+  "student_accounts.convert_autopay @ mentor_b": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): new route POST /api/sales/autopay/<id>/convert/ (Convert to Ordinary Payment), the twin of Cancel AutoPay; Admin oversight only, like cancelling.",
+   "note": "Non-Admin roles are refused (403), the student's mentor included: mentors only collect the converted EMIs (additional_purchases.collect_emi). Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "detail": "You do not have permission to perform this action.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
+  "student_accounts.convert_autopay @ parent_a": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): new route POST /api/sales/autopay/<id>/convert/ (Convert to Ordinary Payment), the twin of Cancel AutoPay; Admin oversight only, like cancelling.",
+   "note": "Non-Admin roles are refused (403), the student's mentor included: mentors only collect the converted EMIs (additional_purchases.collect_emi). Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "detail": "You do not have permission to perform this action.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
+  "student_accounts.convert_autopay @ su_mentor": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): new route POST /api/sales/autopay/<id>/convert/ (Convert to Ordinary Payment), the twin of Cancel AutoPay; Admin oversight only, like cancelling.",
+   "note": "Non-Admin roles are refused (403), the student's mentor included: mentors only collect the converted EMIs (additional_purchases.collect_emi). Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "error": "NOT_FOUND",
+    "fields": [
+     "error",
+     "message"
+    ],
+    "message": "No such Autopay agreement.",
+    "records": [],
+    "status": 404
+   }
+  },
+  "student_accounts.convert_autopay @ su_tutor": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): new route POST /api/sales/autopay/<id>/convert/ (Convert to Ordinary Payment), the twin of Cancel AutoPay; Admin oversight only, like cancelling.",
+   "note": "Non-Admin roles are refused (403), the student's mentor included: mentors only collect the converted EMIs (additional_purchases.collect_emi). Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "error": "NOT_FOUND",
+    "fields": [
+     "error",
+     "message"
+    ],
+    "message": "No such Autopay agreement.",
+    "records": [],
+    "status": 404
+   }
+  },
+  "student_accounts.convert_autopay @ superuser": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): new route POST /api/sales/autopay/<id>/convert/ (Convert to Ordinary Payment), the twin of Cancel AutoPay; Admin oversight only, like cancelling.",
+   "note": "Non-Admin roles are refused (403), the student's mentor included: mentors only collect the converted EMIs (additional_purchases.collect_emi). Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "error": "NOT_FOUND",
+    "fields": [
+     "error",
+     "message"
+    ],
+    "message": "No such Autopay agreement.",
+    "records": [],
+    "status": 404
+   }
+  },
+  "student_accounts.convert_autopay @ tutor_a": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): new route POST /api/sales/autopay/<id>/convert/ (Convert to Ordinary Payment), the twin of Cancel AutoPay; Admin oversight only, like cancelling.",
+   "note": "Non-Admin roles are refused (403), the student's mentor included: mentors only collect the converted EMIs (additional_purchases.collect_emi). Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "detail": "You do not have permission to perform this action.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
+  "student_accounts.convert_autopay @ tutor_b": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): new route POST /api/sales/autopay/<id>/convert/ (Convert to Ordinary Payment), the twin of Cancel AutoPay; Admin oversight only, like cancelling.",
+   "note": "Non-Admin roles are refused (403), the student's mentor included: mentors only collect the converted EMIs (additional_purchases.collect_emi). Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "detail": "You do not have permission to perform this action.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
+  "student_accounts.convert_autopay @ unknown": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): new route POST /api/sales/autopay/<id>/convert/ (Convert to Ordinary Payment), the twin of Cancel AutoPay; Admin oversight only, like cancelling.",
+   "note": "Non-Admin roles are refused (403), the student's mentor included: mentors only collect the converted EMIs (additional_purchases.collect_emi). Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "detail": "You do not have permission to perform this action.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
+  "student_accounts.convert_autopay_preview @ admin": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): new read-only route GET /api/sales/autopay/<id>/convert/; Admin oversight only, like converting.",
+   "note": "GET shows what converting would do (unpaid EMIs, every open Stripe invoice to void) and changes nothing. Non-Admin roles are refused (403); Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "error": "NOT_FOUND",
+    "fields": [
+     "error",
+     "message"
+    ],
+    "message": "No such Autopay agreement.",
+    "records": [],
+    "status": 404
+   }
+  },
+  "student_accounts.convert_autopay_preview @ anon": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): new read-only route GET /api/sales/autopay/<id>/convert/; Admin oversight only, like converting.",
+   "note": "GET shows what converting would do (unpaid EMIs, every open Stripe invoice to void) and changes nothing. Non-Admin roles are refused (403); Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "detail": "Authentication credentials were not provided.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
+  "student_accounts.convert_autopay_preview @ mentor_a": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): new read-only route GET /api/sales/autopay/<id>/convert/; Admin oversight only, like converting.",
+   "note": "GET shows what converting would do (unpaid EMIs, every open Stripe invoice to void) and changes nothing. Non-Admin roles are refused (403); Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "detail": "You do not have permission to perform this action.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
+  "student_accounts.convert_autopay_preview @ mentor_b": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): new read-only route GET /api/sales/autopay/<id>/convert/; Admin oversight only, like converting.",
+   "note": "GET shows what converting would do (unpaid EMIs, every open Stripe invoice to void) and changes nothing. Non-Admin roles are refused (403); Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "detail": "You do not have permission to perform this action.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
+  "student_accounts.convert_autopay_preview @ parent_a": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): new read-only route GET /api/sales/autopay/<id>/convert/; Admin oversight only, like converting.",
+   "note": "GET shows what converting would do (unpaid EMIs, every open Stripe invoice to void) and changes nothing. Non-Admin roles are refused (403); Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "detail": "You do not have permission to perform this action.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
+  "student_accounts.convert_autopay_preview @ su_mentor": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): new read-only route GET /api/sales/autopay/<id>/convert/; Admin oversight only, like converting.",
+   "note": "GET shows what converting would do (unpaid EMIs, every open Stripe invoice to void) and changes nothing. Non-Admin roles are refused (403); Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "error": "NOT_FOUND",
+    "fields": [
+     "error",
+     "message"
+    ],
+    "message": "No such Autopay agreement.",
+    "records": [],
+    "status": 404
+   }
+  },
+  "student_accounts.convert_autopay_preview @ su_tutor": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): new read-only route GET /api/sales/autopay/<id>/convert/; Admin oversight only, like converting.",
+   "note": "GET shows what converting would do (unpaid EMIs, every open Stripe invoice to void) and changes nothing. Non-Admin roles are refused (403); Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "error": "NOT_FOUND",
+    "fields": [
+     "error",
+     "message"
+    ],
+    "message": "No such Autopay agreement.",
+    "records": [],
+    "status": 404
+   }
+  },
+  "student_accounts.convert_autopay_preview @ superuser": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): new read-only route GET /api/sales/autopay/<id>/convert/; Admin oversight only, like converting.",
+   "note": "GET shows what converting would do (unpaid EMIs, every open Stripe invoice to void) and changes nothing. Non-Admin roles are refused (403); Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "error": "NOT_FOUND",
+    "fields": [
+     "error",
+     "message"
+    ],
+    "message": "No such Autopay agreement.",
+    "records": [],
+    "status": 404
+   }
+  },
+  "student_accounts.convert_autopay_preview @ tutor_a": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): new read-only route GET /api/sales/autopay/<id>/convert/; Admin oversight only, like converting.",
+   "note": "GET shows what converting would do (unpaid EMIs, every open Stripe invoice to void) and changes nothing. Non-Admin roles are refused (403); Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "detail": "You do not have permission to perform this action.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
+  "student_accounts.convert_autopay_preview @ tutor_b": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): new read-only route GET /api/sales/autopay/<id>/convert/; Admin oversight only, like converting.",
+   "note": "GET shows what converting would do (unpaid EMIs, every open Stripe invoice to void) and changes nothing. Non-Admin roles are refused (403); Admin and superusers reach the service: 404 for the matrix placeholder ID.",
+   "result": {
+    "detail": "You do not have permission to perform this action.",
+    "fields": [
+     "detail"
+    ],
+    "records": [],
+    "status": 403
+   }
+  },
+  "student_accounts.convert_autopay_preview @ unknown": {
+   "decision": "AutoPay recovery Phase 3 (2026-12-12): new read-only route GET /api/sales/autopay/<id>/convert/; Admin oversight only, like converting.",
+   "note": "GET shows what converting would do (unpaid EMIs, every open Stripe invoice to void) and changes nothing. Non-Admin roles are refused (403); Admin and superusers reach the service: 404 for the matrix placeholder ID.",
    "result": {
     "detail": "You do not have permission to perform this action.",
     "fields": [
