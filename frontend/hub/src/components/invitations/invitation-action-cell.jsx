@@ -47,8 +47,9 @@ const NO_TEMPORARY_PASSWORD = 'There is no temporary password to share. Use Rese
 const whatsAppShareUrl = (number, text) =>
   `https://api.whatsapp.com/send/?phone=${number.replace(/\D/g, '')}&text=${encodeURIComponent(text)}`;
 
-// What Share Login Link puts in WhatsApp for the administrator to send: the Student Invitation
-// message, word for word, with the username and temporary password exactly as issued.
+// What Share Login Link puts in WhatsApp for the administrator to send, word for word, with the
+// username and temporary password exactly as issued. A student still to sign in for the first time
+// gets the Student Invitation message.
 const invitationMessage = ({ username, temporary_password: password }) =>
   [
     '🎉 *Welcome to Eduport Plus – One-on-One Tuition!*',
@@ -65,6 +66,38 @@ const invitationMessage = ({ username, temporary_password: password }) =>
     `🌐 *Login Here:* ${LEARN_URL}`,
     '',
     'You can access your learning resources and other academic materials through your student portal.',
+    '',
+    'If you need any assistance logging in, please contact your mentor.',
+    '',
+    'Wishing you a successful learning journey!',
+    '',
+    '*Eduport Plus*',
+    '*We Make Your Child MathPro!* 📚',
+  ].join('\n');
+
+// An Activated student whose password an administrator reset gets the Password Reset message: the
+// wording of the student_password_reset template (backend invitations.whatsapp.DEFAULT_TEMPLATES), with
+// WhatsApp's single-asterisk bold.
+const passwordResetMessage = (name, { username, temporary_password: password }) =>
+  [
+    '🎉 *Eduport Plus – Password Reset*',
+    '',
+    `Hi ${name},`,
+    '',
+    'Your Eduport Plus student account password has been reset successfully.',
+    '',
+    'Please find your updated login credentials below:',
+    '',
+    '🔐 *Your Updated Login Credentials*',
+    '',
+    `👤 Username: ${username}`,
+    `🔑 Temporary Password: ${password}`,
+    '',
+    `🌐 *Login Here:* ${LEARN_URL}`,
+    '',
+    'Please log in using your updated credentials and change your temporary password when prompted.',
+    '',
+    'You can continue accessing your learning resources and academic materials through your student portal.',
     '',
     'If you need any assistance logging in, please contact your mentor.',
     '',
@@ -261,9 +294,11 @@ function ReplacePasswordDialog({ kind, invitation, open, onOpenChange, onReplace
  *   Reset Password       a new temporary password: regenerated while the
  *                        account is pending, reset once it is activated
  *   Share Login Link     WhatsApp opened on the student's number with the
- *                        Student Invitation message filled in -- username,
- *                        temporary password, Learn link -- for the
- *                        administrator to send; nothing is sent from here.
+ *                        message filled in -- the Student Invitation one, or
+ *                        for an Activated student the Password Reset one with
+ *                        their name -- username, temporary password, Learn
+ *                        link, for the administrator to send; nothing is
+ *                        sent from here.
  *                        The number is read from the Send WhatsApp preview,
  *                        then the password through the audited reveal
  *                        (logged as a copy)
@@ -362,7 +397,14 @@ export function InvitationActionCell({ invitation, user, onChanged }) {
         setError(NO_TEMPORARY_PASSWORD);
         return;
       }
-      const url = whatsAppShareUrl(recipient, invitationMessage(credentials));
+      // An Activated student only reaches here with a reset password waiting (temporaryPasswordActions).
+      const studentName = (invitation.student_name || '').trim();
+      if (studentActivated && !studentName) {
+        setError('The student profile has no name to greet them by. WhatsApp was not opened.');
+        return;
+      }
+      const message = studentActivated ? passwordResetMessage(studentName, credentials) : invitationMessage(credentials);
+      const url = whatsAppShareUrl(recipient, message);
       const tab = window.open(url, '_blank');
       if (tab) tab.opener = null;
       else setShareUrl(url);
