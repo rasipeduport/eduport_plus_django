@@ -3,6 +3,7 @@ import { AlertCircle, CalendarCheck, ChevronRight, TrendingUp, UserCheck, Users 
 
 import { remainingToday, sessionsToday } from '@/lib/session-day';
 import { cn } from '@/lib/utils';
+import { BLOCKED_STATUSES, studentStatus } from '@/lib/student-status';
 import { ToneIcon } from './dashboard-primitives';
 
 /**
@@ -54,7 +55,8 @@ export function Tile({ icon, tone, label, value, hint, hintTone = 'muted', to, l
  */
 export function KpiCards({ stats, signups, students, sessions, attentionTotal }) {
   const total = stats?.students ?? students.length;
-  const active = students.filter((s) => (s.status || 'active').toLowerCase() === 'active').length;
+  // Active: may use Learn, so Pending (not signed in yet) or Activated.
+  const active = students.filter((s) => !BLOCKED_STATUSES.has(studentStatus(s.status).value)).length;
   // The sign-ups on the dashboard's dates; none named while they could not be read.
   const joined = signups?.total ?? 0;
   const activePct = total > 0 ? Math.round((active / total) * 100) : 0;

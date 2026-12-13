@@ -8,6 +8,7 @@ import { PERMISSIONS, can } from '@/lib/access';
 import { cn } from '@/lib/utils';
 import { DEFAULT_TIMEZONE } from '@/lib/timezone';
 import { classMeetLink, classMeetMissing, examMeetLink, examMeetMissing } from '@/lib/meet-rooms';
+import { BLOCKED_STATUSES } from '@/lib/student-status';
 import { JoinMeetButton } from '@/components/bookings/meet-link';
 import { EMPTY, FieldCard, StatTile } from './profile-primitives';
 
@@ -412,7 +413,7 @@ export function OverviewTab({ student, stats, highlights, user, onOpenTab, onSyn
             <p className="text-sm leading-relaxed whitespace-pre-wrap">{student.remarks_for_mentor}</p>
           </FieldCard>
         ) : null}
-        {student.status !== 'active' && student.status_note ? (
+        {BLOCKED_STATUSES.has(student.status) && student.status_note ? (
           <FieldCard
             title={`Why this student is ${student.status}`}
             fields={[]}

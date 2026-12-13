@@ -62,3 +62,47 @@ class PasswordChangeRequiredMiddleware:
                     "using the admin site."
                 )
         return self.get_response(request)
+
+
+# API paths a blocked student account may still call: enough to learn that it
+# is blocked (/me answers which status blocks it), to sign out, and to sign in
+# again as someone else. Compared without a trailing slash.
+STUDENT_ACCESS_EXEMPT_PATHS = frozenset({
+    '/api/auth/csrf',
+    '/api/auth/login',
+    '/api/auth/learn/login',
+    '/api/auth/logout',
+    '/api/auth/me',
+})
+
+
+class StudentAccessMiddleware:
+    """
+    A student account whose every student an administrator made Inactive or
+    Expired (core.students.account_access_block) is refused every other API
+    request, with STUDENT_ACCESS_ENDED and the status that blocks it -- from its
+    very next request, in a session signed in before the change. The persona
+    helpers (core.students) refuse blocked students on every Learn endpoint as
+    well; this catches anything that does not go through them, the password
+    change included. Bringing the student back (Reactivate, Restore) lets the
+    same session in again; nothing here signs it out.
+
+    Placed before PasswordChangeRequiredMiddleware, so a blocked account still
+    holding a temporary password is told its access ended rather than asked to
+    change a password it cannot use. Like that rule it applies to real
+    sessions: DRF's force_authenticate (the test suite) sets the user later.
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        if request.path.startswith('/api/') and request.path.rstrip('/') not in STUDENT_ACCESS_EXEMPT_PATHS:
+            user = getattr(request, 'user', None)
+            if (user is not None and user.is_authenticated and getattr(user, 'role', None) == 'STUDENT'
+                    and not user.is_staff and not user.is_superuser):
+                from core.students import access_ended_response_data, account_access_block
+                block = account_access_block(user)
+                if block:
+                    return JsonResponse(access_ended_response_data(block), status=403)
+        return self.get_response(request)

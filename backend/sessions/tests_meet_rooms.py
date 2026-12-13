@@ -45,12 +45,12 @@ class MeetRoomWorld(APITestCase):
         self.student_user = staff('learner', 'STUDENT')
         # The student keeps their own link: no class or exam may join it.
         self.student = Student.objects.create(
-            profile=self.student_user, student_code='EDPROOM1', full_name='Room Student', status=StatusChoices.ACTIVE,
+            profile=self.student_user, student_code='EDPROOM1', full_name='Room Student', status=StatusChoices.ACTIVATED,
             mentor=self.mentor_one, tutor=self.tutor_a, total_class_quota=40, meet_link=STUDENT_LINK,
         )
         self.other_student = Student.objects.create(
             profile=staff('learner_two', 'STUDENT'), student_code='EDPROOM2', full_name='Other Student',
-            status=StatusChoices.ACTIVE, mentor=self.mentor_one, tutor=self.tutor_a, total_class_quota=40,
+            status=StatusChoices.ACTIVATED, mentor=self.mentor_one, tutor=self.tutor_a, total_class_quota=40,
         )
         self.now = timezone.now().replace(microsecond=0)
 

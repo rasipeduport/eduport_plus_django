@@ -45,7 +45,8 @@ COLLECT = 'accounts.collect_additional_hours_payments'
 ZERO = Decimal('0')
 # Hours added against the same plan, chapter and count this recently ask for confirmation.
 DUPLICATE_WINDOW = timedelta(days=7)
-ELIGIBLE_STATUSES = ('ACTIVE', 'INACTIVE')
+# Every student still enrolled (students.models.CURRENT_STATUSES): Pending, Activated and Inactive.
+ELIGIBLE_STATUSES = ('PENDING', 'ACTIVATED', 'INACTIVE')
 OPEN_STATUSES = ('PENDING', 'PARTIALLY_PAID')
 STATUSES = ('PENDING', 'PARTIALLY_PAID', 'PAID', 'WAIVED', 'CANCELLED')
 LIVE = Q(voided_at__isnull=True)

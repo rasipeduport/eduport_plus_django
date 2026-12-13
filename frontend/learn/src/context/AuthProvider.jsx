@@ -6,6 +6,9 @@ import api from '../lib/api';
 // Configurable Hub URL for redirecting staff roles
 const HUB_URL = import.meta.env.VITE_HUB_URL || 'http://localhost:3000';
 
+// Students whose access an admin has closed (backend students.models.BLOCKED_STATUSES).
+const BLOCKED_STATUSES = new Set(['INACTIVE', 'EXPIRED']);
+
 /**
  * Authentication guard. Loads the current user + student profile + dashboard
  * stats, routes students to /waiting-room until their profile is linked, and
@@ -16,6 +19,9 @@ export default function AuthProvider({ children }) {
   const [students, setStudents] = useState([]);
   const [studentProfile, setStudentProfile] = useState(null);
   const [stats, setStats] = useState(null);
+  // Why Learn is closed to this account: 'inactive' or 'expired' (/me's
+  // access_ended), or null while it is open.
+  const [accessEnded, setAccessEnded] = useState(null);
   const [loading, setLoading] = useState(true);
   const navigate = useNavigate();
   const location = useLocation();
@@ -55,6 +61,18 @@ export default function AuthProvider({ children }) {
         return 'redirected';
       }
 
+      // Every student on the account paused (inactive) or archived (expired):
+      // Learn is closed, before any password change -- the API refuses that too.
+      const ended = meResponse.data.access_ended || null;
+      setAccessEnded(ended);
+      if (ended) {
+        setStudents([]);
+        setStudentProfile(null);
+        setStats(null);
+        if (location.pathname !== '/access-ended') navigate('/access-ended');
+        return 'ended';
+      }
+
       if (meResponse.data.must_change_password) {
         navigate('/change-password', { replace: true });
         return 'redirected';
@@ -62,10 +80,10 @@ export default function AuthProvider({ children }) {
 
       const profiles = meResponse.data.student_profiles || [];
       const selected = meResponse.data.student_profile || null;
-      // Only 'EXPIRED' blocks access (a terminal exit state); 'INACTIVE' is a
-      // soft pause with full access. The rest of the app only ever sees the
-      // usable personas — the backend refuses to act on expired ones anyway.
-      const usable = profiles.filter((p) => p.status !== 'EXPIRED');
+      // 'INACTIVE' and 'EXPIRED' students cannot use Learn; 'PENDING' and
+      // 'ACTIVATED' can. The rest of the app only ever sees the usable
+      // personas -- the backend refuses to act on the others anyway.
+      const usable = profiles.filter((p) => !BLOCKED_STATUSES.has(p.status));
       setStudents(usable);
       setStudentProfile(selected);
 
@@ -76,9 +94,10 @@ export default function AuthProvider({ children }) {
         return 'waiting';
       }
 
-      // Personas exist but every one is expired -> access ended
+      // Personas exist but none is usable -> access ended
       if (usable.length === 0) {
         setStats(null);
+        setAccessEnded(profiles.some((p) => p.status === 'INACTIVE') ? 'inactive' : 'expired');
         if (location.pathname !== '/access-ended') navigate('/access-ended');
         return 'ended';
       }
@@ -115,6 +134,7 @@ export default function AuthProvider({ children }) {
           return 'select';
         }
         if (code === 'STUDENT_ACCESS_ENDED') {
+          setAccessEnded(err.response?.data?.status || 'expired');
           if (location.pathname !== '/access-ended') navigate('/access-ended');
           return 'ended';
         }
@@ -131,6 +151,7 @@ export default function AuthProvider({ children }) {
       setStudents([]);
       setStudentProfile(null);
       setStats(null);
+      setAccessEnded(null);
       if (location.pathname !== '/login') {
         navigate('/login');
       }
@@ -201,7 +222,8 @@ export default function AuthProvider({ children }) {
     );
   }
 
-  if (!user || user.must_change_password) return null;
+  // A blocked account with a temporary password is still shown why (access ended).
+  if (!user || (user.must_change_password && !accessEnded)) return null;
 
-  return children({ user, students, studentProfile, stats, reloadStats, switchStudent, recheck, logout });
+  return children({ user, students, studentProfile, stats, accessEnded, reloadStats, switchStudent, recheck, logout });
 }

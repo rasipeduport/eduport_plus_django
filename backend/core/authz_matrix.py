@@ -157,7 +157,7 @@ def build_world():
     w['tutor_b'].user_permissions.add(view_team)
     w['mentor_c'].user_permissions.add(view_team)
 
-    def student(label, code, parent, mentor, tutor, status='ACTIVE'):
+    def student(label, code, parent, mentor, tutor, status='ACTIVATED'):
         return w.add(label, Student.objects.create(
             id=fixed_id(label), profile=w[parent], student_code=code, full_name=label.replace('_', ' ').title(),
             mobile_number='+910000000002', country='India', state='Kerala', school_name='Matrix School',
@@ -529,6 +529,10 @@ SCENARIOS = [
     Scenario('students.profile.a', 'get', '/api/students/{stu_a}/profile/'),
     Scenario('students.profile.b', 'get', '/api/students/{stu_b}/profile/'),
     Scenario('students.profile.c_expired', 'get', '/api/students/{stu_c}/profile/'),
+    Scenario('students.status.a', 'post', '/api/students/{stu_a}/status/',
+             {'action': 'inactivate', 'reason': 'Matrix pause', 'current_status': 'activated'}),
+    Scenario('students.status.c_restore', 'post', '/api/students/{stu_c}/status/',
+             {'action': 'restore', 'reason': 'Matrix restore', 'current_status': 'expired'}),
     Scenario('students.sync_quota.a', 'post', '/api/students/{stu_a}/sync-quota/', {}),
     Scenario('students.notes.list.a', 'get', '/api/students/{stu_a}/notes/'),
     Scenario('students.notes.list.b', 'get', '/api/students/{stu_b}/notes/'),
@@ -632,6 +636,10 @@ SCENARIOS = [
     # Reset Password (an activated account): the same audience.
     Scenario('invitations.credentials.reset', 'post', '/api/invitations/{inv_pending}/credentials/reset/',
              {'last_password_reset_at': None}),
+    # Learn login details on WhatsApp (invitations.whatsapp): preview and send, for the same audience.
+    Scenario('invitations.whatsapp.preview', 'get', '/api/invitations/{inv_pending}/whatsapp/'),
+    Scenario('invitations.whatsapp.send', 'post', '/api/invitations/{inv_pending}/whatsapp/',
+             {'resend': False, 'template_version': 1}),
     Scenario('invitations.list', 'get', '/api/invitations/'),
     Scenario('invitations.list.alias', 'get', '/api/invitations/create-student-invitation/'),
     Scenario('invitations.create.student', 'post', '/api/invitations/', lambda w: {

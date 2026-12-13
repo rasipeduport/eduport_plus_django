@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 
 import api from '@/lib/api';
+import { Notice } from '@/components/page/states';
 import { StudentsTable } from '@/components/students/students-table';
 
 // The caller's permissions (App.jsx, from /me) pick the column set and
@@ -10,6 +11,8 @@ export default function StudentsPage({ user }) {
   const [students, setStudents] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  // A row action's confirmation (a status change), until dismissed.
+  const [notice, setNotice] = useState('');
 
   const fetchStudents = useCallback(async () => {
     setError('');
@@ -20,6 +23,14 @@ export default function StudentsPage({ user }) {
       setError(err.response?.data?.message || 'Failed to load students list.');
     }
   }, []);
+
+  const handleChanged = useCallback(
+    (message) => {
+      if (typeof message === 'string' && message) setNotice(message);
+      fetchStudents();
+    },
+    [fetchStudents]
+  );
 
   useEffect(() => {
     let active = true;
@@ -45,8 +56,13 @@ export default function StudentsPage({ user }) {
   return (
     <div className="container mx-auto px-4 py-16">
       {error && <p className="text-destructive mb-4 text-sm">{error}</p>}
+      {notice ? (
+        <Notice className="mb-4" onDismiss={() => setNotice('')}>
+          {notice}
+        </Notice>
+      ) : null}
 
-      <StudentsTable students={students} user={user} onChanged={fetchStudents} />
+      <StudentsTable students={students} user={user} onChanged={handleChanged} />
     </div>
   );
 }

@@ -35,6 +35,8 @@ export function DataTable({
   filterColumn = 'email',
   filterPlaceholder = 'Filter by email...',
   emptyMessage = 'No results.',
+  // Filters of the caller's own, in the toolbar right after Columns; `actions` sit at its far end.
+  filters,
   actions,
   initialSorting = [],
   initialColumnPinning = {},
@@ -94,6 +96,7 @@ export function DataTable({
               ))}
           </DropdownMenuContent>
         </DropdownMenu>
+        {filters}
         {actions && <div className="ml-auto shrink-0">{actions}</div>}
       </div>
       <Table>
