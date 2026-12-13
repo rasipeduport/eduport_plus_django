@@ -189,8 +189,10 @@ test('The actions follow the Student Status, not the Invitation Status; other st
   const rows = [
     // [label, row, Send WhatsApp shown, menu]
     ['invitation Pending, student Activated', { ...regenerable, student_status: 'activated' }, false, ['Reset Password']],
-    ['invitation Activated, student Activated (reset waiting)', { ...invitation, status: 'ACCEPTED', student_status: 'activated', ...waiting }, false, ['Reset Password']],
-    ['student status in capitals', { ...invitation, status: 'ACCEPTED', student_status: 'ACTIVATED', ...waiting }, false, ['Reset Password']],
+    ['invitation Activated, student Activated (reset waiting)', { ...invitation, status: 'ACCEPTED', student_status: 'activated', ...waiting }, true, ['Reveal Password', 'Reset Password', 'Share Login Link']],
+    ['invitation Activated, student Activated (reset already sent)', { ...invitation, status: 'ACCEPTED', student_status: 'activated', ...waiting,
+      whatsapp: { status: 'SENT', sent_count: 1, queued_count: 0, last_sent_at: '2026-11-17T08:05:00Z', failure_reason: null } }, true, ['Reveal Password', 'Reset Password', 'Share Login Link']],
+    ['student status in capitals', { ...invitation, status: 'ACCEPTED', student_status: 'ACTIVATED', ...waiting }, true, ['Reveal Password', 'Reset Password', 'Share Login Link']],
     ['invitation Pending, student Pending', { ...regenerable }, true, MENU],
     ['invitation Activated, student Inactive (reset waiting)', { ...invitation, status: 'ACCEPTED', student_status: 'inactive', ...waiting }, true, MENU],
     ['invitation Activated, student Expired', { ...invitation, status: 'ACCEPTED', student_status: 'expired', credentials_available: false, password_resettable: true }, false, MENU],
@@ -450,7 +452,7 @@ test('An activated row resets from the menu, with no email reset link', async ()
   await openMenu();
   assert.deepEqual(menuItems().map(el => el.textContent.trim()), ['Reset Password']);
   assert.deepEqual(enabledItems(), ['Reset Password']);
-  for (const unsupported of ['Send Reset Link', 'Must change password']) assert.ok(!text().includes(unsupported), unsupported);
+  for (const unsupported of ['Send Reset Link', 'Password reset required']) assert.ok(!text().includes(unsupported), unsupported);
   assert.equal(globalThis.__salesApi.calls.length, 0);
 });
 test('Reset Password asks first and explains the consequences; Cancel sends nothing', async () => {
@@ -492,14 +494,20 @@ test('A stale reset says so, reveals nothing and reads the list again', async ()
   noSecretInputs();
   assert.equal(changed, 1);
 });
-test('While a reset password waits for an Activated student, the row says so and still offers only Reset Password', async () => {
+test('While a reset password waits for an Activated student: Password reset required, Send WhatsApp, and Reveal / Reset / Share Login Link (no Resend Invitation)', async () => {
   serve(() => ({ username: 'edp12345', temporary_password: 'waiting-secret', student_code: 'EDP12345' }));
   await open('invitations', { data: [{ ...activated, credentials_available: true, last_password_reset_at: '2026-11-17T08:00:00Z' }], user: admin });
-  assert.ok(text().includes('Activated')); assert.ok(text().includes('Must change password'));
-  assert.ok(!button('Send WhatsApp'));
+  assert.ok(text().includes('Activated'));
+  const required = [...document.querySelectorAll('[data-slot="badge"]')].find(el => el.textContent === 'Password reset required');
+  assert.ok(required, 'a badge, not a footnote'); assert.equal(required.dataset.variant, 'warning');
+  assert.ok(button('Send WhatsApp'), 'beside the menu');
   await openMenu();
-  assert.deepEqual(menuItems().map(el => el.textContent.trim()), ['Reset Password']);
-  assert.equal(globalThis.__salesApi.calls.length, 0, 'the waiting password is never read');
+  assert.deepEqual(menuItems().map(el => el.textContent.trim()), ['Reveal Password', 'Reset Password', 'Share Login Link']);
+  assert.deepEqual(enabledItems(), ['Reveal Password', 'Reset Password', 'Share Login Link']);
+  assert.equal(globalThis.__salesApi.calls.length, 0, 'nothing is read until an action is chosen');
+  await click(menuItem('Reveal Password'));
+  assert.deepEqual(posts(), ['/api/invitations/invite/credentials/'], 'the audited reveal');
+  assert.ok([...document.querySelectorAll('input')].some(el => el.value === 'waiting-secret'), 'the latest reset password');
 });
 test('A student whose status is not Activated keeps Reveal Password while a reset password waits', async () => {
   serve(() => ({ username: 'edp12345', temporary_password: 'waiting-secret', student_code: 'EDP12345' }));
@@ -539,10 +547,15 @@ test('Send WhatsApp shows only while the account has fresh temporary credentials
     ['pending, password regenerated', { ...invitation, last_password_reset_at: '2026-11-17T08:00:00Z' }, true],
     ['pending, no readable temporary password', { ...invitation, credentials_available: false }, false],
     ['Activated student on their own password', { ...invitation, status: 'ACCEPTED', student_status: 'activated', credentials_available: false }, false],
-    ['Activated student, reset password not yet replaced', { ...invitation, status: 'ACCEPTED', student_status: 'activated', credentials_available: true, last_password_reset_at: '2026-11-17T08:00:00Z' }, false],
+    ['Activated student, reset password not yet sent', { ...invitation, status: 'ACCEPTED', student_status: 'activated', credentials_available: true, last_password_reset_at: '2026-11-17T08:00:00Z' }, true],
+    ...['QUEUED', 'FAILED', 'SENT'].map(status => [`Activated student, reset password ${status.toLowerCase()}`,
+      { ...invitation, status: 'ACCEPTED', student_status: 'activated', credentials_available: true, last_password_reset_at: '2026-11-17T08:00:00Z',
+        whatsapp: { status, sent_count: status === 'SENT' ? 1 : 0, queued_count: status === 'QUEUED' ? 1 : 0, last_sent_at: null, failure_reason: null } },
+      true]),
     ['Inactive student, reset password not yet replaced', { ...invitation, status: 'ACCEPTED', student_status: 'inactive', credentials_available: true, last_password_reset_at: '2026-11-17T08:00:00Z' }, true],
     ['expired', { ...invitation, status: 'EXPIRED' }, false],
   ];
+  assert.ok(rows.length <= 10, 'one page of the list');
   await open('invitations', { data: rows.map(([, data], i) => ({ ...data, id: `inv-${i}`, student_name: `Student ${i}` })), user: admin });
   const shown = Object.fromEntries(bodyRows().map((tr, i) => [rows[i][0],
     [...tr.querySelectorAll('button')].some(el => el.textContent === 'Send WhatsApp')]));
@@ -550,27 +563,82 @@ test('Send WhatsApp shows only while the account has fresh temporary credentials
   assert.equal(bodyRows().filter(tr => tr.querySelector('button[aria-haspopup="menu"]')).length, rows.length, 'every row keeps its menu');
   assert.equal(globalThis.__salesApi.calls.length, 0);
 });
-test('Reset Password on an Activated student shows the new password once; Send WhatsApp stays hidden', async () => {
-  let listed = { ...activated, last_password_reset_at: '2026-11-01T08:00:00Z' };
+// The reset → send → reset again → send → own password cycle of an Activated student, against a stand-in for the
+// API that keeps the row's state as the backend does (invitations.views / invitations.whatsapp).
+const RESET_PREVIEW = `🎉 *Eduport Plus – Password Reset*\n\nHi Enrolled Student,\n\nYour Eduport Plus student account password has been reset successfully.\n\n👤 Username: edp12345\n🔑 Temporary Password: ${MASK}\n\n🌐 *Login Here:* https://learn.example.test`;
+function activatedStudentApi() {
+  const state = { resets: 0, password: null, resetAt: null, credentials: false, whatsapp: 'NOT_SENT', sent: [] };
+  const row = () => ({ ...activated, credentials_available: state.credentials, last_password_reset_at: state.resetAt,
+    whatsapp: { status: state.whatsapp, sent_count: state.sent.length, queued_count: 0, last_sent_at: null, failure_reason: null } });
   serve(e => {
-    if (e.method === 'GET' && e.url === '/api/invitations/') return [listed];
-    if (e.url.endsWith('/reset/')) {
-      listed = { ...listed, credentials_available: true, last_password_reset_at: '2026-11-17T08:00:00Z' };
-      return { status: 'reset', last_password_reset_at: '2026-11-17T08:00:00Z' };
+    if (e.method === 'GET' && e.url === '/api/invitations/') return [row()];
+    if (e.url.endsWith('/credentials/reset/')) {
+      // A new temporary password, a new reset time: messages carrying the last one no longer count as sent.
+      state.resets += 1; state.password = `reset-secret-${state.resets}`; state.resetAt = `2026-11-1${state.resets}T08:00:00Z`;
+      state.credentials = true; state.whatsapp = 'NOT_SENT';
+      return { status: 'reset', last_password_reset_at: state.resetAt };
     }
-    return { username: 'edp12345', temporary_password: 'reset-secret', student_code: 'EDP12345' };
+    if (e.url.endsWith('/credentials/')) return { username: 'edp12345', temporary_password: state.password, student_code: 'EDP12345' };
+    if (e.method === 'GET' && e.url.endsWith('/whatsapp/')) {
+      return previewOf({ event: 'PASSWORD_RESET', event_label: 'Password reset', preview: RESET_PREVIEW,
+        template: { key: 'STUDENT_PASSWORD_RESET', name: 'Learn password reset', version: 1 } });
+    }
+    if (e.method === 'POST' && e.url.endsWith('/whatsapp/')) {
+      state.sent.push(state.password); state.whatsapp = 'SENT';
+      return { ...sentResult, whatsapp: row().whatsapp };
+    }
+    return {};
   });
+  return state;
+}
+const studentStatusCell = () => bodyRows()[0].querySelectorAll('td')[[...document.querySelectorAll('th')].map(th => th.textContent.trim()).indexOf('Student Status')];
+const resetRequired = () => [...document.querySelectorAll('[data-slot="badge"]')].some(el => el.textContent === 'Password reset required');
+const menuNow = async () => { await openMenu(); const items = menuItems().map(el => el.textContent.trim());
+  await act(async () => document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))); await settle(); return items; };
+
+test('An Activated student: reset → Send WhatsApp (reset template) and Reveal / Share stay while it waits → reset again → own password ends them', async () => {
+  const state = activatedStudentApi();
   await open('invitations-page', { user: admin });
-  assert.ok(text().includes('Enrolled Student')); assert.ok(!button('Send WhatsApp'));
-  await choose('Reset Password');
-  await click(dialogButton('Reset Password'));
-  assert.ok(dialogText().includes('New temporary password'));
-  assert.ok([...document.querySelectorAll('input')].some(el => el.value === 'reset-secret'), 'the new password, in the reset dialog');
-  await click(dialogButton('Close'));
-  assert.ok(text().includes('Must change password'), 'the list was read again');
-  assert.ok(!button('Send WhatsApp'), 'still an Activated student');
-  await openMenu();
-  assert.deepEqual(menuItems().map(el => el.textContent.trim()), ['Reset Password']);
+  // Before any reset: Reset Password only.
+  assert.equal(studentStatusCell().textContent, 'Activated');
+  assert.ok(!button('Send WhatsApp')); assert.ok(!resetRequired());
+  assert.deepEqual(await menuNow(), ['Reset Password']);
+
+  const resetAndSend = async (password) => {
+    await choose('Reset Password'); await click(dialogButton('Reset Password'));
+    assert.ok([...document.querySelectorAll('input')].some(el => el.value === password), `the new password ${password}, once`);
+    await click(dialogButton('Close'));
+    // After the reset: still Activated, Password reset required, Send WhatsApp beside the menu, the menu unchanged.
+    assert.equal(studentStatusCell().textContent, 'Activated', 'the student status is untouched');
+    assert.ok(resetRequired()); assert.ok(button('Send WhatsApp'));
+    assert.deepEqual(await menuNow(), ['Reveal Password', 'Reset Password', 'Share Login Link']);
+    globalThis.__salesApi.calls.length = 0;
+    await click(button('Send WhatsApp'));
+    for (const expected of ['Eduport Plus – Password Reset', 'Hi Enrolled Student,', `Temporary Password: ${MASK}`]) assert.ok(dialogText().includes(expected), expected);
+    for (const invitationWording of ['Welcome to Eduport Plus', 'Resend Invitation']) assert.ok(!dialogText().includes(invitationWording), invitationWording);
+    assert.ok(!dialogText().includes(password), 'the password stays masked in the Hub');
+    await click(dialogButton('Send WhatsApp'));
+    assert.deepEqual(globalThis.__salesApi.calls.find(e => e.method === 'POST').data, { resend: false, template_version: 1 },
+      'the existing send, against the reset template the preview showed');
+    assert.ok(dialogText().includes('Sent on WhatsApp.'));
+    await click(dialogButton('Close'));
+    // Sent: everything stays while the reset password waits (a second send asks first: backend duplicate_of).
+    assert.ok(button('Send WhatsApp')); assert.ok(resetRequired());
+    assert.equal(studentStatusCell().textContent, 'Activated');
+    assert.deepEqual(await menuNow(), ['Reveal Password', 'Reset Password', 'Share Login Link']);
+  };
+  await resetAndSend('reset-secret-1');
+  await resetAndSend('reset-secret-2');
+  assert.deepEqual(state.sent, ['reset-secret-1', 'reset-secret-2'], 'each send carried the password of its own reset');
+
+  // The student signs in and sets their own password.
+  state.credentials = false;
+  await cleanup(); cleanup = null;
+  await open('invitations-page', { user: admin });
+  assert.equal(studentStatusCell().textContent, 'Activated');
+  assert.ok(!resetRequired()); assert.ok(!button('Send WhatsApp'));
+  assert.deepEqual(await menuNow(), ['Reset Password']);
+  assert.equal(localStorage.length, 0); assert.equal(sessionStorage.length, 0);
 });
 test('Send WhatsApp shows the student, the number and the message (password masked), then sends on confirmation and reads the list again', async () => {
   let changed = 0;

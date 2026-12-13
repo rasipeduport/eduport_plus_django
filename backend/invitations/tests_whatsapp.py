@@ -643,6 +643,75 @@ class InteraktLoginTemplateTests(WhatsAppTestCase):
         self.assert_no_password_anywhere(RESET_PASSWORD, response)
 
     @override_settings(**INTERAKT)
+    def test_an_activated_students_reset_send_reset_again_and_own_password_lifecycle(self):
+        """
+        The Hub's Activated-student cycle, end to end: a reset password goes with the password-reset template and its
+        own values; once sent the row reads SENT and the same password needs an explicit resend; another reset issues
+        a new password, sendable again; the student setting their own password ends it. The student stays Activated.
+        """
+        self.post.side_effect = lambda *args, **kwargs: Answer(201, {'result': True, 'id': f'interakt-{self.post.call_count}'})
+        inv = self.invitation(name='Aarav Menon')
+        first, second = RESET_PASSWORD, 'Qa_1b-Rc_2d-Se_3f-Tg_4h-Ui_5j-Vk'
+
+        def sets_own_password(current, new):
+            student = APIClient()
+            student.force_login(User.objects.get(pk=inv.account_id))
+            response = student.post('/api/auth/change-password/', {'current_password': current, 'new_password': new},
+                                    format='json')
+            self.assertEqual(response.status_code, 200, response.content)
+            inv.refresh_from_db()
+
+        def reset(password):
+            inv.refresh_from_db()
+            seen = inv.password_reset_at.isoformat() if inv.password_reset_at else None
+            with mock.patch('invitations.credentials.secrets.token_urlsafe', return_value=password):
+                response = self.client.post(f'/api/invitations/{inv.pk}/credentials/reset/', {'last_password_reset_at': seen},
+                                            format='json')
+            self.assertEqual(response.status_code, 200, response.content)
+            inv.refresh_from_db()
+
+        def row():
+            listed = self.listed(inv)
+            return listed['status'], listed['student_status'], listed['credentials_available'], listed['whatsapp']['status']
+
+        def sent_values():
+            return self.post.call_args_list[-1].kwargs['json']['template']
+
+        # The student's first sign-in: Activated on their own password, nothing to send.
+        inv.refresh_from_db()
+        sets_own_password(reveal_credentials(inv), 'Own-Student-Password-2026!')
+        self.assertEqual(row(), ('ACCEPTED', 'activated', False, 'NOT_SENT'))
+        self.assertEqual(self.client.get(self.url(inv)).json()['problem']['code'], 'CREDENTIALS_ACTIVATED')
+
+        for password in (first, second):
+            with self.subTest(password=password):
+                reset(password)
+                self.assertEqual(reveal_credentials(inv), password)
+                self.assertTrue(User.objects.get(pk=inv.account_id).check_password(password))
+                self.assertEqual(row(), ('ACCEPTED', 'activated', True, 'NOT_SENT'), 'sendable: a new password, not sent yet')
+                preview = self.client.get(self.url(inv)).json()
+                self.assertEqual((preview['event'], preview['template']['key'], preview['problem'], preview['duplicate']),
+                                 ('PASSWORD_RESET', 'STUDENT_PASSWORD_RESET', None, None))
+                self.assertIn(f'Temporary Password: {whatsapp.PASSWORD_MASK}', preview['preview'])
+                self.assertNotIn('Welcome to Eduport Plus', preview['preview'], 'never the invitation template')
+                sent = self.send(inv, template_version=preview['template']['version'])
+                self.assertEqual(sent.json()['outcome'], 'SENT', sent.content)
+                self.assertEqual(sent_values(), {'name': 'student_password_reset', 'languageCode': 'en',
+                                                 'bodyValues': ['Aarav Menon', inv.account.username, password, LEARN_URL]})
+                self.assertEqual(row(), ('ACCEPTED', 'activated', True, 'SENT'), 'shared; the reset still waits for the student')
+                self.assertEqual(self.send(inv).json()['error'], 'ALREADY_SENT', 'the same password is not sent twice by accident')
+        self.assertFalse(User.objects.get(pk=inv.account_id).check_password(first), 'the second reset replaced the first password')
+
+        # The student signs in with the newest password and sets their own: nothing left to send; still Activated.
+        sets_own_password(second, 'Another-Own-Password-2026!')
+        self.assertEqual(row()[:3], ('ACCEPTED', 'activated', False))
+        self.assertEqual(Student.objects.get(pk=inv.student_id).status, 'ACTIVATED')
+        self.assertEqual(self.send(inv, resend=True).json()['error'], 'CREDENTIALS_ACTIVATED')
+        self.assertEqual(self.post.call_count, 2, 'one Interakt send per reset')
+        self.assert_no_password_anywhere(first, self.client.get('/api/invitations/'))
+        self.assert_no_password_anywhere(second, self.client.get(self.url(inv)))
+
+    @override_settings(**INTERAKT)
     def test_the_sending_switch_and_the_allow_list_still_hold_every_send_back(self):
         inv = self.invitation()
         with override_settings(COMMUNICATIONS_SENDING_ENABLED=False):

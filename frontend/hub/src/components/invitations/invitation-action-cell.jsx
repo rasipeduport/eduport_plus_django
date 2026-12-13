@@ -271,10 +271,14 @@ function ReplacePasswordDialog({ kind, invitation, open, onOpenChange, onReplace
  *                        details were already sent
  *
  * A student whose Student Status is Activated -- the student record's own
- * status, never the invitation's -- gets Reset Password alone: no Send
- * WhatsApp, and Reveal Password, Share Login Link and Resend Invitation are
- * not in the menu. Every other status (and a row with no student record)
- * keeps the full set.
+ * status, never the invitation's -- never has Resend Invitation. On their own
+ * password they have Reset Password alone. While a temporary password from an
+ * administrator's Reset Password waits (the invitation is accepted and the
+ * password not yet replaced) they also have Send WhatsApp, Reveal Password and
+ * Share Login Link, all for that latest password: being activated, the backend
+ * sends it with the password-reset template (whatsapp.current_event). Once the
+ * student sets their own password these go again. Every other status (and a row
+ * with no student record) keeps the full set.
  *
  * An item that does not apply to the row is shown disabled. The student's own
  * password is never readable; a temporary one is read through the audited
@@ -300,10 +304,14 @@ export function InvitationActionCell({ invitation, user, onChanged }) {
   const canReveal = canManage && invitation.credentials_available;
   const canRegenerate = canManage && invitation.credentials_regenerable;
   const canReset = canManage && invitation.password_resettable;
+  // An Activated student's temporary-password actions, only while a reset password waits: never for
+  // their invitation's first password, which Send WhatsApp would send with the invitation template.
+  const temporaryPasswordActions =
+    !studentActivated || (invitation.status === 'ACCEPTED' && invitation.credentials_available);
   // A temporary password the student has not replaced yet; gone once they set their own.
   const canSendWhatsApp =
     canManage &&
-    !studentActivated &&
+    temporaryPasswordActions &&
     invitation.credentials_available &&
     ['PENDING', 'ACCEPTED'].includes(invitation.status);
   // A dialog stays open even if the refreshed row no longer offers its action.
@@ -416,12 +424,12 @@ export function InvitationActionCell({ invitation, user, onChanged }) {
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" collisionPadding={MENU_COLLISION_PADDING} hideWhenDetached>
-            {studentActivated ? null : (
+            {temporaryPasswordActions ? (
               <DropdownMenuItem disabled={!canReveal} onSelect={reveal}>
                 <EyeIcon />
                 Reveal Password
               </DropdownMenuItem>
-            )}
+            ) : null}
             <DropdownMenuItem
               disabled={!canRegenerate && !canReset}
               onSelect={() => setReplacing(canReset ? 'reset' : 'regenerate')}
@@ -429,12 +437,14 @@ export function InvitationActionCell({ invitation, user, onChanged }) {
               <RefreshCwIcon />
               Reset Password
             </DropdownMenuItem>
+            {temporaryPasswordActions ? (
+              <DropdownMenuItem onSelect={shareLoginLink}>
+                <LinkIcon />
+                Share Login Link
+              </DropdownMenuItem>
+            ) : null}
             {studentActivated ? null : (
               <>
-                <DropdownMenuItem onSelect={shareLoginLink}>
-                  <LinkIcon />
-                  Share Login Link
-                </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onSelect={() => setWhatsapp('resend')}>
                   <SendIcon />

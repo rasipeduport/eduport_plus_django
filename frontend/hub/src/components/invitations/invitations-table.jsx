@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
+  KeyRoundIcon,
   MailIcon,
   SearchXIcon,
   XIcon,
@@ -138,7 +139,12 @@ function Status({ invitation }) {
     <div>
       <StatusBadge status={accountStatus(invitation)} />
       {invitation.status === 'ACCEPTED' && invitation.credentials_available ? (
-        <p className="text-muted-foreground mt-1 text-xs">Must change password</p>
+        <div className="mt-1">
+          <Badge variant="warning">
+            <KeyRoundIcon aria-hidden="true" />
+            Password reset required
+          </Badge>
+        </div>
       ) : null}
     </div>
   );
