@@ -270,6 +270,12 @@ function ReplacePasswordDialog({ kind, invitation, open, onOpenChange, onReplace
  *   Resend Invitation    Send WhatsApp again, warning first when these login
  *                        details were already sent
  *
+ * A student whose Student Status is Activated -- the student record's own
+ * status, never the invitation's -- gets Reset Password alone: no Send
+ * WhatsApp, and Reveal Password, Share Login Link and Resend Invitation are
+ * not in the menu. Every other status (and a row with no student record)
+ * keeps the full set.
+ *
  * An item that does not apply to the row is shown disabled. The student's own
  * password is never readable; a temporary one is read through the audited
  * reveal endpoint and kept in memory only while its dialog is open, or until
@@ -289,12 +295,17 @@ export function InvitationActionCell({ invitation, user, onChanged }) {
   const [pending, setPending] = useState(false);
 
   const canManage = can(user, PERMISSIONS.changeInvitation) && can(user, PERMISSIONS.viewInvitations);
+  // The student record's status (backend students.Student.status, lower-cased by the list).
+  const studentActivated = String(invitation.student_status ?? '').toLowerCase() === 'activated';
   const canReveal = canManage && invitation.credentials_available;
   const canRegenerate = canManage && invitation.credentials_regenerable;
   const canReset = canManage && invitation.password_resettable;
   // A temporary password the student has not replaced yet; gone once they set their own.
   const canSendWhatsApp =
-    canManage && invitation.credentials_available && ['PENDING', 'ACCEPTED'].includes(invitation.status);
+    canManage &&
+    !studentActivated &&
+    invitation.credentials_available &&
+    ['PENDING', 'ACCEPTED'].includes(invitation.status);
   // A dialog stays open even if the refreshed row no longer offers its action.
   if (!canManage || (!invitation.username && !shown && !replacing && !whatsapp)) return null;
 
@@ -405,10 +416,12 @@ export function InvitationActionCell({ invitation, user, onChanged }) {
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" collisionPadding={MENU_COLLISION_PADDING} hideWhenDetached>
-            <DropdownMenuItem disabled={!canReveal} onSelect={reveal}>
-              <EyeIcon />
-              Reveal Password
-            </DropdownMenuItem>
+            {studentActivated ? null : (
+              <DropdownMenuItem disabled={!canReveal} onSelect={reveal}>
+                <EyeIcon />
+                Reveal Password
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem
               disabled={!canRegenerate && !canReset}
               onSelect={() => setReplacing(canReset ? 'reset' : 'regenerate')}
@@ -416,15 +429,19 @@ export function InvitationActionCell({ invitation, user, onChanged }) {
               <RefreshCwIcon />
               Reset Password
             </DropdownMenuItem>
-            <DropdownMenuItem onSelect={shareLoginLink}>
-              <LinkIcon />
-              Share Login Link
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => setWhatsapp('resend')}>
-              <SendIcon />
-              Resend Invitation
-            </DropdownMenuItem>
+            {studentActivated ? null : (
+              <>
+                <DropdownMenuItem onSelect={shareLoginLink}>
+                  <LinkIcon />
+                  Share Login Link
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => setWhatsapp('resend')}>
+                  <SendIcon />
+                  Resend Invitation
+                </DropdownMenuItem>
+              </>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       </div>

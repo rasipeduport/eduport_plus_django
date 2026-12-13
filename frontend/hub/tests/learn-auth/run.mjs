@@ -84,7 +84,7 @@ const pending = { user: { role: 'STUDENT', must_change_password: true }, must_ch
 const admin = { role: 'ADMIN', permissions: ['accounts.view_invitations', 'accounts.change_invitation'] };
 // An account still carrying the retired accounts.create_invitation (as before migration accounts.0028): it opens nothing more.
 const formerInviter = { ...admin, permissions: [...admin.permissions, 'accounts.create_invitation'] };
-const invitation = { id: 'invite', student_id: 'student', student_name: 'Enrolled Student', student_code: 'EDP12345', username: 'edp12345', role: 'STUDENT', status: 'PENDING', credentials_available: true, created_at: '2026-11-10T00:00:00Z' };
+const invitation = { id: 'invite', student_id: 'student', student_name: 'Enrolled Student', student_code: 'EDP12345', username: 'edp12345', role: 'STUDENT', status: 'PENDING', student_status: 'pending', credentials_available: true, created_at: '2026-11-10T00:00:00Z' };
 
 test('Learn uses username/password inputs without Google', async () => {
   serve(() => ({})); await open('login');
@@ -164,14 +164,46 @@ test('Authorized explicit reveal does not save credentials in browser storage', 
   const dialog = document.querySelector('[role="dialog"]'); await click([...dialog.querySelectorAll('button')].find(el => el.textContent.includes('Close')));
   assert.ok(![...document.querySelectorAll('input')].some(el => el.value === 'test-temporary-secret'));
 });
-test('Activated accounts with no temporary password cannot reveal or copy one', async () => {
-  serve(() => ({})); await open('invitations', { data: [{ ...invitation, status: 'ACCEPTED', credentials_available: false }], user: admin });
-  assert.ok(text().includes('Activated')); assert.ok(!button('Reveal Password'));
-  assert.ok(!button('Send WhatsApp'), 'nothing to send on their own password');
+test('An Activated student offers only Reset Password: no Send WhatsApp, Reveal Password, Share Login Link or Resend Invitation', async () => {
+  serve(() => ({}));
+  await open('invitations', { data: [{ ...invitation, status: 'ACCEPTED', student_status: 'activated', credentials_available: false, password_resettable: true }], user: admin });
+  assert.ok(text().includes('Activated')); assert.ok(!button('Send WhatsApp'));
   await openMenu();
-  assert.deepEqual(enabledItems(), ['Share Login Link', 'Resend Invitation']);
-  await click(menuItem('Reveal Password'));
-  assert.equal(globalThis.__salesApi.calls.length, 0, 'a disabled item does nothing');
+  assert.deepEqual(menuItems().map(el => el.textContent.trim()), ['Reset Password'], 'the others are not in the menu at all');
+  assert.deepEqual(enabledItems(), ['Reset Password']);
+  assert.equal(document.querySelectorAll('[role="menu"] [role="separator"]').length, 0, 'no separator left over');
+  for (const gone of ['Reveal Password', 'Share Login Link', 'Resend Invitation']) assert.ok(!text().includes(gone), gone);
+  assert.equal(globalThis.__salesApi.calls.length, 0);
+});
+test('A Pending student keeps Send WhatsApp and every menu action', async () => {
+  serve(() => ({})); await open('invitations', { data: [regenerable], user: admin });
+  assert.ok(text().includes('Pending')); assert.ok(button('Send WhatsApp'));
+  await openMenu();
+  assert.deepEqual(menuItems().map(el => el.textContent.trim()), MENU);
+  assert.deepEqual(enabledItems(), MENU);
+  assert.equal(document.querySelectorAll('[role="menu"] [role="separator"]').length, 1);
+});
+test('The actions follow the Student Status, not the Invitation Status; other student statuses are unchanged', async () => {
+  serve(() => ({}));
+  const waiting = { credentials_available: true, password_resettable: true, last_password_reset_at: '2026-11-17T08:00:00Z' };
+  const rows = [
+    // [label, row, Send WhatsApp shown, menu]
+    ['invitation Pending, student Activated', { ...regenerable, student_status: 'activated' }, false, ['Reset Password']],
+    ['invitation Activated, student Activated (reset waiting)', { ...invitation, status: 'ACCEPTED', student_status: 'activated', ...waiting }, false, ['Reset Password']],
+    ['student status in capitals', { ...invitation, status: 'ACCEPTED', student_status: 'ACTIVATED', ...waiting }, false, ['Reset Password']],
+    ['invitation Pending, student Pending', { ...regenerable }, true, MENU],
+    ['invitation Activated, student Inactive (reset waiting)', { ...invitation, status: 'ACCEPTED', student_status: 'inactive', ...waiting }, true, MENU],
+    ['invitation Activated, student Expired', { ...invitation, status: 'ACCEPTED', student_status: 'expired', credentials_available: false, password_resettable: true }, false, MENU],
+    ['no student status', { ...invitation, student_status: null }, true, MENU],
+  ];
+  for (const [label, row, sends, menu] of rows) {
+    await open('invitations', { data: [row], user: admin });
+    assert.equal(Boolean(button('Send WhatsApp')), sends, `${label}: Send WhatsApp`);
+    await openMenu();
+    assert.deepEqual(menuItems().map(el => el.textContent.trim()), menu, label);
+    await cleanup(); cleanup = null;
+  }
+  assert.equal(globalThis.__salesApi.calls.length, 0);
 });
 test('Read-only staff have no actions: no Send WhatsApp, no menu', async () => {
   serve(() => ({})); await open('invitations', { data: [invitation], user: { role: 'ADMIN', permissions: ['accounts.view_invitations'] } });
@@ -289,8 +321,8 @@ test('Copy Login Details is gone from the menu', async () => {
   assert.ok(!text().includes('Copy Login Details'));
 });
 test('Share Login Link opens WhatsApp on the student’s number with the exact Student Invitation message, for the admin to send', async () => {
-  const resetWaiting = { ...invitation, status: 'ACCEPTED', credentials_available: true, password_resettable: true };
-  for (const row of [invitation, resetWaiting]) {
+  const regenerated = { ...invitation, last_password_reset_at: '2026-11-17T08:00:00Z' };
+  for (const row of [invitation, regenerated]) {
     await withWindowOpen(async (opened) => {
       shareServer('+971501234567'); await open('invitations', { data: [row], user: admin });
       await choose('Share Login Link');
@@ -336,7 +368,7 @@ test('Share Login Link without a usable number says why, and never reads the pas
 test('Share Login Link without a temporary password says why and opens nothing, never an incomplete message', async () => {
   // The row already says so: nothing is read at all.
   await withWindowOpen(async (opened) => {
-    shareServer('+971501234567'); await open('invitations', { data: [{ ...invitation, status: 'ACCEPTED', credentials_available: false }], user: admin });
+    shareServer('+971501234567'); await open('invitations', { data: [{ ...invitation, credentials_available: false }], user: admin });
     await choose('Share Login Link');
     assert.equal(opened.length, 0);
     assert.equal(document.querySelector('[role="alert"]')?.textContent, NO_TEMPORARY_PASSWORD);
@@ -382,13 +414,16 @@ test('When the browser blocks the WhatsApp tab, Share Login Link offers the link
     assert.ok(!document.querySelector('a[href*="whatsapp.com"], a[href*="wa.me"]'), 'the link carrying the password is gone once opened');
   }, false);
 });
-test('An activated row the API offers no reset for has nothing to reveal, reset or copy', async () => {
+test('An Activated student the API offers no reset for has only Reset Password, disabled', async () => {
   serve(() => ({}));
-  await open('invitations', { data: [{ ...regenerable, status: 'ACCEPTED', credentials_available: false, credentials_regenerable: false,
+  await open('invitations', { data: [{ ...regenerable, status: 'ACCEPTED', student_status: 'activated', credentials_available: false, credentials_regenerable: false,
     last_password_reset_at: '2026-10-10T05:50:00Z' }], user: admin });
   assert.ok(text().includes('Activated'));
   await openMenu();
-  assert.deepEqual(enabledItems(), ['Share Login Link', 'Resend Invitation']);
+  assert.deepEqual(menuItems().map(el => el.textContent.trim()), ['Reset Password']);
+  assert.deepEqual(enabledItems(), []);
+  await click(menuItem('Reset Password'));
+  assert.equal(document.querySelectorAll('[role="dialog"]').length, 0, 'a disabled item does nothing');
   assert.ok(!text().includes('Send Reset Link'));
 });
 test('A pending account whose stored credentials are unreadable can still be regenerated, but not revealed or copied', async () => {
@@ -405,15 +440,16 @@ test('Without permission to reveal there is no menu and nothing to regenerate', 
   assert.equal(globalThis.__salesApi.calls.length, 0);
 });
 // ---------------------------------------------------------------- Reset Password (activated)
-const activated = { ...invitation, status: 'ACCEPTED', credentials_available: false, credentials_regenerable: false,
+const activated = { ...invitation, status: 'ACCEPTED', student_status: 'activated', credentials_available: false, credentials_regenerable: false,
   password_resettable: true, last_password_reset_at: null };
 
 test('An activated row resets from the menu, with no email reset link', async () => {
   serve(() => ({})); await open('invitations', { data: [activated], user: admin });
   assert.ok(text().includes('Activated'));
-  assert.ok(!button('Send WhatsApp'), 'not until a reset issues a temporary password');
+  assert.ok(!button('Send WhatsApp'));
   await openMenu();
-  assert.deepEqual(enabledItems(), ['Reset Password', 'Share Login Link', 'Resend Invitation']);
+  assert.deepEqual(menuItems().map(el => el.textContent.trim()), ['Reset Password']);
+  assert.deepEqual(enabledItems(), ['Reset Password']);
   for (const unsupported of ['Send Reset Link', 'Must change password']) assert.ok(!text().includes(unsupported), unsupported);
   assert.equal(globalThis.__salesApi.calls.length, 0);
 });
@@ -456,10 +492,18 @@ test('A stale reset says so, reveals nothing and reads the list again', async ()
   noSecretInputs();
   assert.equal(changed, 1);
 });
-test('While a reset password waits for the student, the row says so and its menu reveals, copies or resets it', async () => {
+test('While a reset password waits for an Activated student, the row says so and still offers only Reset Password', async () => {
   serve(() => ({ username: 'edp12345', temporary_password: 'waiting-secret', student_code: 'EDP12345' }));
   await open('invitations', { data: [{ ...activated, credentials_available: true, last_password_reset_at: '2026-11-17T08:00:00Z' }], user: admin });
   assert.ok(text().includes('Activated')); assert.ok(text().includes('Must change password'));
+  assert.ok(!button('Send WhatsApp'));
+  await openMenu();
+  assert.deepEqual(menuItems().map(el => el.textContent.trim()), ['Reset Password']);
+  assert.equal(globalThis.__salesApi.calls.length, 0, 'the waiting password is never read');
+});
+test('A student whose status is not Activated keeps Reveal Password while a reset password waits', async () => {
+  serve(() => ({ username: 'edp12345', temporary_password: 'waiting-secret', student_code: 'EDP12345' }));
+  await open('invitations', { data: [{ ...activated, student_status: 'inactive', credentials_available: true, last_password_reset_at: '2026-11-17T08:00:00Z' }], user: admin });
   assert.ok(button('Send WhatsApp'), 'the reset password can be sent');
   await openMenu();
   assert.deepEqual(enabledItems(), MENU);
@@ -494,8 +538,9 @@ test('Send WhatsApp shows only while the account has fresh temporary credentials
     ['pending, first password', { ...invitation }, true],
     ['pending, password regenerated', { ...invitation, last_password_reset_at: '2026-11-17T08:00:00Z' }, true],
     ['pending, no readable temporary password', { ...invitation, credentials_available: false }, false],
-    ['activated on their own password', { ...invitation, status: 'ACCEPTED', credentials_available: false }, false],
-    ['activated, reset password not yet replaced', { ...invitation, status: 'ACCEPTED', credentials_available: true, last_password_reset_at: '2026-11-17T08:00:00Z' }, true],
+    ['Activated student on their own password', { ...invitation, status: 'ACCEPTED', student_status: 'activated', credentials_available: false }, false],
+    ['Activated student, reset password not yet replaced', { ...invitation, status: 'ACCEPTED', student_status: 'activated', credentials_available: true, last_password_reset_at: '2026-11-17T08:00:00Z' }, false],
+    ['Inactive student, reset password not yet replaced', { ...invitation, status: 'ACCEPTED', student_status: 'inactive', credentials_available: true, last_password_reset_at: '2026-11-17T08:00:00Z' }, true],
     ['expired', { ...invitation, status: 'EXPIRED' }, false],
   ];
   await open('invitations', { data: rows.map(([, data], i) => ({ ...data, id: `inv-${i}`, student_name: `Student ${i}` })), user: admin });
@@ -505,7 +550,7 @@ test('Send WhatsApp shows only while the account has fresh temporary credentials
   assert.equal(bodyRows().filter(tr => tr.querySelector('button[aria-haspopup="menu"]')).length, rows.length, 'every row keeps its menu');
   assert.equal(globalThis.__salesApi.calls.length, 0);
 });
-test('A Reset Password brings Send WhatsApp back; the student setting their own password takes it away again', async () => {
+test('Reset Password on an Activated student shows the new password once; Send WhatsApp stays hidden', async () => {
   let listed = { ...activated, last_password_reset_at: '2026-11-01T08:00:00Z' };
   serve(e => {
     if (e.method === 'GET' && e.url === '/api/invitations/') return [listed];
@@ -520,12 +565,12 @@ test('A Reset Password brings Send WhatsApp back; the student setting their own 
   await choose('Reset Password');
   await click(dialogButton('Reset Password'));
   assert.ok(dialogText().includes('New temporary password'));
+  assert.ok([...document.querySelectorAll('input')].some(el => el.value === 'reset-secret'), 'the new password, in the reset dialog');
   await click(dialogButton('Close'));
-  assert.ok(button('Send WhatsApp'), 'the list read again offers the new login details');
-  await cleanup(); cleanup = null;
-  listed = { ...listed, credentials_available: false };
-  await open('invitations-page', { user: admin });
-  assert.ok(text().includes('Enrolled Student')); assert.ok(!button('Send WhatsApp'), 'the temporary password was used');
+  assert.ok(text().includes('Must change password'), 'the list was read again');
+  assert.ok(!button('Send WhatsApp'), 'still an Activated student');
+  await openMenu();
+  assert.deepEqual(menuItems().map(el => el.textContent.trim()), ['Reset Password']);
 });
 test('Send WhatsApp shows the student, the number and the message (password masked), then sends on confirmation and reads the list again', async () => {
   let changed = 0;
