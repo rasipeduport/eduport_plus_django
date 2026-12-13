@@ -910,17 +910,25 @@ test('The page header keeps only Invite Student, which only says invitations com
   assert.equal(document.querySelectorAll('[role="dialog"] input').length, 0, 'no form');
   assert.deepEqual(globalThis.__salesApi.calls.map((e) => `${e.method} ${e.url}`), ['GET /api/invitations/'], 'nothing is looked up or created');
 });
-test('The stat cards count the listed invitations and their WhatsApp messages', async () => {
+test('The stat cards count the listed invitations, and the activated accounts whose reset password still waits', async () => {
   serve(() => [
     row(1, { whatsapp: summaryOf('SENT', { sent_count: 2 }) }),
-    row(2, { status: 'ACCEPTED', whatsapp: summaryOf('NOT_SENT', { sent_count: 1 }) }),
+    row(2, { status: 'ACCEPTED', credentials_available: false, whatsapp: summaryOf('NOT_SENT', { sent_count: 1 }) }),
     row(3, { whatsapp: summaryOf('QUEUED', { queued_count: 1 }) }),
     row(4, { legacy: true, username: null, credentials_available: false, whatsapp: summaryOf('NOT_SENT') }),
     row(5, { status: 'EXPIRED' }),
+    // Reset by an administrator, not changed yet: counted. A pending invitation's temporary password is not.
+    row(6, { status: 'ACCEPTED', credentials_available: true, last_password_reset_at: '2026-11-17T08:00:00Z' }),
   ]);
   await open('invitations-page', { user: admin });
   const cards = [...document.querySelectorAll('ul[aria-label="Invitation counts"] li')].map(li => li.textContent);
-  assert.deepEqual(cards, ['5Total Invitations', '1Activated', '2Pending', '1WhatsApp Queue', '3Messages Sent']);
+  assert.deepEqual(cards, ['6Total Invitations', '2Activated', '2Pending', '1Password Reset Required']);
+});
+test('Password Reset Required shows 0 when no reset password waits', async () => {
+  serve(() => [row(1), row(2, { status: 'ACCEPTED', credentials_available: false })]);
+  await open('invitations-page', { user: admin });
+  const cards = [...document.querySelectorAll('ul[aria-label="Invitation counts"] li')].map(li => li.textContent);
+  assert.deepEqual(cards, ['2Total Invitations', '1Activated', '1Pending', '0Password Reset Required']);
 });
 test('The Students page has no New Student action', async () => {
   serve(() => ({}));

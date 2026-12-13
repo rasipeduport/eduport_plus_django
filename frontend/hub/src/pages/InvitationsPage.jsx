@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CircleCheckIcon, ClockIcon, ListOrderedIcon, MailIcon, SendIcon } from 'lucide-react';
+import { CircleCheckIcon, ClockIcon, KeyRoundIcon, MailIcon } from 'lucide-react';
 
 import api from '@/lib/api';
 import { ToneIcon } from '@/components/dashboard/dashboard-primitives';
 import { TableSkeleton } from '@/components/table-skeleton';
 import { InvitationsTable } from '@/components/invitations/invitations-table';
+import { passwordResetRequired } from '@/components/invitations/password-reset';
 import { NewInvitation } from '@/components/invitations/new-invitation';
 import { Page, PageHeader } from '@/components/page/page';
 import { ErrorState } from '@/components/page/states';
 
-// The counts above the list, from the invitations it lists (and their WhatsApp messages).
+// The counts above the list, from the invitations it lists.
 const STATS = [
   { key: 'total', label: 'Total Invitations', icon: MailIcon, tone: 'info', count: (rows) => rows.length },
   {
@@ -27,24 +28,19 @@ const STATS = [
     count: (rows) => rows.filter((invitation) => !invitation.legacy && invitation.status === 'PENDING').length,
   },
   {
-    key: 'queue',
-    label: 'WhatsApp Queue',
-    icon: ListOrderedIcon,
-    tone: 'default',
-    count: (rows) => rows.reduce((sum, invitation) => sum + (invitation.whatsapp?.queued_count ?? 0), 0),
-  },
-  {
-    key: 'sent',
-    label: 'Messages Sent',
-    icon: SendIcon,
-    tone: 'success',
-    count: (rows) => rows.reduce((sum, invitation) => sum + (invitation.whatsapp?.sent_count ?? 0), 0),
+    // Activated students an administrator's Reset Password left on a temporary password they have
+    // not changed yet; they leave the count once they set their own. Pending invitations never count.
+    key: 'resetRequired',
+    label: 'Password Reset Required',
+    icon: KeyRoundIcon,
+    tone: 'warning',
+    count: (rows) => rows.filter(passwordResetRequired).length,
   },
 ];
 
 function InvitationStats({ invitations }) {
   return (
-    <ul aria-label="Invitation counts" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+    <ul aria-label="Invitation counts" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
       {STATS.map((stat) => (
         <li key={stat.key} className="bg-card flex items-center gap-3 rounded-xl border p-4">
           <ToneIcon icon={stat.icon} tone={stat.tone} />

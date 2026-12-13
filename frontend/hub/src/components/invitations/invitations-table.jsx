@@ -19,6 +19,7 @@ import { useListParams } from '@/hooks/use-list-params';
 import { canOpenPage } from '@/lib/access';
 import { StudentStatusBadge } from '@/components/students/profile/profile-primitives';
 import { InvitationActionCell } from './invitation-action-cell';
+import { passwordResetRequired } from './password-reset';
 
 const dateTimeFormatter = new Intl.DateTimeFormat('en-US', {
   year: 'numeric',
@@ -138,7 +139,7 @@ function Status({ invitation }) {
   return (
     <div>
       <StatusBadge status={accountStatus(invitation)} />
-      {invitation.status === 'ACCEPTED' && invitation.credentials_available ? (
+      {passwordResetRequired(invitation) ? (
         <div className="mt-1">
           <Badge variant="warning">
             <KeyRoundIcon aria-hidden="true" />
