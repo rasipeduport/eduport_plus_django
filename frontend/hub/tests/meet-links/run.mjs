@@ -433,9 +433,9 @@ test("Students tables: the student's own Meet link is no longer a column, for st
 });
 
 test("Student row actions: no Edit Demo Link (it edited the student's own link); the other actions stay", async () => {
-  const student = { id: 'stu-1', full_name: 'Riya', student_code: 'EDP1', status: 'active', meet_link: STUDENT_LINK };
+  const student = { id: 'stu-1', full_name: 'Riya', student_code: 'EDP1', status: 'activated', meet_link: STUDENT_LINK };
   const user = { id: 'admin', role: 'ADMIN', permissions: ['accounts.view_all_students', 'accounts.view_full_student_record',
-    'accounts.change_student_details', 'accounts.view_all_sessions', 'accounts.view_all_exams'] };
+    'accounts.change_student_details', 'accounts.change_student_status', 'accounts.view_all_sessions', 'accounts.view_all_exams'] };
   await open('header', { student, user });
   const trigger = document.querySelector('button[aria-haspopup="menu"]');
   assert.ok(trigger, 'the profile header offers the row actions');
@@ -444,7 +444,8 @@ test("Student row actions: no Edit Demo Link (it edited the student's own link);
   await settle();
   const items = [...document.body.children].filter((node) => !before.has(node))
     .flatMap((node) => [...node.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent.trim()));
-  assert.ok(items.includes('Edit Profile') && items.includes('Change Status'), items.join(', '));
+  // Change Status became the account-status actions the student's status allows.
+  assert.ok(items.includes('Edit Profile') && items.includes('Inactivate'), items.join(', '));
   assert.ok(!items.includes('Edit Demo Link'), items.join(', '));
   assert.ok(!hrefs().includes(STUDENT_LINK));
 });

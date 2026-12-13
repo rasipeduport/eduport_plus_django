@@ -83,7 +83,10 @@ class ProviderSelectionTests(SimpleTestCase):
         self.assertEqual(sorted(AUTOMATED_TEMPLATE_KEYS), sorted(AUTOMATED_KEYS))
         self.assertEqual(len(AUTOMATED_TEMPLATE_KEYS), 6)
         from django.conf import settings
-        self.assertEqual(sorted(settings.COMMUNICATIONS_INTERAKT_TEMPLATE_NAMES), sorted(AUTOMATED_KEYS))
+        # The six booking templates, plus the two optional Learn login-details templates (invitations.whatsapp):
+        # only the six are required for sending (configuration_problems).
+        self.assertEqual(sorted(settings.COMMUNICATIONS_INTERAKT_TEMPLATE_NAMES),
+                         sorted([*AUTOMATED_KEYS, 'STUDENT_INVITATION', 'STUDENT_PASSWORD_RESET']))
         for key in MANUAL_KEYS:
             self.assertNotIn(key, settings.COMMUNICATIONS_INTERAKT_TEMPLATE_NAMES)
 

@@ -17,10 +17,13 @@ class StudentAdmin(admin.ModelAdmin):
         # the next sync run. Shown rather than hidden so an operator can still
         # see the figure the sheet produced.
         ('Quota & Remarks', {'fields': ('total_class_quota', 'remarks_for_mentor')}),
-        ('Status', {'fields': ('status', 'status_note')}),
+        # Read-only: an administrator changes a student's account status in the
+        # Hub (students.lifecycle), with a reason and an activity entry; the
+        # first sign-in activates a Pending student by itself.
+        ('Status', {'fields': ('status', 'status_note', 'restore_status')}),
         ('Metadata', {'fields': ('created_at', 'updated_at')}),
     )
-    readonly_fields = ('created_at', 'updated_at', 'total_class_quota')
+    readonly_fields = ('created_at', 'updated_at', 'total_class_quota', 'status', 'status_note', 'restore_status')
 
 admin.site.register(Student, StudentAdmin)
 

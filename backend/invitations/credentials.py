@@ -73,6 +73,10 @@ def create_invitation(student, account, password, actor=None, extra_data=None, i
     invitation.save()
     log_activity('invitation.credentials_created', 'invitation', invitation.pk,
                  student=student, actor=actor, entity_label=student.student_code)
+    # Queues the login details on WhatsApp when the "Invitation created" trigger is on (enrollment only).
+    from . import whatsapp
+    from .models import MessageEvent
+    whatsapp.credentials_issued(invitation, MessageEvent.INVITATION_CREATED, actor)
     return invitation
 
 
@@ -142,6 +146,11 @@ def regenerate_credentials(invitation):
     invitation.credential_ciphertext = seal_credentials(invitation, password)
     invitation.password_reset_at = timezone.now()
     invitation.save(update_fields=['credential_ciphertext', 'password_reset_at', 'updated_at'])
+    # Queued WhatsApp messages with the old password are cancelled; the new one is queued when its trigger is on.
+    from . import whatsapp
+    from .models import MessageEvent
+    whatsapp.credentials_issued(invitation, MessageEvent.PASSWORD_RESET if invitation.status == 'ACCEPTED'
+                                else MessageEvent.CREDENTIALS_REGENERATED)
     return was_locked
 
 

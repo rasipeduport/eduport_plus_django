@@ -4,7 +4,7 @@ import { resolveStudentZone } from '../lib/formatting';
 
 // Provides shared student state (profile, dashboard stats, auth actions) to the
 // student-facing pages via StudentContext / useStudent().
-export default function StudentProvider({ children, user, students, studentProfile, stats, reloadStats, switchStudent, recheck, logout }) {
+export default function StudentProvider({ children, user, students, studentProfile, stats, accessEnded, reloadStats, switchStudent, recheck, logout }) {
   const value = useMemo(() => ({
     user,
     students: students || [],
@@ -15,10 +15,12 @@ export default function StudentProvider({ children, user, students, studentProfi
     switchStudent,
     profileEmail: user?.email,
     dashboardStats: stats,
+    // 'inactive' or 'expired' while Learn is closed to the account, else null.
+    accessEnded: accessEnded ?? null,
     reloadStats,
     recheck,
     logout
-  }), [user, students, studentProfile, stats, reloadStats, switchStudent, recheck, logout]);
+  }), [user, students, studentProfile, stats, accessEnded, reloadStats, switchStudent, recheck, logout]);
 
   return (
     <StudentContext.Provider value={value}>

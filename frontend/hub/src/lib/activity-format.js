@@ -80,6 +80,12 @@ export const ACTION_LABELS = {
   'invitation.credentials_regenerated': 'Temporary password regenerated',
   'invitation.credentials_copied': 'Login details copied',
   'invitation.password_reset': 'Learn password reset',
+  // The Learn login details on WhatsApp (backend invitations.whatsapp): never the number, text or password.
+  'invitation.whatsapp_queued': 'WhatsApp message queued',
+  'invitation.whatsapp_sent': 'WhatsApp message sent',
+  'invitation.whatsapp_failed': 'WhatsApp message failed',
+  'invitation.whatsapp_retry': 'WhatsApp message retrying',
+  'invitation.whatsapp_cancelled': 'WhatsApp message cancelled',
   'user.deactivate': 'User deactivated',
   'user.reactivate': 'User reactivated',
   'staff.reassign_all': 'Workload reassigned',
@@ -236,6 +242,8 @@ const SIGN_IN_REFUSALS = {
   no_password: 'Sign-in refused: no password set',
   student_account: 'Password sign-in refused: student account',
   google_staff_account: 'Google sign-in refused: staff sign in with a username and password',
+  student_inactive: 'Learn sign-in refused: the student account is inactive',
+  student_expired: 'Learn sign-in refused: the student account has expired',
 };
 
 const formatRole = (role) => (typeof role === 'string' ? role.charAt(0) + role.slice(1).toLowerCase() : '—');
@@ -263,6 +271,23 @@ function reasonOf(row) {
  * A concise, human description of WHAT happened (the actor and timestamp are
  * shown separately in the UI). Falls back to a generic label + raw diff.
  */
+// What set off an invitation's WhatsApp message (backend invitations.MessageEvent).
+const WHATSAPP_EVENTS = {
+  INVITATION_CREATED: 'automatic: invitation created',
+  CREDENTIALS_REGENERATED: 'automatic: temporary password regenerated',
+  PASSWORD_RESET: 'automatic: password reset',
+};
+const WHATSAPP_CANCEL_REASONS = {
+  SUPERSEDED: 'newer login details were issued',
+  ACTIVATED: 'the account was activated',
+  TRIGGER_OFF: 'its automatic trigger was turned off',
+  NO_CREDENTIALS: 'no temporary password to send',
+};
+const whatsappEvent = (row) => {
+  const event = WHATSAPP_EVENTS[row.context?.event];
+  return event ? ` (${event})` : '';
+};
+
 export function describeActivity(row) {
   const c = row.changes ?? {};
 
@@ -270,8 +295,11 @@ export function describeActivity(row) {
     case 'student.create':
       return 'Added the student';
     case 'student.update_status': {
+      // The student's own first sign-in (students.lifecycle.activate_on_first_sign_in).
+      if (row.context?.action === 'first_sign_in') return 'Account activated by the first sign-in to Learn';
       const s = c.status;
-      const note = c.status_note?.new;
+      // An admin's change records its reason; entries from before that, a status note.
+      const note = c.reason?.new ?? c.status_note?.new;
       const base = s
         ? `Changed status from "${formatValue(s.old)}" to "${formatValue(s.new)}"`
         : 'Updated status';
@@ -430,6 +458,20 @@ export function describeActivity(row) {
       return row.context?.unlocked
         ? 'Reset the Learn password to a temporary one and cleared a sign-in lockout'
         : 'Reset the Learn password to a temporary one';
+    case 'invitation.whatsapp_queued':
+      return `Queued the Learn login details on WhatsApp${whatsappEvent(row)}`;
+    case 'invitation.whatsapp_sent':
+      return `Sent the Learn login details on WhatsApp${row.context?.resend ? ' again' : ''}${whatsappEvent(row)}`;
+    case 'invitation.whatsapp_failed': {
+      const code = row.context?.error_code;
+      return `The Learn login details could not be sent on WhatsApp${code ? ` — ${code}` : ''}${whatsappEvent(row)}`;
+    }
+    case 'invitation.whatsapp_retry':
+      return `WhatsApp refused the Learn login details; they will be tried again${whatsappEvent(row)}`;
+    case 'invitation.whatsapp_cancelled': {
+      const reason = WHATSAPP_CANCEL_REASONS[row.context?.reason];
+      return `Cancelled the queued WhatsApp message${reason ? ` — ${reason}` : ''}`;
+    }
     case 'user.permissions_update': {
       const added = row.context?.added ?? [];
       const removed = row.context?.removed ?? [];

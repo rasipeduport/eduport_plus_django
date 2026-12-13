@@ -2,22 +2,38 @@ import { LogOut, RefreshCw } from 'lucide-react';
 import { useStudent } from '../components/student/student-context';
 import { useStatusCheck } from '../hooks/useStatusCheck';
 
-// What a check that leaves the student here says.
-const OUTCOMES = {
-  ended: { tone: 'info', text: 'Your access is still ended. Contact your mentor or our support team to restore it.' },
-  unreachable: { tone: 'danger', text: "We couldn't check right now. Check your internet connection and try again." },
+// The page's words for each reason Learn is closed: an admin paused the
+// account (inactive) or archived it (expired). Both are reversible by an admin.
+const COPY = {
+  inactive: {
+    title: 'Account Paused',
+    subtitle: 'Your account is inactive',
+    body: 'Your Eduport Plus account has been paused, so Learn is closed for now. Your classes, homework and results are all kept. Please get in touch to reactivate it.',
+    still: 'Your account is still inactive. Contact your mentor or our support team to reactivate it.',
+    whatsapp: "Hi! My Eduport Plus account is inactive and I'd like to reactivate it.",
+  },
+  expired: {
+    title: 'Access Ended',
+    subtitle: 'Your enrollment is no longer active',
+    body: "Your access to Eduport Plus has ended. If you think this is a mistake, please get in touch and we'll help sort it out.",
+    still: 'Your access is still ended. Contact your mentor or our support team to restore it.',
+    whatsapp: "Hi! My Eduport Plus access has ended and I'd like some help.",
+  },
 };
 
-// Shown when every persona on this account is expired (the terminal exit
-// state). A blocked account can still read its own personas via /me, so the
-// auth guard routes here instead of the "setting up" waiting room. Check
-// Again resolves the account again, as signing in does: access restored in
-// any shape -- one child usable again, several and none chosen, or the account
-// reset -- goes where it now belongs; otherwise it says why it stays.
+const UNREACHABLE = { tone: 'danger', text: "We couldn't check right now. Check your internet connection and try again." };
+
+// Shown when every persona on this account is inactive or expired. A blocked
+// account can still read its own personas via /me, so the auth guard routes
+// here instead of the "setting up" waiting room. Check Again resolves the
+// account again, as signing in does: access restored in any shape -- one child
+// usable again, several and none chosen, or the account reset -- goes where it
+// now belongs; otherwise it says why it stays.
 export default function AccessEndedPage() {
-  const { logout } = useStudent();
+  const { logout, accessEnded } = useStudent();
   const { checking, outcome, check } = useStatusCheck();
-  const said = OUTCOMES[outcome] ?? null;
+  const copy = COPY[accessEnded] ?? COPY.expired;
+  const said = outcome === 'ended' ? { tone: 'info', text: copy.still } : outcome === 'unreachable' ? UNREACHABLE : null;
 
   return (
     <div className="bg-surface flex min-h-dvh flex-col text-text-primary">
@@ -35,10 +51,10 @@ export default function AccessEndedPage() {
             />
           </div>
           <h1 className="text-2xl font-bold text-white md:text-3xl">
-            Access Ended
+            {copy.title}
           </h1>
           <p className="mt-1.5 text-sm text-white/75 md:text-base">
-            Your enrollment is no longer active
+            {copy.subtitle}
           </p>
         </div>
       </div>
@@ -48,15 +64,14 @@ export default function AccessEndedPage() {
         <div className="flex-1 space-y-4">
           <div className="rounded-2xl border border-border-light bg-surface-elevated p-5 shadow-card">
             <p className="text-text-primary text-sm leading-relaxed mb-4">
-              Your access to Eduport Plus has ended. If you think this is a
-              mistake, please get in touch and we&apos;ll help sort it out.
+              {copy.body}
             </p>
             <div className="rounded-xl bg-surface-muted p-4">
               <h3 className="text-sm font-semibold text-text-primary mb-1">Need help?</h3>
               <p className="text-text-secondary text-[13px] leading-relaxed">
                 Please contact your <span className="font-medium text-text-primary">mentor</span> or reach out to our{' '}
                 <a
-                  href="https://wa.me/971585982494?text=Hi%21%20My%20Eduport%20Plus%20access%20has%20ended%20and%20I%27d%20like%20some%20help."
+                  href={`https://wa.me/971585982494?text=${encodeURIComponent(copy.whatsapp)}`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-primary hover:underline font-medium"

@@ -1,12 +1,25 @@
-import { MailIcon, SearchXIcon, XIcon } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  KeyRoundIcon,
+  MailIcon,
+  SearchXIcon,
+  XIcon,
+} from 'lucide-react';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { EmptyState } from '@/components/page/page';
 import { FilterSelect, SearchField } from '@/components/page/list-toolbar';
 import { ResponsiveList } from '@/components/page/responsive-list';
 import { useListParams } from '@/hooks/use-list-params';
+import { canOpenPage } from '@/lib/access';
+import { StudentStatusBadge } from '@/components/students/profile/profile-primitives';
 import { InvitationActionCell } from './invitation-action-cell';
+import { passwordResetRequired } from './password-reset';
 
 const dateTimeFormatter = new Intl.DateTimeFormat('en-US', {
   year: 'numeric',
@@ -25,6 +38,57 @@ const STATUSES = [
 ];
 
 const accountStatus = (invitation) => invitation.legacy ? 'LEGACY' : invitation.status;
+
+const PAGE_SIZES = [10, 25, 50];
+
+/**
+ * Rows per page and where this page sits ("1 – 10 of 13"), with the previous
+ * and next page. The list is paged here, after searching and filtering.
+ */
+function TablePager({ page, pageSize, total, onPageChange, onPageSizeChange }) {
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const first = total === 0 ? 0 : (page - 1) * pageSize + 1;
+  const last = Math.min(page * pageSize, total);
+  return (
+    <nav aria-label="Pagination" className="flex flex-wrap items-center justify-end gap-x-6 gap-y-2 text-sm">
+      <div className="flex items-center gap-2">
+        <span className="text-muted-foreground">Rows per page</span>
+        <Select value={String(pageSize)} onValueChange={(value) => onPageSizeChange(Number(value))}>
+          <SelectTrigger aria-label="Rows per page" size="sm" className="w-18">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {PAGE_SIZES.map((size) => (
+              <SelectItem key={size} value={String(size)}>
+                {size}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+      <p role="status" className="text-muted-foreground tabular-nums whitespace-nowrap">
+        {first} – {last} of {total}
+      </p>
+      <div className="flex items-center gap-1">
+        <Button variant="outline" size="icon-sm" aria-label="Previous page" disabled={page <= 1} onClick={() => onPageChange(page - 1)}>
+          <ChevronLeftIcon />
+        </Button>
+        <Button variant="outline" size="icon-sm" aria-label="Next page" disabled={page >= pages} onClick={() => onPageChange(page + 1)}>
+          <ChevronRightIcon />
+        </Button>
+      </div>
+    </nav>
+  );
+}
+
+// A native checkbox that also shows "some selected".
+function SelectBox({ checked, indeterminate = false, ...props }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    if (ref.current) ref.current.indeterminate = indeterminate;
+  }, [indeterminate]);
+  return <input ref={ref} type="checkbox" className="accent-primary size-4 align-middle" checked={checked} {...props} />;
+}
 
 function StatusBadge({ status }) {
   const shown = STATUSES.find((option) => option.value === status);
@@ -46,6 +110,18 @@ function Role({ role }) {
   );
 }
 
+// The student's name, a link to their profile (Students) when the invitation has a
+// linked student and the user may open student profiles; plain text otherwise.
+function StudentName({ invitation, user }) {
+  const label = invitation.student_name || invitation.email;
+  if (!invitation.student_id || !canOpenPage(user, '/students')) return label;
+  return (
+    <Link to={`/students/${invitation.student_id}`} className="hover:underline">
+      {label}
+    </Link>
+  );
+}
+
 const invitedAt = (invitation) => (invitation.created_at ? dateTimeFormatter.format(new Date(invitation.created_at)) : 'N/A');
 const invitedBy = (invitation) => {
   const inviter = invitation.invited_by_profile;
@@ -63,21 +139,32 @@ function Status({ invitation }) {
   return (
     <div>
       <StatusBadge status={accountStatus(invitation)} />
-      {invitation.status === 'ACCEPTED' && invitation.credentials_available ? (
-        <p className="text-muted-foreground mt-1 text-xs">Must change password</p>
+      {passwordResetRequired(invitation) ? (
+        <div className="mt-1">
+          <Badge variant="warning">
+            <KeyRoundIcon aria-hidden="true" />
+            Password reset required
+          </Badge>
+        </div>
       ) : null}
     </div>
   );
 }
 
+function StudentStatus({ invitation }) {
+  return invitation.student_status ? <StudentStatusBadge status={invitation.student_status} /> : <Muted>—</Muted>;
+}
+
 /**
  * The invitations, as the API lists them all: searched by name, EDP ID or
- * username and filtered by status (both kept in the URL, applied here), each
- * with where its Learn account stands, when and by whom it was sent, when an
- * administrator last gave it a temporary password, and its actions
- * (InvitationActionCell: reveal, regenerate or copy a pending account's
- * credentials; reset an activated account's password). `onChanged` reads the
- * list again after a change. A table where it fits, a card per invitation on a phone.
+ * username and filtered by invitation status (both kept in the URL, applied
+ * here; a stale `?student_status=` is ignored), then paged here. Each row
+ * shows where its invitation and the student's account stand, when and by
+ * whom it was sent, and its actions (InvitationActionCell: Send
+ * WhatsApp, and the credential actions); WhatsApp delivery is deliberately not
+ * shown. `onChanged` reads the list again after a change. A table where it
+ * fits, a card per invitation on a phone. The row checkboxes only select; no
+ * action works on a selection.
  */
 export function InvitationsTable({ data, user, onChanged }) {
   const { searchParams, update, clear } = useListParams();
@@ -86,16 +173,62 @@ export function InvitationsTable({ data, user, onChanged }) {
   const filtered = Boolean(q || status);
   const rows = data.filter(
     (invitation) =>
-      (!q || [invitation.student_name, invitation.student_code, invitation.username, invitation.email].filter(Boolean).join(' ').toLowerCase().includes(q.toLowerCase())) && (!status || accountStatus(invitation) === status)
+      (!q || [invitation.student_name, invitation.student_code, invitation.username, invitation.email].filter(Boolean).join(' ').toLowerCase().includes(q.toLowerCase())) &&
+      (!status || accountStatus(invitation) === status)
   );
+
+  const [pageSize, setPageSize] = useState(PAGE_SIZES[0]);
+  const [selected, setSelected] = useState(() => new Set());
+  // The page is kept in the URL too; a new search or filter drops it (useListParams).
+  const pages = Math.max(1, Math.ceil(rows.length / pageSize));
+  const page = Math.min(Math.max(1, Number.parseInt(searchParams.get('page'), 10) || 1), pages);
+  const setPage = (next) => update({ page: next > 1 ? next : null });
+  const pageRows = rows.slice((page - 1) * pageSize, page * pageSize);
+
+  const pageSelected = pageRows.filter((invitation) => selected.has(invitation.id)).length;
+  const toggle = (id, on) =>
+    setSelected((current) => {
+      const next = new Set(current);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  const togglePage = (on) =>
+    setSelected((current) => {
+      const next = new Set(current);
+      pageRows.forEach((invitation) => (on ? next.add(invitation.id) : next.delete(invitation.id)));
+      return next;
+    });
+  const name = (invitation) => invitation.student_name || invitation.email;
   const actions = (invitation) =>
     <InvitationActionCell invitation={invitation} user={user} onChanged={onChanged} />;
 
   const columns = [
-    { key: 'student', header: 'Student', className: 'font-medium', cell: (invitation) => invitation.student_name || invitation.email },
+    {
+      key: 'select',
+      header: (
+        <SelectBox
+          aria-label="Select all on this page"
+          checked={pageRows.length > 0 && pageSelected === pageRows.length}
+          indeterminate={pageSelected > 0 && pageSelected < pageRows.length}
+          onChange={(event) => togglePage(event.target.checked)}
+        />
+      ),
+      headerClassName: 'w-10',
+      className: 'w-10',
+      cell: (invitation) => (
+        <SelectBox
+          aria-label={`Select ${name(invitation)}`}
+          checked={selected.has(invitation.id)}
+          onChange={(event) => toggle(invitation.id, event.target.checked)}
+        />
+      ),
+    },
+    { key: 'student', header: 'Student', className: 'font-medium', cell: (invitation) => <StudentName invitation={invitation} user={user} /> },
     { key: 'code', header: 'EDP ID', cell: (invitation) => invitation.student_code || <Muted>Legacy invitation</Muted> },
     { key: 'username', header: 'Username', cell: (invitation) => invitation.username || 'Not issued' },
-    { key: 'status', header: 'Status', cell: (invitation) => <Status invitation={invitation} /> },
+    { key: 'status', header: 'Invitation Status', cell: (invitation) => <Status invitation={invitation} /> },
+    { key: 'student_status', header: 'Student Status', cell: (invitation) => <StudentStatus invitation={invitation} /> },
     {
       key: 'invited',
       header: 'Invited At',
@@ -107,7 +240,6 @@ export function InvitationsTable({ data, user, onChanged }) {
         </div>
       ),
     },
-    { key: 'reset', header: 'Last Credential Update', className: 'whitespace-nowrap', cell: (invitation) => lastReset(invitation) ?? <Muted>—</Muted> },
     { key: 'actions', header: 'Actions', cell: actions },
   ];
 
@@ -115,7 +247,7 @@ export function InvitationsTable({ data, user, onChanged }) {
     <article className="bg-card flex h-full flex-col gap-3 rounded-xl border p-4">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="truncate font-medium">{invitation.student_name || invitation.email}</h2><p className="text-muted-foreground text-sm">{invitation.student_code} · {invitation.username || 'Not issued'}</p>
+          <h2 className="truncate font-medium"><StudentName invitation={invitation} user={user} /></h2><p className="text-muted-foreground text-sm">{invitation.student_code} · {invitation.username || 'Not issued'}</p>
           <div className="text-muted-foreground mt-1 text-sm">
             <Role role={invitation.role} />
           </div>
@@ -124,6 +256,9 @@ export function InvitationsTable({ data, user, onChanged }) {
           <Status invitation={invitation} />
         </div>
       </div>
+      <p className="text-muted-foreground flex items-center gap-2 text-sm">
+        Student status <StudentStatus invitation={invitation} />
+      </p>
       {actions(invitation)}
       <p className="text-muted-foreground text-xs">
         {[`Invited ${invitedAt(invitation)}`, invitedBy(invitation) ? `by ${invitedBy(invitation)}` : null]
@@ -136,7 +271,21 @@ export function InvitationsTable({ data, user, onChanged }) {
 
   let body;
   if (rows.length) {
-    body = <ResponsiveList label="Invitations" columns={columns} rows={rows} minTableWidth={920} renderCard={renderCard} />;
+    body = (
+      <>
+        <ResponsiveList label="Invitations" columns={columns} rows={pageRows} minTableWidth={1160} renderCard={renderCard} />
+        <TablePager
+          page={page}
+          pageSize={pageSize}
+          total={rows.length}
+          onPageChange={setPage}
+          onPageSizeChange={(size) => {
+            setPageSize(size);
+            setPage(1);
+          }}
+        />
+      </>
+    );
   } else if (filtered) {
     body = (
       <EmptyState
@@ -155,7 +304,8 @@ export function InvitationsTable({ data, user, onChanged }) {
   }
 
   return (
-    <div className="flex flex-col gap-4">
+    // A row keeps its hover shade while its ⋯ menu is open, so the menu reads as that row's.
+    <div className="flex flex-col gap-4 [&_tbody_tr:has([aria-haspopup=menu][aria-expanded=true])]:bg-muted/50">
       <div className="flex flex-wrap items-center gap-2">
         <SearchField
           value={q}
@@ -164,8 +314,8 @@ export function InvitationsTable({ data, user, onChanged }) {
           placeholder="Search name, EDP ID or username…"
         />
         <FilterSelect
-          label="Filter by status"
-          placeholder="All statuses"
+          label="Filter by invitation status"
+          placeholder="All Invitation Statuses"
           value={status}
           onChange={(value) => update({ status: value || null })}
           options={STATUSES}
@@ -178,11 +328,6 @@ export function InvitationsTable({ data, user, onChanged }) {
         ) : null}
       </div>
       {body}
-      {data.length > 0 ? (
-        <p className="text-muted-foreground text-sm" role="status">
-          {filtered ? `${rows.length} of ${data.length} invitations` : `${data.length} invitations`}
-        </p>
-      ) : null}
     </div>
   );
 }

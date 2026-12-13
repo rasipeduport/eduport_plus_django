@@ -192,7 +192,8 @@ def send_payload(outgoing):
     """The JSON body of Interakt's send-template call for ``outgoing``; TemplateMappingError if it cannot be built."""
     ref = template_ref(outgoing)
     template = {'name': ref.name, 'languageCode': ref.language}
-    values = [meta_templates.parameter_value(name, outgoing.body, outgoing.variables) for name in ref.parameters]
+    values = [meta_templates.parameter_value(name, outgoing.body, outgoing.variables, outgoing.verbatim)
+              for name in ref.parameters]
     if values:
         template['bodyValues'] = values
     return {

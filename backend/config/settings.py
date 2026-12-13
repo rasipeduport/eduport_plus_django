@@ -99,6 +99,11 @@ MIDDLEWARE = [
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    # Needs request.user: a student account an administrator made Inactive or
+    # Expired reaches nothing but /me, sign-in and sign-out, from its next
+    # request (students.lifecycle). Before the password rule, so such an account
+    # is told its access ended rather than asked for a new password.
+    'accounts.middleware.StudentAccessMiddleware',
     # Needs request.user, so it sits directly after AuthenticationMiddleware:
     # a user holding a temporary password can reach nothing but the
     # password-change flow, in the API and the Django admin alike.
@@ -539,6 +544,16 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'communications.tasks.purge_communication_events',
         'schedule': crontab(minute='40', hour='3'),
     },
+    # Learn login details on WhatsApp (invitations.whatsapp): every minute the
+    # queued messages an enabled trigger wrote, and the retries that are due,
+    # are sent; stale ones cancelled and stuck sends recovered as unknown. A
+    # tick no worker takes in time expires. Nothing is sent while
+    # COMMUNICATIONS_SENDING_ENABLED is off.
+    'dispatch-invitation-whatsapp': {
+        'task': 'invitations.tasks.dispatch_invitation_messages',
+        'schedule': crontab(minute='*'),
+        'options': {'expires': 55},
+    },
     # Tutor Earnings (earnings.ledger): every 10 minutes the eligible classes
     # with no earning yet are priced and added to the ledger -- each once,
     # ever. A tick no worker takes in time expires; nothing runs while
@@ -644,9 +659,13 @@ COMMUNICATIONS_META_PARAMETER_FORMAT = env('COMMUNICATIONS_META_PARAMETER_FORMAT
 COMMUNICATIONS_INTERAKT_API_KEY = env('COMMUNICATIONS_INTERAKT_API_KEY', default='')
 COMMUNICATIONS_INTERAKT_TEMPLATE_LANGUAGE = env('COMMUNICATIONS_INTERAKT_TEMPLATE_LANGUAGE', default='en')
 COMMUNICATIONS_INTERAKT_TEMPLATE_NAMES = {
-    key: env(f'COMMUNICATIONS_INTERAKT_TEMPLATE_{key}', default='')
-    for key in (
-        'DEMO_ACKNOWLEDGEMENT', 'DEMO_CONFIRMED', 'DEMO_AFTER_ACTIVITY',
-        'DIAGNOSTIC_ACKNOWLEDGEMENT', 'DIAGNOSTIC_CONFIRMED', 'DIAGNOSTIC_AFTER_ACTIVITY',
+    key: env(f'COMMUNICATIONS_INTERAKT_TEMPLATE_{key}', default=default)
+    for key, default in (
+        ('DEMO_ACKNOWLEDGEMENT', ''), ('DEMO_CONFIRMED', ''), ('DEMO_AFTER_ACTIVITY', ''),
+        ('DIAGNOSTIC_ACKNOWLEDGEMENT', ''), ('DIAGNOSTIC_CONFIRMED', ''), ('DIAGNOSTIC_AFTER_ACTIVITY', ''),
+        # The Learn login details (invitations.whatsapp), version 1 of each template: Interakt's code names
+        # for them, which the environment may override. Not required for booking messages; a name Interakt
+        # has not approved is refused by Interakt at the send, and only that message fails.
+        ('STUDENT_INVITATION', 'student_invitation'), ('STUDENT_PASSWORD_RESET', 'student_password_reset'),
     )
 }

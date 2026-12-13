@@ -53,7 +53,7 @@ from bookings.booking_service import BookingBusy, NotATutor, set_tutor_meet_link
 from communications import outbox
 from core.pagination import paginate_queryset
 from invitations.models import Invitation, InvitationRoleChoices
-from students.models import Student
+from students.models import ELIGIBLE_STATUSES, Student
 
 from .authz import clear_individual_permissions, has_app_permission, log_permissions_cleared
 from .meet_links import InvalidMeetLink, canonical_meet_link
@@ -171,8 +171,11 @@ def locked_staff_account(pk):
 
 
 def active_student_count(account):
-    """ACTIVE students still assigned to ``account`` as mentor or tutor."""
-    return Student.objects.filter(status='ACTIVE').filter(Q(mentor=account) | Q(tutor=account)).count()
+    """
+    Active students -- Pending or Activated, neither paused nor expired -- still
+    assigned to ``account`` as mentor or tutor: the ones a handover must move.
+    """
+    return Student.objects.filter(status__in=ELIGIBLE_STATUSES).filter(Q(mentor=account) | Q(tutor=account)).count()
 
 
 def upcoming_booking_refusal(account, action):
@@ -709,7 +712,7 @@ class TeamMemberStatusView(TeamView):
     POST /api/team/<id>/deactivate/ {reason?} and /api/team/<id>/reactivate/.
 
     The same lifecycle as /api/users/<id>/status/: deactivation waits until the
-    account's ACTIVE students are handed over (/api/users/<id>/reassign/), and
+    account's active (Pending or Activated) students are handed over (/api/users/<id>/reassign/), and
     ends its existing sessions. ``activate`` is set in team_urls.py.
     """
     permission_classes = [IsAuthenticated, IsTeamManager]
