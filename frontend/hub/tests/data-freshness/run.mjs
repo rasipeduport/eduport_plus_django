@@ -501,7 +501,7 @@ test('P5: coming back to the tab reads once; the 15 s clock reads nothing', asyn
 });
 
 // ============================================= P5 fix: Sessions refresh in the background
-// A class under way that nobody started yet: whoever may start it gets Start Session.
+// A class under way that nobody started yet: its assigned tutor -- the only one who starts it -- gets Start Session.
 const HOUR = 3600 * 1000;
 // The page times Start by `new Date()` -- the real clock, not this suite's (moved on by earlier tests).
 const at = (offset) => new Date(new Date().getTime() + offset).toISOString();
@@ -515,8 +515,8 @@ const underWay = (extra = {}) => ({
   recording_link: null, notes_link: null, homework_link: null, content_files: {}, homework: null, rating: null,
   outcome_reason: null, outcome_note: null, outcome_kind: null, consumes_credit: true, ...extra,
 });
-const MANAGER = { id: 'admin', role: 'ADMIN', full_name: 'Admin One', email: 'admin@hub.test', permissions: [
-  'accounts.view_all_sessions', 'accounts.manage_session', 'accounts.create_session', 'accounts.cancel_session'] };
+const CLASS_TUTOR = { id: 't-a', role: 'TUTOR', full_name: 'Tutor A', email: 'a@hub.test', permissions: [
+  'accounts.view_tutored_sessions', 'accounts.edit_session_notes'] };
 const START = 'Start Session with Riya';
 const spinner = () => document.querySelector('.py-20 svg.animate-spin');
 /** Sessions whose reads after the first wait for `release()`, as a network does; each read answers `rows()`. */
@@ -537,7 +537,7 @@ test('P5 fix: the first read shows the spinner; a refresh on coming back keeps t
   const waiting = [];
   serve({ 'GET /api/students/': [], 'GET /api/sessions/': () => new Promise((resolve) => { waiting.push(resolve); }) });
   const answer = async () => { waiting.shift()({ sessions: [underWay()] }); await settle(); };
-  await open('page', { path: '/sessions', user: MANAGER });
+  await open('page', { path: '/sessions', user: CLASS_TUTOR });
   assert.ok(spinner(), 'nothing to show yet: the full-page spinner');
   await answer();
   assert.ok(button(START) && !spinner(), 'the table is in');
@@ -557,7 +557,7 @@ test('P5 fix: the first read shows the spinner; a refresh on coming back keeps t
 
 test('P5 fix: Refresh keeps the table too and reads once', async () => {
   const held = heldSessions(() => [underWay()]);
-  await open('page', { path: '/sessions', user: MANAGER });
+  await open('page', { path: '/sessions', user: CLASS_TUTOR });
   await click(button('Refresh sessions'));
   assert.equal(gets('/api/sessions/'), 2);
   assert.ok(button(START) && !spinner(), 'the table stays while Refresh reads');
@@ -575,7 +575,7 @@ test('P5 fix: a Start refusal stays readable when the browser comes back from th
       return refused(409, { error: 'This session has been cancelled.', code: 'SESSION_CANCELLED' });
     },
   });
-  await open('page', { path: '/sessions', user: MANAGER });
+  await open('page', { path: '/sessions', user: CLASS_TUTOR });
   await advance(5_000);
   await click(button(START));
   await click(button('Start Session', topDialog()));
@@ -604,7 +604,7 @@ test('P5 fix: a refusal arriving while a background refresh runs stays on screen
   const held = heldSessions(() => [underWay()], {
     'POST /api/sessions/s-1/start/': () => refused(409, { error: 'x', code: 'START_WINDOW_CLOSED' }),
   });
-  await open('page', { path: '/sessions', user: MANAGER });
+  await open('page', { path: '/sessions', user: CLASS_TUTOR });
   await advance(5_000);
   await hide();
   await show();
@@ -626,7 +626,7 @@ test('P5 fix: a refresh under way when Start is refused, whose list drops the ro
       return refused(409, { error: 'x', code: 'SESSION_CANCELLED' });
     },
   });
-  await open('page', { path: '/sessions', user: MANAGER });
+  await open('page', { path: '/sessions', user: CLASS_TUTOR });
   await advance(5_000);
   await hide();
   await show();
@@ -651,7 +651,7 @@ test('P5 fix: a refresh under way when Start is refused, whose list drops the ro
 test('P5 fix: a list held under an open Start dialog is shown when it closes without a refusal, with no extra read', async () => {
   let renamed = false;
   const held = heldSessions(() => [underWay(renamed ? { title: 'Geometry' } : {})]);
-  await open('page', { path: '/sessions', user: MANAGER });
+  await open('page', { path: '/sessions', user: CLASS_TUTOR });
   await advance(5_000);
   await hide();
   await show();

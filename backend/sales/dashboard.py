@@ -50,7 +50,8 @@ OUTSTANDING_ROWS = 8
 RECENT_ROWS = 8
 # Autopay collections due within this many days are the ones coming up.
 DUE_DAYS = 30
-FINISHED_AGREEMENTS = ('COMPLETED', 'CANCELLED')
+# No longer collecting automatically: paid off, cancelled, or converted to ordinary payment (collected EMI by EMI).
+FINISHED_AGREEMENTS = ('COMPLETED', 'CANCELLED', 'CONVERTED')
 # Installments that will not be collected: paid, cancelled with their agreement, or written off in Stripe.
 CLOSED_INSTALLMENTS = ('PAID', 'CANCELLED', 'VOID', 'UNCOLLECTIBLE')
 PAYMENT_TYPES = ('INITIAL', 'TOKEN', 'AUTOPAY_INITIAL', 'BALANCE', 'AUTOPAY_INSTALLMENT', 'ADDITIONAL')
@@ -81,6 +82,9 @@ def _purchases():
     paid = dict(payments.received_payments(Payment.objects.filter(sale__in=enrolled))
                 .values('sale_id').annotate(amount=Sum('amount')).values_list('sale_id', 'amount'))
     on_autopay = set(AutopayAgreement.objects.filter(purchase__sale__in=enrolled).values_list('purchase__sale_id', flat=True))
+    # A cancelled AutoPay stays the plan the sale was made on, but no longer collects what is left.
+    collecting = set(AutopayAgreement.objects.filter(purchase__sale__in=enrolled, cancelled_at__isnull=True)
+                     .values_list('purchase__sale_id', flat=True))
     link_pending = set(Payment.objects.filter(sale__in=enrolled, status=PaymentStatus.PENDING).values_list('sale_id', flat=True))
     rows = []
     for sale in enrolled.select_related('student', 'original_bde').order_by('created_at', 'id'):
@@ -92,15 +96,16 @@ def _purchases():
             'sale': sale, 'purchase': purchase, 'sold_on': indian_date(sale.enrolled_at or sale.created_at),
             'plan': 'AUTOPAY' if sale.pk in on_autopay else purchase.collection_mode,
             'paid': received, 'outstanding': purchase.amount - received,
-            'status': payment_status(received >= purchase.amount, sale.pk in on_autopay, sale.pk in link_pending, received),
+            'status': payment_status(received >= purchase.amount, sale.pk in collecting, sale.pk in link_pending, received),
         })
     return rows
 
 
 def _received(date_from, date_to):
     """The payments received on the span's dates (every one up to ``date_to`` for All Time), each with its type."""
-    rows = list(payments.received_payments(Payment.objects.filter(date_on_dates('payment_date', date_from, date_to)))
-                .select_related('sale'))
+    # What Eduport Plus collected: a prefilled student's imported history is not a sale made here.
+    rows = list(payments.received_payments(Payment.objects.filter(date_on_dates('payment_date', date_from, date_to))
+                                           .exclude(method=PaymentMethod.IMPORTED)).select_related('sale'))
     installments = {row.payment_id: row for row in AutopayInstallment.objects.filter(payment__in=rows)}
     return [(row, payment_type(row, installments.get(row.pk))) for row in rows]
 
@@ -241,10 +246,11 @@ def _autopay(now, received):
             })
     due = AutopayInstallment.objects.filter(
         position__gt=0, due_at__gt=now, due_at__lte=now + timedelta(days=DUE_DAYS),
-    ).exclude(status__in=CLOSED_INSTALLMENTS).exclude(agreement__status__in=FINISHED_AGREEMENTS)
+    ).exclude(status__in=CLOSED_INSTALLMENTS).exclude(agreement__status__in=FINISHED_AGREEMENTS).filter(
+        agreement__cancelled_at__isnull=True)
     collected = [payment for payment, kind in received if kind == 'AUTOPAY_INSTALLMENT']
     return {
-        'counts': {status: counts[status] for status in ('ACTIVE', 'SETTING_UP', 'COMPLETED', 'CANCELLED')},
+        'counts': {status: counts[status] for status in ('ACTIVE', 'SETTING_UP', 'COMPLETED', 'CANCELLED', 'CONVERTED')},
         'collected': {'count': len(collected), 'amount': plain(_total(payment.amount for payment in collected))},
         'due': {'days': DUE_DAYS, 'count': due.count(), 'amount': plain(due.aggregate(n=Sum('amount'))['n'] or ZERO)},
         'attention': attention,
@@ -264,7 +270,7 @@ def _pending():
 
 def _recent():
     """The latest payments received, whatever the span."""
-    rows = list(payments.received_payments(Payment.objects.all()).select_related('sale__student', 'sale__account')
+    rows = list(payments.received_payments(Payment.objects.exclude(method=PaymentMethod.IMPORTED)).select_related('sale__student', 'sale__account')
                 .order_by(F('verified_at').desc(nulls_last=True), '-created_at')[:RECENT_ROWS])
     installments = {row.payment_id: row for row in AutopayInstallment.objects.filter(payment__in=rows)}
     data = []

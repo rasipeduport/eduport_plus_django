@@ -98,7 +98,7 @@ def parse_filters(params):
 
         status    BOOKED | COMPLETED | REDEMO_REQUIRED | CANCELLED | RESCHEDULED
                   | REDEMO (the Demos booked as Re-Demos; Demo lists only)
-        assigned  true | false             (whether a tutor is assigned)
+        assigned  true | false             (a tutor is assigned / needs a tutor: booked, no tutor -- needs_tutor)
         tutor     <account id>             (the assigned tutor)
         slot      <slot id>
         from, to  YYYY-MM-DD               (the slot's Indian date, inclusive)
@@ -182,6 +182,17 @@ def listed(model):
     )
 
 
+def needs_tutor(bookings):
+    """
+    The ``bookings`` that need a tutor: booked, with nobody assigned yet. A
+    cancelled, moved or taught booking never needs one, tutor or not. The one
+    rule behind the Bookings lists' Needs a tutor (``assigned=false``), the
+    Admissions Dashboard's classes to come that need a tutor and the Admin Hub
+    sidebar's badges.
+    """
+    return bookings.filter(status=BookingStatus.BOOKED, assigned_tutor__isnull=True)
+
+
 def filtered(bookings, now, status=None, assigned=None, tutor_id=None, slot_id=None,
              date_from=None, date_to=None, when=None, has_report=None, report_due=None, q=None):
     """
@@ -192,8 +203,10 @@ def filtered(bookings, now, status=None, assigned=None, tutor_id=None, slot_id=N
         bookings = bookings.filter(redemo_for__isnull=False)
     elif status:
         bookings = bookings.filter(status=status)
-    if assigned is not None:
-        bookings = bookings.filter(assigned_tutor__isnull=not assigned)
+    if assigned is False:
+        bookings = needs_tutor(bookings)
+    elif assigned:
+        bookings = bookings.filter(assigned_tutor__isnull=False)
     if tutor_id:
         bookings = bookings.filter(assigned_tutor_id=tutor_id)
     if slot_id:

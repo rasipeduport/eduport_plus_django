@@ -46,8 +46,10 @@ class StudentAccountBackfillTests(TransactionTestCase):
         maya = lead('Maya Rahman', '501110001', 'mohammed@family.test', 2)
         other = lead('Zara Khan', '502220002', '', 3)
         lead('Enquiry Only', '503330003', '', 4)  # No sale, no Customer: no account.
+        # Only sales is moved back: the table keeps students.0007's status check, while this
+        # historical model still defaults to the retired 'ACTIVE'.
         student = Student.objects.create(profile=learner, student_code='EDP00045', full_name='Aarav Rahman',
-                                         quota_source='PAYMENTS', total_class_quota=6)
+                                         quota_source='PAYMENTS', total_class_quota=6, status='ACTIVATED')
         Sale.objects.create(enquiry=aarav, original_bde=bde, created_by=bde, kind='NEW', student=student,
                             enrolled_at=start + timedelta(days=1), parent_email='mohammed@family.test', created_at=start + timedelta(hours=1))
         Sale.objects.create(enquiry=maya, original_bde=bde, created_by=bde, kind='NEW', parent_email='mohammed@family.test',

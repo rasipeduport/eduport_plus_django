@@ -1,5 +1,7 @@
+import { CheckIcon } from 'lucide-react';
+
 import { Badge } from '@/components/ui/badge';
-import { messageState, parentConfirmationState, taskState } from '@/lib/communications';
+import { META_ACCEPTANCE_NOTE, acceptedByMeta, messageState, parentConfirmationState, taskState } from '@/lib/communications';
 
 /** The parent's answer to the confirmation request (`booked`: whether it is still to follow up); "—" when none is shown. */
 export function ParentConfirmationBadge({ status, booked }) {
@@ -16,5 +18,11 @@ export function TaskStateBadge({ task, booking }) {
 
 export function MessageStateBadge({ message }) {
   const state = messageState(message);
-  return <Badge variant={state.variant}>{state.label}</Badge>;
+  const accepted = acceptedByMeta(message);
+  return (
+    <Badge variant={state.variant} title={accepted ? META_ACCEPTANCE_NOTE : undefined}>
+      {state.label}
+      {accepted ? <CheckIcon role="img" aria-label={META_ACCEPTANCE_NOTE} /> : null}
+    </Badge>
+  );
 }

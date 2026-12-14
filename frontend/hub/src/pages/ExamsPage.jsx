@@ -1,14 +1,13 @@
 import { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Loader2, Calendar, ClipboardList, Video, ExternalLink, ChevronDown, X, Plus, FileText } from 'lucide-react';
+import { Loader2, Calendar, ClipboardList, Video, ExternalLink, ChevronDown, X, Plus, FileText, Check } from 'lucide-react';
 import { format } from 'date-fns';
 
 import api from '../lib/api';
-import { PERMISSIONS, can } from '../lib/access';
+import { PERMISSIONS, STUDENT_VIEW, can, canAny } from '../lib/access';
 import { mentorZoneFormatter } from '../lib/timezone';
 import StaffActionsDropdown from '../components/StaffActionsDropdown';
 import { Badge } from '../components/ui/badge';
-import { Tooltip, TooltipContent, TooltipTrigger } from '../components/ui/tooltip';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Calendar as CalendarPicker } from '../components/ui/calendar';
@@ -22,7 +21,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '../components/ui/dropdown-menu';
-import { StudentSectionTabs } from '../components/students/section-tabs';
+import { StudentProfileBackLink, StudentSectionTabs } from '../components/students/section-tabs';
 import { NewExamSheet } from '../components/exams/new-exam-sheet';
 import { NewAdditionalExamSheet } from '../components/exams/new-additional-exam-sheet';
 import { MarkResultDialog } from '../components/exams/mark-result-dialog';
@@ -31,7 +30,13 @@ import { RescheduleExamDialog } from '../components/exams/reschedule-exam-dialog
 import { CancelExamDialog } from '../components/exams/cancel-exam-dialog';
 import { AdditionalExamGradeSheet } from '../components/exams/additional-exam-grade-sheet';
 import { AdditionalExamsTable } from '../components/exams/additional-exams-table';
-import { EXAM_STATUS_VARIANT, examStatusLabel, formatBytes, isHttpsUrl } from '../lib/exam-status';
+import { examAction, examChangeable, formatBytes, isHttpsUrl } from '../lib/exam-status';
+import { ExamStatusBadge } from '../components/exams/exam-status-badge';
+import { StartExamButton } from '../components/exams/start-exam-button';
+import { CompleteExamDialog } from '../components/exams/complete-exam-dialog';
+import { useClockTick } from '../hooks/use-clock-tick';
+import { examMeetLink, examMeetMissing } from '../lib/meet-rooms';
+import { startsInLabel } from '../lib/session-lifecycle';
 
 // Same browser-local formats as the sessions table.
 // Staff read every exam in IST (MENTOR_TIMEZONE), not the device's zone.
@@ -40,22 +45,55 @@ const TIME_FORMAT = mentorZoneFormatter({ hour: 'numeric', minute: '2-digit', ho
 
 const STATUS_OPTIONS = ['scheduled', 'attended', 'cancelled'];
 
-function StatusBadge({ exam }) {
-  const key = (exam.status || '').toLowerCase();
-  const badge = <Badge variant={EXAM_STATUS_VARIANT[key] || 'secondary'}>{examStatusLabel(exam)}</Badge>;
-  if (key === 'cancelled' && exam.cancellation_reason) {
+// The status filter goes by the stored status: an attended exam is a completed one, scored or not.
+const STATUS_OPTION_LABEL = { scheduled: 'Scheduled', attended: 'Completed', cancelled: 'Cancelled' };
+
+/**
+ * A chapter exam's lifecycle step for whoever runs it (lib/exam-status examAction, backend exams.lifecycle):
+ * "Starts in ..." within a day, Start Exam from 5 minutes before it, Join Meet -- its mentor's room -- and Mark as
+ * Completed once started (before or after its scheduled end), Record Result once completed, Edit Result once
+ * scored; nothing otherwise.
+ */
+function ExamActionCell({ exam, action, now, onRefresh, onComplete, onResult }) {
+  if (!action) return <span className="text-zinc-500">—</span>;
+  if (action.kind === 'starts_in') {
+    return <span className="text-xs text-zinc-500 whitespace-nowrap">{startsInLabel(action.at, now)}</span>;
+  }
+  if (action.kind === 'start') return <StartExamButton exam={exam} onStarted={onRefresh} onRefresh={onRefresh} />;
+  if (action.kind === 'complete') {
+    const link = examMeetLink(exam);
     return (
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <span className="cursor-help">{badge}</span>
-        </TooltipTrigger>
-        <TooltipContent>
-          <p className="max-w-xs">{exam.cancellation_reason}</p>
-        </TooltipContent>
-      </Tooltip>
+      <span className="flex flex-col items-start gap-1.5">
+        {link ? (
+          <a
+            href={link}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={link}
+            aria-label={`Join Meet: ${exam.chapter_name}`}
+            className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-white/10 bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 hover:text-white whitespace-nowrap transition-colors"
+          >
+            <Video className="w-3.5 h-3.5 shrink-0" />
+            Join Meet
+            <ExternalLink className="w-3 h-3 text-zinc-400 shrink-0" />
+          </a>
+        ) : (
+          <span className="text-xs text-zinc-500 italic whitespace-nowrap">{examMeetMissing(exam)}</span>
+        )}
+        <Button size="sm" onClick={() => onComplete(exam)} aria-label={`Mark as Completed: ${exam.chapter_name}`}>
+          <Check className="size-4" />
+          Mark as Completed
+        </Button>
+      </span>
     );
   }
-  return badge;
+  const editing = action.kind === 'edit_result';
+  const label = editing ? 'Edit Result' : 'Record Result';
+  return (
+    <Button size="sm" variant={editing ? 'outline' : 'default'} onClick={() => onResult(exam)} aria-label={`${label}: ${exam.chapter_name}`}>
+      {label}
+    </Button>
+  );
 }
 
 function RecordingLink({ href }) {
@@ -132,6 +170,8 @@ export default function ExamsPage({ user }) {
   const canRecordResult = can(user, PERMISSIONS.recordExamResult);
   const canReschedule = can(user, PERMISSIONS.manageExam);
   const canCancel = can(user, PERMISSIONS.cancelExam);
+  // The lifecycle moves with the clock: Start Exam appears at start_opens_at and "Starts in" counts down without a reload.
+  const now = useClockTick(15_000);
 
   const [searchTerm, setSearchTerm] = useState('');
   const [dateRange, setDateRange] = useState(undefined);
@@ -144,6 +184,7 @@ export default function ExamsPage({ user }) {
   const [resultExam, setResultExam] = useState(null);
   const [rescheduleExam, setRescheduleExam] = useState(null);
   const [cancelExam, setCancelExam] = useState(null);
+  const [completingExam, setCompletingExam] = useState(null);
   const [gradeExamId, setGradeExamId] = useState(null);
   const [createExamOpen, setCreateExamOpen] = useState(false);
   const [createAdditionalOpen, setCreateAdditionalOpen] = useState(false);
@@ -278,7 +319,24 @@ export default function ExamsPage({ user }) {
       cellClass: 'text-sm text-zinc-300 whitespace-nowrap',
       cell: (e) => `${TIME_FORMAT.format(new Date(e.start_time))} - ${TIME_FORMAT.format(new Date(e.end_time))}`,
     },
-    { id: 'status', label: 'Status', cell: (e) => <StatusBadge exam={e} /> },
+    { id: 'status', label: 'Status', cell: (e) => <ExamStatusBadge exam={e} now={now} /> },
+    // What the exam asks of its mentor or an administrator now. Every row here is one the API already scoped to
+    // the caller, and each action is checked again there (record_exam_result, within the student's exam scope).
+    {
+      id: 'action',
+      label: 'Action',
+      cellClass: 'whitespace-nowrap',
+      cell: (e) => (
+        <ExamActionCell
+          exam={e}
+          action={examAction(e, user, now)}
+          now={now}
+          onRefresh={refresh}
+          onComplete={setCompletingExam}
+          onResult={setResultExam}
+        />
+      ),
+    },
     ...(isGlobal
       ? [
           {
@@ -313,16 +371,19 @@ export default function ExamsPage({ user }) {
   const getStudentName = (id) => students.find((x) => x.id === id)?.full_name || 'Unknown Student';
   const selectedStudent = students.find((s) => s.id === selectedStudentId) || null;
 
+  // The result only once the exam is completed (Mark as Completed); rescheduling and cancelling only until it is
+  // started (backend exams.lifecycle).
   const rowActions = (exam) => {
-    const status = (exam.status || '').toLowerCase();
-    const isScheduled = status === 'scheduled';
-    const isAttended = status === 'attended';
+    const action = examAction(exam, user, now);
+    const scored = action?.kind === 'edit_result';
+    const resultReady = scored || action?.kind === 'record_result';
+    const changeable = examChangeable(exam);
     return [
       ...(canRecordResult
-        ? [{ label: isAttended ? 'Edit Result' : 'Record Result', disabled: !isScheduled && !isAttended, onClick: () => setResultExam(exam) }]
+        ? [{ label: scored ? 'Edit Result' : 'Record Result', disabled: !resultReady, onClick: () => setResultExam(exam) }]
         : []),
-      ...(canReschedule ? [{ label: 'Reschedule', disabled: !isScheduled, onClick: () => setRescheduleExam(exam) }] : []),
-      ...(canCancel ? [{ label: 'Cancel Exam', disabled: !isScheduled, danger: true, onClick: () => setCancelExam(exam) }] : []),
+      ...(canReschedule ? [{ label: 'Reschedule', disabled: !changeable, onClick: () => setRescheduleExam(exam) }] : []),
+      ...(canCancel ? [{ label: 'Cancel Exam', disabled: !changeable, danger: true, onClick: () => setCancelExam(exam) }] : []),
     ];
   };
 
@@ -330,7 +391,10 @@ export default function ExamsPage({ user }) {
     <div className="flex flex-col gap-6 w-full max-w-full box-border">
       {selectedStudentId && (
         <>
-          <StudentSectionTabs studentId={selectedStudentId} active="exams" />
+          <div className="flex flex-col gap-2">
+            {canAny(user, STUDENT_VIEW) && <StudentProfileBackLink studentId={selectedStudentId} tab="exams" />}
+            <StudentSectionTabs studentId={selectedStudentId} active="exams" />
+          </div>
           <div className="bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm text-zinc-700 dark:text-zinc-300">
               <span className="font-semibold text-zinc-900 dark:text-white">Filtering:</span>
@@ -383,7 +447,7 @@ export default function ExamsPage({ user }) {
                 onCheckedChange={(checked) => toggleIn(setStatusFilter)(opt, Boolean(checked))}
                 onSelect={(e) => e.preventDefault()}
               >
-                {opt}
+                {STATUS_OPTION_LABEL[opt]}
               </DropdownMenuCheckboxItem>
             ))}
           </DropdownMenuContent>
@@ -524,6 +588,7 @@ export default function ExamsPage({ user }) {
         onSaved={refresh}
       />
       <CancelExamDialog exam={cancelExam} open={Boolean(cancelExam)} onOpenChange={(v) => !v && setCancelExam(null)} onSaved={refresh} />
+      <CompleteExamDialog exam={completingExam} onOpenChange={(v) => !v && setCompletingExam(null)} onCompleted={refresh} />
       <AdditionalExamGradeSheet examId={gradeExamId} open={Boolean(gradeExamId)} onOpenChange={(v) => !v && setGradeExamId(null)} onSaved={refresh} />
     </div>
   );

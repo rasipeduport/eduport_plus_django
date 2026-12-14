@@ -12,14 +12,19 @@ import { Panel } from './dashboard-primitives';
  *   - attended classes whose notes / recording / homework are not all in
  *     (the API's derived display_status "pending")
  *   - ended classes nobody started, whose outcome is still to be recorded,
- *     and classes whose tutor's notes are due (lib/session-lifecycle classState)
+ *     and started classes past their end that their tutor has not completed
+ *     (lib/session-lifecycle classState)
+ *   - for whoever marks attendance (`canMarkAttended`), classes their tutor
+ *     completed that are not marked attended yet
  *   - pending invitations (the stats endpoint's count), for whoever may view invitations
  *   - additional exams with a submitted answer sheet and no score yet
  *     (tutors are not served the exam endpoints, so the row is left out)
  * Returns rows with a count, a hint and where to go to act on them; the rows
  * counted from the sessions list say so (`source: 'sessions'`).
  */
-export function attentionItems({ homework, sessions, additionalExams, stats, canSeeInvitations, now = new Date() }) {
+export function attentionItems({
+  homework, sessions, additionalExams, stats, canSeeInvitations, canMarkAttended = false, now = new Date(),
+}) {
   const states = sessions.map((s) => [s, classState(s, now)]);
   const items = [
     {
@@ -49,11 +54,21 @@ export function attentionItems({ homework, sessions, additionalExams, stats, can
       key: 'notes_due',
       source: 'sessions',
       icon: FileText,
-      label: 'Session notes due',
+      label: 'Sessions awaiting completion',
       count: states.filter(([, state]) => state === 'notes_due').length,
       to: '/sessions?tab=needs_action',
     },
   ];
+  if (canMarkAttended) {
+    items.push({
+      key: 'awaiting_attendance',
+      source: 'sessions',
+      icon: CheckCircle2,
+      label: 'Sessions awaiting attendance',
+      count: states.filter(([s, state]) => state === 'completed' && (s.status || '').toLowerCase() === 'scheduled').length,
+      to: '/sessions?tab=needs_action',
+    });
+  }
   if (canSeeInvitations) {
     items.push({
       key: 'invitations',

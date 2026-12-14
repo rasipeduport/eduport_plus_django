@@ -3,10 +3,15 @@ Which classes count towards Tutor Earnings.
 
 A normal session counts when all of these hold:
 - someone started it (Start Session: its tutor, the student's mentor or an
-  administrator) -- needed for its tutor's notes at all, never enough on its
+  administrator) -- needed before it can be completed, never enough on its
   own;
-- its assigned tutor's own notes completed it after its scheduled end
-  (sessions.lifecycle), however long after: there is no deadline;
+- its assigned tutor completed it themselves (Complete Session,
+  sessions.lifecycle) -- before or after its scheduled end, however long
+  after: there is no deadline;
+- it is marked attended (an administrator or the student's mentor);
+  attendance without its tutor's completion never counts;
+- its notes are in (notes_link: a link, or a file uploaded as its notes);
+  a class without notes never counts until they are;
 - it was scheduled to end at or after the moment Tutor Earnings was
   activated (TutorEarningsActivation).
 
@@ -58,9 +63,9 @@ def eligible_sessions(queryset=None):
         started_at__isnull=False,
         completed_at__isnull=False,
         completed_by=F('tutor'),
-        completed_at__gte=F('end_time'),
+        notes_link__isnull=False,
         end_time__gte=since,
-    )
+    ).exclude(notes_link='')
 
 
 def is_eligible(session):
@@ -73,7 +78,7 @@ def is_eligible(session):
         and session.completed_at is not None
         and session.completed_by_id is not None
         and session.completed_by_id == session.tutor_id
-        and session.completed_at >= session.end_time
+        and bool(session.notes_link)
         and session.end_time >= since
     )
 

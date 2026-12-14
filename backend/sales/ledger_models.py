@@ -80,10 +80,12 @@ class ReviewKind(models.TextChoices):
     UNMATCHED_PAYMENT = 'UNMATCHED_PAYMENT', 'Payment not created by Django'
     UNMATCHED_REFUND = 'UNMATCHED_REFUND', 'Refund of an unknown payment'
     UNMATCHED_DISPUTE = 'UNMATCHED_DISPUTE', 'Dispute of an unknown payment'
+    # Filed against its AutoPay agreement (StripeReviewItem.agreement): an issue on the student's Finance tab.
+    EMI_PAID_TWICE = 'EMI_PAID_TWICE', 'EMI paid twice: the second payment was not credited'
 
 
 class StripeReviewItem(models.Model):
-    """Stripe activity Django could not attribute or validate. Never credited."""
+    """Stripe activity Django could not attribute or validate, or refused to credit. Never credited."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     event = models.OneToOneField('sales.StripeEvent', on_delete=models.PROTECT, null=True, blank=True, related_name='review')
     source = models.CharField(max_length=20, default='WEBHOOK', choices=[('WEBHOOK', 'Webhook'), ('RECONCILIATION', 'Reconciliation')])
@@ -100,6 +102,9 @@ class StripeReviewItem(models.Model):
     # LINKED records an association for history only: it never creates a
     # Payment, credits classes or moves money between students.
     account = models.ForeignKey('sales.StudentAccount', on_delete=models.PROTECT, null=True, blank=True, related_name='review_items')
+    # The AutoPay agreement Django matched the item to when it filed it (sales.review): an issue on that student's
+    # Finance tab until an administrator resolves it. Fixed once filed, as the Stripe evidence is (sales 0016 trigger).
+    agreement = models.ForeignKey('sales.AutopayAgreement', on_delete=models.PROTECT, null=True, blank=True, related_name='review_items')
     resolution_note = models.TextField(blank=True)
     resolved_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
     resolved_at = models.DateTimeField(null=True, blank=True)
@@ -112,4 +117,6 @@ class StripeReviewItem(models.Model):
             models.CheckConstraint(condition=Q(status='OPEN', resolved_at__isnull=True) | Q(status__in=['LINKED', 'DISMISSED'], resolved_at__isnull=False),
                                    name='sales_review_resolution_fields'),
             models.CheckConstraint(condition=~Q(status='LINKED') | Q(account__isnull=False), name='sales_review_linked_account'),
+            # A duplicate EMI payment is always filed against its agreement, so the student's Finance tab shows it.
+            models.CheckConstraint(condition=~Q(kind='EMI_PAID_TWICE') | Q(agreement__isnull=False), name='sales_review_paid_twice_agreement'),
         ]

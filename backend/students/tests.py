@@ -115,6 +115,22 @@ class DashboardAPITests(APITestCase):
         self.assertEqual(response.data["quota"], 15)
         self.assertEqual(response.data["meet_link"], "https://meet.google.com/abc-defg-hij")
 
+    def test_student_dashboard_reports_the_staff_quota_hours(self):
+        from sessions.models import Session, SessionStatusChoices
+        from students.services import quota_stats
+        now = dj_timezone.now()
+        hours = lambda start, length: dict(start_time=now + dt.timedelta(days=start), end_time=now + dt.timedelta(days=start, hours=length))
+        Session.objects.create(student=self.student, title='A', status=SessionStatusChoices.ATTENDED, **hours(-3, 1.5))
+        Session.objects.create(student=self.student, title='B', status=SessionStatusChoices.ATTENDED, **hours(-2, 1.5))
+        Session.objects.create(student=self.student, title='C', status=SessionStatusChoices.SCHEDULED, **hours(2, 1))
+        Session.objects.create(student=self.student, title='D', status=SessionStatusChoices.CANCELLED, **hours(-1, 2))
+        self.client.force_authenticate(user=self.student_user)
+        data = self.client.get(self.student_db_url).data
+        # Used = the attended and the scheduled class hours (not the cancelled one), as the Hub shows it.
+        self.assertEqual((data["quota_hours"]["used_hours"], data["quota_hours"]["remaining_hours"]), (4.0, 11.0))
+        self.assertEqual(data["quota_hours"], quota_stats(self.student))
+        self.assertEqual((data["scheduled_count"], data["attended_count"]), (1, 2))
+
     def test_mentor_and_tutor_lists(self):
         self.client.force_authenticate(user=self.admin)
 
@@ -144,20 +160,18 @@ class DashboardAPITests(APITestCase):
         # Test student update (PUT /api/students/). total_class_quota is
         # deliberately absent: it is sheet-synced and refused here (covered by
         # QuotaIsReadOnlyOverTheApiTests below).
+        # The account status is no longer set here (StudentStatusPutRefusedTests,
+        # students.tests_lifecycle): it has its own audited endpoint.
         payload = {
             "id": str(self.student.id),
             "meet_link": "https://meet.google.com/xxx-yyyy-zzz",
-            "status": "INACTIVE",
-            "status_note": "A temporary pause"
         }
         response = self.client.put(url, payload, format='json')
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        
+
         # Verify database reflects updates
         self.student.refresh_from_db()
         self.assertEqual(self.student.meet_link, "https://meet.google.com/xxx-yyyy-zzz")
-        self.assertEqual(self.student.status, "INACTIVE")
-        self.assertEqual(self.student.status_note, "A temporary pause")
         # Untouched by the PUT -- only the sheet sync writes it.
         self.assertEqual(self.student.total_class_quota, 15)
 
@@ -165,10 +179,10 @@ class DashboardAPITests(APITestCase):
 
 class ExpiredStudentLockoutTests(APITestCase):
     """
-    Only 'EXPIRED' is the terminal lockout (Hub parity): an expired persona
-    cannot be selected or act anywhere, but is still returned by /me (so the
-    Learn app can render "access ended" instead of the waiting room), and
-    staff keep read access to it. 'INACTIVE' keeps full access.
+    An expired persona cannot be selected or act anywhere, but is still
+    returned by /me (so the Learn app can render "access ended" instead of the
+    waiting room), and staff keep read access to it. 'INACTIVE' blocks the same
+    way (students.lifecycle; it used to keep full access).
     """
 
     def setUp(self):
@@ -210,7 +224,7 @@ class ExpiredStudentLockoutTests(APITestCase):
         return Student.objects.create(
             profile=self.parent, student_code="EXP002",
             full_name="Active Child", mentor=self.mentor, tutor=self.tutor,
-            status="ACTIVE"
+            status="ACTIVATED"
         )
 
     def test_sole_expired_child_dashboard_is_access_ended(self):
@@ -218,6 +232,7 @@ class ExpiredStudentLockoutTests(APITestCase):
         res = self.client.get(self.dashboard_url)
         self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(res.data.get("error"), "STUDENT_ACCESS_ENDED")
+        self.assertEqual(res.data.get("status"), "expired")
 
     def test_expired_child_sessions_are_hidden(self):
         self.client.force_authenticate(user=self.parent)
@@ -272,13 +287,18 @@ class ExpiredStudentLockoutTests(APITestCase):
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertEqual(res.data.get("student_name"), active.full_name)
 
-    def test_inactive_child_keeps_full_access(self):
-        """'INACTIVE' is a soft pause, not a lockout (Hub parity)."""
+    def test_inactive_child_is_locked_out_too(self):
+        """'INACTIVE' is no longer a soft pause: Learn refuses it like 'EXPIRED', naming it."""
         self.expired_child.status = "INACTIVE"
         self.expired_child.save()
         self.client.force_authenticate(user=self.parent)
         res = self.client.get(self.dashboard_url)
-        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual((res.data.get("error"), res.data.get("status")), ("STUDENT_ACCESS_ENDED", "inactive"))
+        res = self.client.post(self.select_url, {"student_id": str(self.expired_child.id)}, format='json')
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+        res = self.client.get(self.sessions_url)
+        self.assertEqual(res.data.get("sessions"), [])
 
     def test_mentor_still_reads_expired_student(self):
         """Staff read access to an expired student's record is unchanged."""
@@ -296,10 +316,12 @@ class ExpiredStudentLockoutTests(APITestCase):
         self.assertNotIn("EXP001", codes)
 
 
-class StudentStatusNoteTests(APITestCase):
+class StudentStatusPutRefusedTests(APITestCase):
     """
-    Marking a student inactive/expired requires a note; returning them to
-    active clears it — enforced server-side (Hub parity), not just in the SPA.
+    PUT /api/students/ no longer sets the account status (or its note): that is
+    an administrator's audited action (POST /api/students/<id>/status/,
+    students.tests_lifecycle). A request carrying either is refused before
+    anything is saved, whoever sends it.
     """
 
     def setUp(self):
@@ -307,53 +329,39 @@ class StudentStatusNoteTests(APITestCase):
             email="note_admin@eduport.com", password="password",
             full_name="Note Admin", role="ADMIN"
         )
+        self.mentor = User.objects.create_user(
+            email="note_mentor@eduport.com", password="password",
+            full_name="Note Mentor", role="MENTOR"
+        )
         self.student = Student.objects.create(
-            student_code="NOTE001", full_name="Note Student",
+            student_code="NOTE001", full_name="Note Student", mentor=self.mentor,
             profile=User.objects.create_user(
                 email="note_student@eduport.com", password="password",
                 full_name="Note Student", role="STUDENT"
             ),
-            status="ACTIVE"
+            status="ACTIVATED"
         )
         self.url = '/api/students/'
-        self.client.force_authenticate(user=self.admin)
 
-    def test_note_required_for_inactive_and_expired(self):
-        for target_status in ("inactive", "expired"):
-            for note in (None, "", "   "):
-                with self.subTest(status=target_status, note=note):
-                    payload = {"id": str(self.student.id), "status": target_status}
-                    if note is not None:
-                        payload["status_note"] = note
-                    res = self.client.put(self.url, payload, format='json')
+    def test_status_and_note_are_refused_for_admin_and_mentor_alike(self):
+        for user in (self.admin, self.mentor):
+            for payload in ({"status": "inactive", "status_note": "Paused"}, {"status": "expired"},
+                            {"status_note": "Only a note"}, {"status": "active", "full_name": "Renamed"}):
+                with self.subTest(user=user.role, payload=payload):
+                    self.client.force_authenticate(user=user)
+                    res = self.client.put(self.url, {"id": str(self.student.id), **payload}, format='json')
                     self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+                    self.assertEqual(res.data["error"], "STATUS_READ_ONLY")
                     self.student.refresh_from_db()
-                    self.assertEqual(self.student.status, "ACTIVE")
+                    self.assertEqual((self.student.status, self.student.status_note, self.student.full_name),
+                                     ("ACTIVATED", None, "Note Student"))
 
-    def test_note_trimmed_and_saved(self):
-        res = self.client.put(
-            self.url,
-            {"id": str(self.student.id), "status": "expired", "status_note": "  Course completed  "},
-            format='json'
-        )
+    def test_other_details_still_save(self):
+        self.client.force_authenticate(user=self.mentor)
+        res = self.client.put(self.url, {"id": str(self.student.id), "school_name": "New School"}, format='json')
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.student.refresh_from_db()
-        self.assertEqual(self.student.status, "EXPIRED")
-        self.assertEqual(self.student.status_note, "Course completed")
-
-    def test_note_cleared_when_returned_to_active(self):
-        self.student.status = "INACTIVE"
-        self.student.status_note = "Paused for exams"
-        self.student.save()
-        res = self.client.put(
-            self.url,
-            {"id": str(self.student.id), "status": "active"},
-            format='json'
-        )
-        self.assertEqual(res.status_code, status.HTTP_200_OK)
-        self.student.refresh_from_db()
-        self.assertEqual(self.student.status, "ACTIVE")
-        self.assertIsNone(self.student.status_note)
+        self.assertEqual((self.student.school_name, self.student.status), ("New School", "ACTIVATED"))
 
 
 class StudentActionsAPITests(APITestCase):
@@ -1665,8 +1673,8 @@ class DashboardNamesItsStudentTests(APITestCase):
         self.parent = User.objects.create_user(
             email="two_children@eduport.com", password="password", full_name="Parent Two", role="STUDENT"
         )
-        self.riya = Student.objects.create(profile=self.parent, student_code="TWO001", full_name="Riya", status="ACTIVE")
-        self.arjun = Student.objects.create(profile=self.parent, student_code="TWO002", full_name="Arjun", status="ACTIVE")
+        self.riya = Student.objects.create(profile=self.parent, student_code="TWO001", full_name="Riya", status="ACTIVATED")
+        self.arjun = Student.objects.create(profile=self.parent, student_code="TWO002", full_name="Arjun", status="ACTIVATED")
         self.client.force_authenticate(user=self.parent)
 
     def dashboard_after_selecting(self, student):
@@ -1686,8 +1694,8 @@ class DashboardNamesItsStudentTests(APITestCase):
 
 class PendingAssignmentFilterTests(APITestCase):
     """
-    GET /api/students/?assignment=pending: the current students (ACTIVE or
-    INACTIVE -- the Enrolled Students list, not its Expired section) missing a
+    GET /api/students/?assignment=pending: the current students (Pending,
+    Activated or Inactive -- not the Expired archive) missing a
     mentor, a tutor or both, each once. With ?page=1&page_size=1 its count is
     the Admin Hub sidebar's badge beside Enrolled Students.
     """
@@ -1701,14 +1709,14 @@ class PendingAssignmentFilterTests(APITestCase):
         self.tutor = staff("pa_tutor@eduport.com", "TUTOR")
         parent = staff("pa_parent@eduport.com", "STUDENT")
 
-        def student(code, mentor=None, tutor=None, status="ACTIVE"):
+        def student(code, mentor=None, tutor=None, status="ACTIVATED"):
             return Student.objects.create(
                 profile=parent, student_code=code, full_name=code, mentor=mentor, tutor=tutor, status=status,
             )
 
         self.full = student("PA001", self.mentor, self.tutor)
         self.no_mentor = student("PA002", tutor=self.tutor)
-        self.no_tutor = student("PA003", mentor=self.mentor)
+        self.no_tutor = student("PA003", mentor=self.mentor, status="PENDING")
         self.neither = student("PA004")
         self.inactive = student("PA005", mentor=self.mentor, status="INACTIVE")
         self.expired = student("PA006", status="EXPIRED")
@@ -1757,7 +1765,7 @@ class PendingAssignmentFilterTests(APITestCase):
         self.neither.status = "EXPIRED"
         self.neither.save(update_fields=["status"])
         self.assertEqual(self.badge(), 3)
-        self.expired.status = "ACTIVE"
+        self.expired.status = "ACTIVATED"
         self.expired.save(update_fields=["status"])
         self.assertEqual(self.badge(), 4)
 

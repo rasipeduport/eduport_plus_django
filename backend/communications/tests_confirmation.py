@@ -123,8 +123,7 @@ class ConfirmedTests(ConfirmationTestCase):
                             .replace(f'{{{{{prefix}_time}}}}', '10:00 AM' if booking_type == DIAGNOSTIC else '7:30 PM')
                             .replace('{{tutor_name}}', 'Tutor Anu')
                             .replace('{{meeting_link}}', MEET_LINK)
-                            .replace('{{bde_phone}}', BDE_PHONE)
-                            .replace('{{bde_name}}', 'Bde Anil'))
+                            .replace('{{bde_phone}}', BDE_PHONE))
                 self.assertEqual((message.status, message.body), (MessageStatus.PENDING, expected))
                 self.assertEqual((message.channel, message.sent_at, message.attempt_count), ('', None, 0))
 
@@ -229,10 +228,10 @@ class WaitingConditionTests(ConfirmationTestCase):
         message, checks = self.state(booking)
         self.assertEqual((message.status, self.unmet(checks)), (MessageStatus.PENDING, []))
         self.assertIn('contact me at +91 99999 11111.', message.body)
-        self.assertTrue(message.body.endswith('**Anil Kumar**\n\n**Eduport Plus**'))
-        # The acknowledgement, still unsent, signs with the new name too.
+        self.assertTrue(message.body.endswith('\n\n**Eduport Plus**'))
+        # No message names the BDE: the acknowledgement, still unsent, neither.
         ack = booking.communication_messages.get(template__step=Step.ACKNOWLEDGEMENT)
-        self.assertIn('**Anil Kumar**', ack.body)
+        self.assertNotIn('Anil Kumar', message.body + ack.body)
 
     def test_a_message_already_handed_over_is_never_rewritten(self):
         booking = self.ready(self.book())
@@ -371,9 +370,9 @@ PHONE_NUMBER = re.compile(r'\+?\d[\d\s-]{6,}\d')
 class BdeContactTests(ConfirmationTestCase):
     """
     The Demo and Diagnostic confirmed messages -- one code path for both
-    (rendering.booking_values, sender_contact) -- sign with the name and saved
-    mobile number (accounts User.full_name and mobile_number, as Team edits
-    them) of the BDE who owns the booking's lead (Lead.owner_bde), read when
+    (rendering.booking_values, sender_contact) -- give the saved mobile number
+    (accounts User.mobile_number, as Team edits it), never the name, of the
+    BDE who owns the booking's lead (Lead.owner_bde), read when
     the message is rendered: each BDE their own, a new owner's once the lead
     is given to them, and never a number written into the templates. While
     there is no BDE, or no number, the message waits for it -- nothing stands
@@ -400,9 +399,12 @@ class BdeContactTests(ConfirmationTestCase):
         return self.confirmed_message(booking)
 
     def assert_signed_by(self, message, name, phone):
+        """``message`` gives the BDE ``name``'s number ``phone``, is signed by Eduport Plus and never names them."""
         self.assertEqual(message.status, MessageStatus.PENDING)
-        self.assertEqual((message.variables['bde_name'], message.variables['bde_phone']), (name, phone))
-        self.assertIn(f'**{name}**', message.body)
+        self.assertEqual(message.variables['bde_phone'], phone)
+        self.assertNotIn('bde_name', message.variables)
+        self.assertNotIn(name, message.body)
+        self.assertTrue(message.body.endswith('\n\n**Eduport Plus**'))
         self.assertIn(f'contact me at {phone}.', message.body)
         # The only phone number in it is that BDE's own.
         self.assertEqual(PHONE_NUMBER.findall(message.body), [phone])
@@ -412,10 +414,10 @@ class BdeContactTests(ConfirmationTestCase):
             with self.subTest(key=key):
                 body = MessageTemplate.objects.get(key=key).current_version().body
                 self.assertIn('{{bde_phone}}', body)
-                self.assertIn('{{bde_name}}', body)
+                self.assertNotIn('{{bde_name}}', body)
                 self.assertEqual(PHONE_NUMBER.findall(body), [])
 
-    def test_each_booking_signs_with_its_own_bdes_name_and_saved_number(self):
+    def test_each_booking_gives_its_own_bdes_saved_number(self):
         other_phone = self.other_bde.mobile_number
         self.assertNotEqual(other_phone, BDE_PHONE)
         # One tutor for each BDE's two bookings, at different times.

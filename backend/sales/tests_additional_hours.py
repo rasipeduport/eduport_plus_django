@@ -7,6 +7,7 @@ plan ledger. Stripe is never called: every plan payment here is a direct receipt
 import io
 import tempfile
 import uuid
+from unittest import mock
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from decimal import Decimal as D
@@ -175,12 +176,14 @@ class AdditionalHoursTests(QuoteTestCase, APITestCase):
         self.assertEqual(len(eligibility['plans'][0]['chapters']), 10)
 
     def test_paid_but_uncredited_classes_block_additional_hours_on_every_plan(self):
+        from .tests_class_credits import old_rules
         student = self.enroll(mode='PARTIAL', classes='6', amount='300')
         sale = self.plan(student).sale
-        # The mentor collects the plan's balance: received, but the existing rules credit no class for it.
-        balance = self.as_user(self.mentor).post(f'/api/sales/purchases/{sale.pk}/payments/', {
-            'request_id': str(uuid.uuid4()), 'method': 'TRANSFER', 'classes': '4', 'amount': '200', 'received_confirmed': True,
-            'payment_date': in_days(0), 'proof': receipt()}, format='multipart')
+        # The plan's balance, collected before every payment credited its classes: received money only.
+        with mock.patch('sales.class_credits.credit', side_effect=old_rules):
+            balance = self.as_user(self.mentor).post(f'/api/sales/purchases/{sale.pk}/payments/', {
+                'request_id': str(uuid.uuid4()), 'method': 'TRANSFER', 'classes': '4', 'amount': '200', 'received_confirmed': True,
+                'payment_date': in_days(0), 'proof': receipt()}, format='multipart')
         self.assertEqual(balance.status_code, 201, balance.content)
         refused = self.add(student)
         self.assertEqual((refused.status_code, refused.json()['error']), (409, 'PAID_CLASSES_NOT_CREDITED'))
@@ -200,14 +203,15 @@ class AdditionalHoursTests(QuoteTestCase, APITestCase):
         self.assertEqual(additional.status_code, 201, additional.content)
         refused = self.add(student, purchase=str(self.plan(student).pk))
         self.assertEqual((refused.status_code, refused.json()['error']), (409, 'PLAN_CLASSES_UNPAID'))
-        # Paid, its classes are money only under the existing rules: still refused, now as uncredited.
+        # Paid, its classes are credited like every payment's: nothing blocks the hours any more.
         sale_id = additional.json()['sale']['id']
         paid = self.as_user(self.mentor).post(f'/api/sales/purchases/{sale_id}/payments/', {
             'request_id': str(uuid.uuid4()), 'method': 'TRANSFER', 'classes': '10', 'amount': '500', 'received_confirmed': True,
             'payment_date': in_days(0), 'proof': receipt()}, format='multipart')
         self.assertEqual(paid.status_code, 201, paid.content)
-        refused = self.add(student, purchase=str(self.plan(student).pk))
-        self.assertEqual((refused.status_code, refused.json()['error']), (409, 'PAID_CLASSES_NOT_CREDITED'))
+        self.assertEqual(self.quota(student), D(20))
+        self.assertEqual(self.add(student, purchase=str(self.plan(student).pk)).status_code, 201)
+        self.assertEqual(self.quota(student), D(23))
 
     def test_an_open_payment_link_blocks_additional_hours(self):
         student = self.enroll(mode='PARTIAL', classes='6', amount='300')

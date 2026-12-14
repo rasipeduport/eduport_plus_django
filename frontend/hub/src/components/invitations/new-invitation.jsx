@@ -15,7 +15,7 @@ import {
 export const AUTOMATIC_INVITATIONS = 'Student invitations are now created automatically during enrollment.';
 
 /**
- * "New Invitation": where the manual student invitation form used to open.
+ * "Invite Student": where the manual student invitation form used to open.
  * Student Learn accounts and their invitations are now created only by
  * enrollment, so it opens nothing but that message -- no student code, sheet
  * lookup or form, and no request. Staff accounts are made in Team.
@@ -27,14 +27,14 @@ export function NewInvitation() {
       <DialogTrigger asChild>
         <Button>
           <PlusIcon />
-          New Invitation
+          Invite Student
         </Button>
       </DialogTrigger>
       <DialogContent className="sm:max-w-[425px]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <InfoIcon className="text-muted-foreground size-4" aria-hidden="true" />
-            New Invitation
+            Invite Student
           </DialogTitle>
           <DialogDescription>{AUTOMATIC_INVITATIONS}</DialogDescription>
         </DialogHeader>

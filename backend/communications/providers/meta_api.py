@@ -3,10 +3,8 @@ The wire to Meta's WhatsApp Cloud API (Graph API): one call, its answer read,
 and what each failure means for the message -- the part that decides whether a
 message may be tried again, so it is careful about what is, and is not, known.
 
-* Accepted: a 2xx answer carrying the message's id (the WAMID later webhooks
-  name it by). Only that -- the answer says Meta took the request, not that
-  anyone has the message; delivery is reported by webhook.
-* Refused: an answer carrying Meta's error object (or a 429). The request was
+* Accepted: a 2xx answer carrying one valid message ID.
+* Refused: a definitive HTTP refusal or an appropriate Graph API error. The request was
   not processed, so it is safe to try again when Meta's own code says the
   failure is of the moment (TRANSIENT) or one an operator can mend -- an expired
   token, a template not yet approved -- while attempts remain (OPERATOR).
@@ -30,7 +28,7 @@ from requests import exceptions as req_exc
 from urllib3 import exceptions as url_exc
 
 GRAPH_URL = 'https://graph.facebook.com'
-ERROR_TEXT_LIMIT = 1000
+GRAPH_ERROR_CODE = re.compile(r'(?:0|[1-9][0-9]{0,9})')
 # What the settings must look like: Meta's ids are digits, its versions "v25.0", its tokens one unbroken string.
 VERSION = re.compile(r'v\d{1,3}\.\d{1,2}')
 NUMERIC_ID = re.compile(r'\d{5,32}')
@@ -48,6 +46,10 @@ TRANSIENT = frozenset({'1', '2', '4', '17', '32', '613', '80007', '130429', '131
 # attempts last -- and logged loudly.
 OPERATOR = frozenset({'0', '3', '10', '33', '100', '131005', '131031', '131042', '131045', '133010', '132001',
                       '132015', '368'} | {str(code) for code in range(200, 300)} | {'190'})
+KNOWN_ERROR_CODES = TRANSIENT | OPERATOR | frozenset({
+    '130403', '130472', '130497', '131008', '131009', '131021', '131026', '131047', '131048', '131050',
+    '131051', '131063', '132000', '132005', '132007', '132012', '132016', '135000', '2388072',
+})
 UNSPECIFIED_ERROR = 'META_ERROR'
 
 
@@ -89,7 +91,7 @@ class MetaConfig:
             problems.append('COMMUNICATIONS_META_PHONE_NUMBER_ID must be the number id (digits only), '
                             'not the phone number itself.')
         if not VERSION.fullmatch(self.api_version):
-            problems.append(f'COMMUNICATIONS_META_API_VERSION must look like "v25.0", not {self.api_version!r}.')
+            problems.append('COMMUNICATIONS_META_API_VERSION must look like "v25.0".')
         return problems
 
     def waba_problem(self):
@@ -103,6 +105,20 @@ class MetaConfig:
 class ApiAnswer:
     status: int
     body: object
+    empty: bool = False
+
+
+def _unique_object(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise MetaApiError('Meta returned JSON with duplicate object fields.')
+        obj[key] = value
+    return obj
+
+
+def _invalid_json_constant(_value):
+    raise MetaApiError('Meta returned a non-JSON numeric constant.')
 
 
 def call(method, path, config, *, json=None, params=None, timeout):
@@ -124,16 +140,16 @@ def call(method, path, config, *, json=None, params=None, timeout):
         )
     except req_exc.ConnectionError as exc:
         if _never_connected(exc):
-            raise NotSent(_scrub(f'Could not connect to Meta ({type(exc).__name__}).', config)) from None
-        raise MetaApiError(_scrub(f'The connection to Meta failed mid-call ({type(exc).__name__}).', config)) from None
+            raise NotSent('Could not connect to Meta.') from None
+        raise MetaApiError('The connection to Meta failed mid-call.') from None
     except req_exc.RequestException as exc:
         # A timeout while reading, a reset: Meta may have the message.
-        raise MetaApiError(_scrub(f'The call to Meta failed ({type(exc).__name__}).', config)) from None
+        raise MetaApiError('The call to Meta failed before acceptance could be confirmed.') from None
     try:
-        body = response.json()
+        body = response.json(object_pairs_hook=_unique_object, parse_constant=_invalid_json_constant)
     except ValueError:
         body = None
-    return ApiAnswer(status=response.status_code, body=body)
+    return ApiAnswer(status=response.status_code, body=body, empty=not response.content)
 
 
 def _never_connected(exc):
@@ -152,34 +168,21 @@ def error_of(answer):
 
 
 def error_code(error):
+    """Return a safe Graph diagnostic, or None for a malformed error code."""
     code = error.get('code')
-    return str(code) if code not in (None, '') else UNSPECIFIED_ERROR
+    if type(code) in (int, str) and GRAPH_ERROR_CODE.fullmatch(str(code)):
+        return safe_error_code(str(code))
+    return None
 
 
-def error_text(error, config=None):
-    """Meta's own description of a failure -- its message and details -- without anything secret."""
-    data = error.get('error_data')
-    details = data.get('details') if isinstance(data, dict) else None
-    text = ' -- '.join(str(part) for part in (error.get('message'), details) if part)
-    return _scrub(text, config)[:ERROR_TEXT_LIMIT]
+def safe_error_code(code):
+    return code if code in KNOWN_ERROR_CODES else UNSPECIFIED_ERROR
 
 
-def classify(code, http_status):
-    """
-    (retryable, operator): whether a refusal with Meta's ``code`` may be tried
-    again, and whether an operator must act. Only what Meta's own codes say
-    (or a 429) is retried: a server error with a code that does not say the
-    message was refused is not known to be a refusal -- Meta may have taken it.
-    """
+def classify(code):
+    """Return (retryable, operator) for a Graph error code after validating the response."""
     if code in OPERATOR:
         return True, True
-    if code in TRANSIENT or http_status == 429:
+    if code in TRANSIENT:
         return True, False
     return False, False
-
-
-def _scrub(text, config):
-    """``text`` with the access token, should it ever appear, removed."""
-    if config is not None and config.access_token:
-        text = text.replace(config.access_token, '***')
-    return text

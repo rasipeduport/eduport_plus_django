@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
-import { CopyIcon, DownloadIcon, MessageCircleIcon, WalletIcon } from 'lucide-react';
+import { CheckIcon, ClockIcon, DownloadIcon, LinkIcon, MessageCircleIcon, Trash2Icon, WalletIcon } from 'lucide-react';
 
 import api from '@/lib/api';
 import { can, PERMISSIONS } from '@/lib/access';
 import { whatsAppUrl } from '@/lib/enquiries';
 import { quotePlanLabel, salesError, quoteCollectionLabel } from '@/lib/sales';
-import { collectionCompatibility, collectPaymentUrl, DEADLINE_STATUSES, expirePaymentUrl, PAYMENT_METHODS, paymentToday, saleAmountUrl, saleUrl, tokenDeadline, tokenStatusLabel, tokenWithoutPlan, wholeAed } from '@/lib/payments';
+import { collectionCompatibility, collectPaymentUrl, DEADLINE_STATUSES, expirePaymentUrl, PAYMENT_METHODS, paidTwice, paymentToday, refundRequired, saleAmountUrl, saleUrl, tokenDeadline, tokenStatusLabel, tokenWithoutPlan, wholeAed } from '@/lib/payments';
+import { cn, formatDate } from '@/lib/utils';
+import { studentFinancePath } from '@/lib/sales-dashboard';
 import { useLinkCopy } from '@/hooks/use-link-copy';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -22,7 +25,7 @@ import { useSyllabusPdf } from '@/components/sales/syllabus-pdf';
 import { CollectionReplacementDialog } from '@/components/sales/collection-replacement-dialog';
 import { AutopayBuilder } from './autopay-builder';
 import { AutopaySummary } from '@/components/sales/autopay-summary';
-import { CancelAutopay, FamilyAndContact, StudentAccountCard } from '@/components/sales/student-account';
+import { FamilyAndContact, StudentAccountCard } from '@/components/sales/student-account';
 import { FormDialog } from '@/components/form-dialog';
 import { ResponsiveList } from '@/components/page/responsive-list';
 
@@ -47,10 +50,10 @@ export function QuoteSummary({ quote }) {
   );
 }
 
-/** Money already received outside Stripe: the amount, its date, the receipt, a reference and the confirmation. */
-export function DirectPaymentFields({ amount, onAmount, date, onDate, onProof, reference, onReference, confirmed, onConfirmed }) {
+/** Money already received outside Stripe: the amount (fixed, `amountReadOnly`, for an EMI), its date, the receipt, a reference and the confirmation. */
+export function DirectPaymentFields({ amount, onAmount, amountReadOnly = false, date, onDate, onProof, reference, onReference, confirmed, onConfirmed }) {
   return <>
-    <div className="grid gap-4 sm:grid-cols-2"><div className="flex flex-col gap-1.5"><Label htmlFor="received-amount">Amount received (whole AED)</Label><Input id="received-amount" type="number" step="1" min="1" required value={amount} onChange={(event) => onAmount(event.target.value)} /></div><div className="flex flex-col gap-1.5"><Label htmlFor="payment-date">Payment date</Label><Input id="payment-date" type="date" max={paymentToday()} value={date} onChange={(event) => onDate(event.target.value)} required /></div></div>
+    <div className="grid gap-4 sm:grid-cols-2"><div className="flex flex-col gap-1.5"><Label htmlFor="received-amount">Amount received (whole AED)</Label><Input id="received-amount" type="number" step="1" min="1" required readOnly={amountReadOnly} value={amount} onChange={(event) => onAmount(event.target.value)} /></div><div className="flex flex-col gap-1.5"><Label htmlFor="payment-date">Payment date</Label><Input id="payment-date" type="date" max={paymentToday()} value={date} onChange={(event) => onDate(event.target.value)} required /></div></div>
     <div className="flex flex-col gap-1.5"><Label htmlFor="payment-proof">Payment screenshot / receipt</Label><Input id="payment-proof" type="file" accept="application/pdf,image/png,image/jpeg,image/webp" required onChange={(event) => onProof(event.target.files?.[0] ?? null)} /></div>
     <div className="flex flex-col gap-1.5"><Label htmlFor="transaction-reference">Transaction reference (optional)</Label><Input id="transaction-reference" maxLength={255} value={reference} onChange={(event) => onReference(event.target.value)} /></div>
     <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="accent-primary mt-1" checked={confirmed} onChange={(event) => onConfirmed(event.target.checked)} />I confirm this amount has actually been received.</label>
@@ -180,7 +183,7 @@ function CollectPayment({ enquiryId, state, onChanged }) {
         <div><Button disabled={pending || !preview || (direct ? !confirmed || !proof : !state.stripe_configured)}>{pending ? 'Submitting…' : direct ? 'Confirm received payment' : 'Generate Stripe payment link'}</Button></div>
       </form>}
       <FormDialog open={confirming} onOpenChange={setConfirming} size="lg" title="Generate Stripe payment link"
-        description="The parent opens the link and enters card details. Student details come from Eduport Plus and cannot be changed on Stripe; Stripe asks for the parent’s email only when Eduport Plus has none."
+        // description="The parent opens the link and enters card details. Student details come from Eduport Plus and cannot be changed on Stripe; Stripe asks for the parent’s email only when Eduport Plus has none."
         onConfirm={() => submit()} confirmLabel="Generate link" pending={pending}>
         <dl className="grid gap-2 text-sm sm:grid-cols-2">
           <div><dt className="text-muted-foreground">Student account</dt><dd className="font-medium">{state.account ? `${state.account.student_name} · ${state.account.reference}` : '—'}</dd></div>
@@ -220,16 +223,63 @@ export function PendingPayment({ payment, enquiry, onChanged, expireUrl = expire
     catch (err) { setError(salesError(err, 'Could not expire the payment link.').message); }
     finally { setPending(false); }
   };
-  return <WorkspaceCard icon={WalletIcon} title="Awaiting payment" action={<Badge variant="warning">Pending</Badge>}>
-    <p className="text-sm">{wholeAed(payment.amount)} · {payment.purpose === 'TOKEN' ? 'Token reservation' : `${payment.classes} classes`}</p>
-    <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => copy(payment.id, payment.payment_url)}><CopyIcon />{copied ? 'Copied' : 'Copy payment link'}</Button><Button variant="outline" asChild><a href={whatsapp} target="_blank" rel="noopener noreferrer"><MessageCircleIcon />WhatsApp</a></Button><Button variant="ghost" onClick={expire} disabled={pending}>Expire unpaid link</Button></div>
-    {manual ? <p ref={urlRef} className="text-muted-foreground text-sm break-all">{manual.url}</p> : null}
-    {error ? <p role="alert" className="text-destructive text-sm">{error}</p> : null}
-  </WorkspaceCard>;
+  // Theme tokens only: the primary action and the amount's tint follow each design's primary colour, light and dark.
+  return <Card className="min-w-0 gap-0 py-0">
+    <div className="flex items-start justify-between gap-3 px-5 py-4">
+      <div className="flex min-w-0 items-center gap-3">
+        <span className="bg-muted/60 text-muted-foreground flex size-10 shrink-0 items-center justify-center rounded-lg border" aria-hidden="true"><WalletIcon className="size-5" /></span>
+        <div className="min-w-0">
+          <h2 className="text-base font-semibold">Awaiting payment</h2>
+          <p className="text-muted-foreground text-sm">{payment.payment_url ? 'Payment link is ready for the parent.' : 'The Stripe payment link is being prepared.'}</p>
+        </div>
+      </div>
+      <Badge variant="warning" className="shrink-0 px-2.5 py-1"><ClockIcon aria-hidden="true" />Pending</Badge>
+    </div>
+    <div className="flex flex-col gap-4 border-t px-5 py-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+      <div className="bg-primary/5 dark:bg-primary/10 rounded-lg px-4 py-3 sm:min-w-52">
+        <p className="text-2xl font-semibold tracking-tight tabular-nums">{wholeAed(payment.amount)}</p>
+        <p className="text-muted-foreground text-sm">{payment.purpose === 'TOKEN' ? 'Token reservation' : `${payment.classes} classes`}</p>
+      </div>
+      <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:justify-end">
+        <Button className="col-span-2" onClick={() => copy(payment.id, payment.payment_url)}>{copied ? <CheckIcon /> : <LinkIcon />}{copied ? 'Copied' : 'Copy payment link'}</Button>
+        <Button variant="outline" asChild><a href={whatsapp} target="_blank" rel="noopener noreferrer"><MessageCircleIcon className="text-success" />WhatsApp</a></Button>
+        <Button variant="outline" onClick={expire} disabled={pending}><Trash2Icon className="text-destructive" />Expire link</Button>
+      </div>
+    </div>
+    {manual || error ? <div className="flex flex-col gap-2 px-5 pb-4">
+      {manual ? <p ref={urlRef} className="text-muted-foreground text-sm break-all">{manual.url}</p> : null}
+      {error ? <p role="alert" className="text-destructive text-sm">{error}</p> : null}
+    </div> : null}
+  </Card>;
 }
 
 // Received tuition the existing class-credit rules did not add to the student's quota.
 const notCredited = (row) => row.purpose === 'TUITION' && row.status === 'SUCCEEDED' && row.classes_credited === false;
+
+/**
+ * A payment Stripe took for an EMI already paid (lib/payments paidTwice), wherever payments are listed: Refund required
+ * until an administrator resolves its issue on the agreement (lib/payments refundRequired), then Resolved.
+ */
+const refundLabel = (row) => (refundRequired(row) ? 'Refund required' : 'Resolved');
+
+export function RefundBadge({ row }) {
+  return <Badge variant="outline" className={refundRequired(row) ? 'border-destructive/30 bg-destructive/10 text-destructive' : undefined}>{refundLabel(row)}</Badge>;
+}
+
+const RESOLVED_AT = { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' };
+
+/**
+ * A payment Stripe took for an EMI already paid: never credited, found in Stripe by these IDs; once its issue is
+ * resolved, who resolved it, when and why -- the note kept to three lines here, whole on the agreement's Resolved issues.
+ */
+export function RefundNote({ row, as: Tag = 'span' }) {
+  const resolved = refundRequired(row) ? null : row.issue;
+  return <Tag className={cn(resolved ? 'text-muted-foreground' : 'text-destructive', 'block text-xs break-normal')}>{row.failure_message}
+    {row.stripe_payment_intent || row.stripe_charge_id ? <span className="block font-mono break-all">{[row.stripe_payment_intent, row.stripe_charge_id].filter(Boolean).join(' · ')}</span> : null}
+    {resolved ? <span className="text-foreground block">Resolved by {resolved.resolved_by ?? 'an administrator'}
+      {resolved.resolved_at ? ` on ${formatDate(resolved.resolved_at, RESOLVED_AT)}` : ''}{resolved.resolution_note ? <>:{' '}
+        <span className="line-clamp-3 wrap-anywhere" title={resolved.resolution_note}>{resolved.resolution_note}</span></> : null}</span> : null}</Tag>;
+}
 
 export function PaymentHistory({ rows }) {
   const files = useSyllabusPdf();
@@ -238,11 +288,12 @@ export function PaymentHistory({ rows }) {
     { key: 'method', header: 'Method', className: 'whitespace-normal', cell: (row) => row.method_label },
     { key: 'amount', header: 'Amount', cell: (row) => wholeAed(row.amount) },
     { key: 'classes', header: 'Classes', cell: (row) => row.purpose === 'TOKEN' ? 'Token · 0' : <>{row.classes}{notCredited(row) ? <span className="text-muted-foreground block text-xs">Not added to quota</span> : null}</> },
-    { key: 'status', header: 'Status', cell: (row) => <Badge variant={row.status === 'SUCCEEDED' ? 'success' : 'outline'}>{row.status === 'SUCCEEDED' ? 'Received' : row.status}</Badge> },
-    { key: 'reference', header: 'Reference / recorded by', className: 'whitespace-normal', cell: (row) => <span className="block max-w-60 break-all">{row.transaction_reference || row.stripe_payment_intent || '—'}<span className="text-muted-foreground block text-xs">{row.collection_source === 'AUTOPAY' ? 'Automatic collection' : row.recorded_by.name}{row.payer?.name || row.payer?.cardholder_name ? ` · paid by ${row.payer.name || row.payer.cardholder_name}` : ''}</span>{row.failure_message ? <span className="text-destructive block text-xs">Last attempt declined: {row.failure_message}</span> : null}{(row.refunds ?? []).map((refund) => <span key={refund.id} className="block text-xs">Refund {refund.currency} {refund.amount} · {refund.status}</span>)}{(row.disputes ?? []).map((dispute) => <span key={dispute.id} className="text-destructive block text-xs">Dispute {dispute.currency} {dispute.amount} · {dispute.status.replaceAll('_', ' ')}</span>)}</span> },
+    { key: 'status', header: 'Status', cell: (row) => (paidTwice(row) ? <RefundBadge row={row} />
+      : <Badge variant={row.status === 'SUCCEEDED' ? 'success' : 'outline'}>{row.status === 'SUCCEEDED' ? 'Received' : row.status}</Badge>) },
+    { key: 'reference', header: 'Reference / recorded by', className: 'whitespace-normal', cell: (row) => <span className="block max-w-60 break-all">{row.transaction_reference || row.stripe_payment_intent || '—'}<span className="text-muted-foreground block text-xs">{row.collection_source === 'AUTOPAY' ? 'Automatic collection' : row.recorded_by.name}{row.payer?.name || row.payer?.cardholder_name ? ` · paid by ${row.payer.name || row.payer.cardholder_name}` : ''}</span>{paidTwice(row) ? <RefundNote row={row} /> : row.failure_message ? <span className="text-destructive block text-xs">Last attempt declined: {row.failure_message}</span> : null}{(row.refunds ?? []).map((refund) => <span key={refund.id} className="block text-xs">Refund {refund.currency} {refund.amount} · {refund.status}</span>)}{(row.disputes ?? []).map((dispute) => <span key={dispute.id} className="text-destructive block text-xs">Dispute {dispute.currency} {dispute.amount} · {dispute.status.replaceAll('_', ' ')}</span>)}</span> },
     { key: 'proof', header: 'Receipt', cell: (row) => row.proof_url ? <Button variant="outline" size="sm" onClick={() => files.download(row.proof_url, row.proof_name)} disabled={Boolean(files.pending)}><DownloadIcon />Receipt</Button> : '—' },
   ];
-  return <WorkspaceCard icon={WalletIcon} title="Payment history"><ResponsiveList label="Payments" columns={columns} rows={rows} minTableWidth={760} renderCard={(row) => <article className="flex flex-col gap-2 rounded-lg border p-3 text-sm"><div className="flex flex-wrap justify-between gap-2"><strong>{wholeAed(row.amount)}</strong><span>{row.status}</span></div><p>{row.method_label} · {row.payment_date} · {row.classes} classes{notCredited(row) ? ' · not added to quota' : ''}</p><p className="text-muted-foreground break-all">{row.transaction_reference || row.stripe_payment_intent || row.recorded_by.name}</p>{row.proof_url ? <Button variant="outline" size="sm" onClick={() => files.download(row.proof_url, row.proof_name)}>Download receipt</Button> : null}</article>} />{files.error ? <p role="alert" className="text-destructive text-sm">{files.error}</p> : null}{files.dialog}</WorkspaceCard>;
+  return <WorkspaceCard icon={WalletIcon} title="Payment history"><ResponsiveList label="Payments" columns={columns} rows={rows} minTableWidth={760} renderCard={(row) => <article className="flex flex-col gap-2 rounded-lg border p-3 text-sm"><div className="flex flex-wrap justify-between gap-2"><strong>{wholeAed(row.amount)}</strong><span>{paidTwice(row) ? refundLabel(row) : row.status}</span></div><p>{row.method_label} · {row.payment_date} · {row.classes} classes{notCredited(row) ? ' · not added to quota' : ''}</p><p className="text-muted-foreground break-all">{row.transaction_reference || row.stripe_payment_intent || row.recorded_by.name}</p>{paidTwice(row) ? <RefundNote row={row} as="p" /> : null}{row.proof_url ? <Button variant="outline" size="sm" onClick={() => files.download(row.proof_url, row.proof_name)}>Download receipt</Button> : null}</article>} />{files.error ? <p role="alert" className="text-destructive text-sm">{files.error}</p> : null}{files.dialog}</WorkspaceCard>;
 }
 
 /** An unenrolled Token Sale as it stands: its token, the package the token is credited against, what remains and by when. */
@@ -328,7 +379,9 @@ export function EnquirySalesPayment({ enquiryId, enquiry, user, onChanged }) {
       </>}
       {enrolled ? <p className="text-sm"><strong>{data.sale.student.student_code}</strong> · Enrollment complete. Payment records remain available here; further payments are collected by the student’s mentor or an administrator from the student’s Finance tab. {can(user, PERMISSIONS.viewAllStudents) ? <Link className="text-primary underline" to={`/students/${data.sale.student.id}`}>Open student and assign mentor</Link> : null}</p> : null}
     </WorkspaceCard> : <StartSale enquiryId={enquiryId} enquiry={enquiry} state={data} canChoosePlan={canChoosePlan} onChanged={refresh} />}
-    {data.autopay ? <AutopaySummary agreement={data.autopay} action={data.can_cancel_autopay ? <CancelAutopay agreement={data.autopay} onChanged={refresh} /> : null} /> : null}
+    {data.autopay ? <AutopaySummary agreement={data.autopay} action={data.can_cancel_autopay && data.sale?.student && can(user, PERMISSIONS.createAdditionalPurchases)
+      ? <p className="text-sm">Cancel AutoPay and Convert to Ordinary Payment are on the student’s Finance tab. <Link className="text-primary underline"
+        to={studentFinancePath(data.sale.student.id)}>Manage in Finance</Link></p> : null} /> : null}
     {data.sale && !enrolled ? pendingPayment ? <PendingPayment payment={pendingPayment} enquiry={enquiry} onChanged={refresh} /> : data.autopay ? <RestartAutopay agreement={data.autopay} onChanged={refresh} /> : compatibilityIssue ? <WorkspaceCard title="Replacement quote required"><QuoteCompatibilityNotice enquiryId={enquiryId} state={data} issue={compatibilityIssue} tokenSale={data.sale.kind === 'TOKEN'} onChanged={refresh} /></WorkspaceCard> : noPlan && Number(data.sale.token_paid) > 0 ? <ChooseTuitionPlan sale={data.sale} canChoosePlan={canChoosePlan} /> : <CollectPayment key={`${data.sale.id}:${data.purchase?.id}:${data.quote?.id}:${data.sale.token_paid}:${data.totals.paid_classes}`} enquiryId={enquiryId} state={data} onChanged={refresh} /> : null}
     {data.payments.length ? <PaymentHistory rows={data.payments} /> : null}
   </div>;

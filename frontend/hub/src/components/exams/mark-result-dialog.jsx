@@ -4,17 +4,20 @@ import { FormDialog } from '@/components/form-dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import api from '@/lib/api';
-import { isHttpsUrl, isScoreValid } from '@/lib/exam-status';
+import { EXAM_MAX_SCORE, examScoreProblem, isHttpsUrl, isScoreValid } from '@/lib/exam-status';
 
 import { MultiFileInput } from './multi-file-input';
 
 /**
- * Record (scheduled -> attended) or edit (attended) a chapter exam's result:
+ * Record (completed -> scored) or edit (scored) a chapter exam's result:
  * score X/Y, optional https recording link, question-paper files with
- * Remove / Undo on existing ones. The Hub's MarkResultDialog.
+ * Remove / Undo on existing ones. The Hub's MarkResultDialog. Only for a
+ * completed exam -- Mark as Completed comes first (backend exams.lifecycle);
+ * whether it is an edit follows the score, not the status, since a completed
+ * exam is ATTENDED before its result is in.
  */
 export function MarkResultDialog({ exam, open, onOpenChange, onSaved }) {
-  const isEditing = (exam?.status || '').toLowerCase() === 'attended';
+  const isEditing = exam?.score != null && exam?.max_score != null;
 
   const [score, setScore] = useState('');
   const [maxScore, setMaxScore] = useState('');
@@ -46,7 +49,7 @@ export function MarkResultDialog({ exam, open, onOpenChange, onSaved }) {
 
   const handleConfirm = async () => {
     if (!scoreValid) {
-      setError('Enter a valid score between 0 and the maximum.');
+      setError(examScoreProblem(score, maxScore));
       return;
     }
     if (!recordingValid) {
@@ -82,7 +85,7 @@ export function MarkResultDialog({ exam, open, onOpenChange, onSaved }) {
       description={exam?.chapter_name}
       error={error}
       onConfirm={handleConfirm}
-      confirmLabel={isEditing ? 'Save Changes' : 'Mark Attended'}
+      confirmLabel={isEditing ? 'Save Changes' : 'Record Result'}
       pendingLabel="Saving…"
       confirmDisabled={!canConfirm}
       pending={pending}
@@ -92,15 +95,15 @@ export function MarkResultDialog({ exam, open, onOpenChange, onSaved }) {
         <div className="grid grid-cols-2 gap-3">
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="exam-score">Score</Label>
-            <Input id="exam-score" type="number" min={0} step={1} inputMode="numeric" value={score} onChange={(e) => setScore(e.target.value)} disabled={pending} />
+            <Input id="exam-score" type="number" min={0} max={EXAM_MAX_SCORE} step={1} inputMode="numeric" value={score} onChange={(e) => setScore(e.target.value)} disabled={pending} />
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="exam-max-score">Out of</Label>
-            <Input id="exam-max-score" type="number" min={1} step={1} inputMode="numeric" value={maxScore} onChange={(e) => setMaxScore(e.target.value)} disabled={pending} />
+            <Input id="exam-max-score" type="number" min={1} max={EXAM_MAX_SCORE} step={1} inputMode="numeric" value={maxScore} onChange={(e) => setMaxScore(e.target.value)} disabled={pending} />
           </div>
         </div>
         {!scoreValid && (score !== '' || maxScore !== '') && (
-          <p className="text-destructive text-xs">Enter a valid score between 0 and the maximum.</p>
+          <p className="text-destructive text-xs">{examScoreProblem(score, maxScore)}</p>
         )}
 
         <div className="flex flex-col gap-1.5">

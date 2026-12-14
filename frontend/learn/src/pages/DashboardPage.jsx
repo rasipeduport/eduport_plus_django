@@ -41,9 +41,10 @@ export default function DashboardPage() {
       {/* Class Credits */}
       <ClassesSection
         totalClassQuota={selectedStudent?.total_class_quota || 0}
+        quotaHours={dashboardStats.quota_hours ?? null}
         scheduledCount={dashboardStats.scheduled_count}
         attendedCount={dashboardStats.attended_count}
-        loading={false}
+        historicalAttendedHours={dashboardStats.historical_attended_hours ?? null}
       />
 
       {/* Progress */}

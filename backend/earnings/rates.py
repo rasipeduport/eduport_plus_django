@@ -147,16 +147,32 @@ def _touches_conversion(class_types):
 
 
 def _rate(value, class_type, field):
+    """``value`` as an amount of rupees (values.rupees), refused naming its class type. Its maximum is _within_limit's."""
     try:
-        return rupees(value, field, maximum=MAX_RATE)
+        return rupees(value, field)
     except EarningsError as exc:
         raise EarningsError(INVALID_RATE, f'{ClassType(class_type).label}: {exc.message}', field=field) from None
 
 
-def _rates(raw, field, *, every_type, allow_global):
+def _within_limit(class_type, amount, field):
+    """
+    ``amount``, a rate being newly set, unless it is above MAX_RATE: refused
+    (INVALID_RATE) as an adjustment above MAX_ADJUSTMENT is. None (back to the
+    global rate) sets no amount. A rate already in effect is never checked: it
+    may have been set before the limit.
+    """
+    if amount is not None and amount > MAX_RATE:
+        raise EarningsError(INVALID_RATE, f'{ClassType(class_type).label}: A rate can be at most {_inr(MAX_RATE)}.',
+                            field=field)
+    return amount
+
+
+def _rates(raw, field, *, every_type, allow_global, limit):
     """
     ``raw`` ({class type: amount}) as {ClassType: Decimal or None}: every type
-    when ``every_type``; None (back to the global rate) only when ``allow_global``.
+    when ``every_type``; None (back to the global rate) only when ``allow_global``;
+    each within MAX_RATE when ``limit`` -- else the caller checks the rates it
+    changes, and only those.
     """
     if not isinstance(raw, dict):
         raise EarningsError(INVALID_RATE, 'Give the rates by class type.', field=field)
@@ -171,7 +187,9 @@ def _rates(raw, field, *, every_type, allow_global):
         if value is None and allow_global:
             cleaned[ClassType(class_type)] = None
         else:
-            cleaned[ClassType(class_type)] = _rate(value, class_type, f'{field}.{class_type}')
+            name = f'{field}.{class_type}'
+            amount = _rate(value, class_type, name)
+            cleaned[ClassType(class_type)] = _within_limit(class_type, amount, name) if limit else amount
     return cleaned
 
 
@@ -200,7 +218,8 @@ def start_pricing(actor, data, request=None):
     if data.get('confirm') is not True:
         raise EarningsError(NOT_CONFIRMED, 'Confirm the initial rates: pricing starts once and cannot be undone.',
                             field='confirm')
-    overall = _rates(data.get('global'), 'global', every_type=True, allow_global=False)
+    # Every initial rate is newly set: each within MAX_RATE.
+    overall = _rates(data.get('global'), 'global', every_type=True, allow_global=False, limit=True)
     raw_tutors = data.get('tutors') or []
     if not isinstance(raw_tutors, list):
         raise EarningsError(INVALID_RATE, 'Give the tutor rates as a list.', field='tutors')
@@ -213,7 +232,7 @@ def start_pricing(actor, data, request=None):
         if tutor.pk in seen:
             raise EarningsError(INVALID_RATE, f'{tutor.full_name or tutor.email} is listed twice.', field=f'tutors.{index}')
         seen.add(tutor.pk)
-        own = _rates(item.get('rates'), f'tutors.{index}.rates', every_type=False, allow_global=False)
+        own = _rates(item.get('rates'), f'tutors.{index}.rates', every_type=False, allow_global=False, limit=True)
         if own:
             tutors.append((tutor, own))
     why = text(data.get('reason'), 'reason', max_length=REASON_MAX_LENGTH, required=False, message='') or INITIAL_REASON
@@ -260,7 +279,7 @@ def set_global_rates(actor, data, request=None):
     now. Only once pricing has started; NO_CHANGE when nothing differs.
     Returns the new versions.
     """
-    rates = _rates(data.get('rates'), 'rates', every_type=False, allow_global=False)
+    rates = _rates(data.get('rates'), 'rates', every_type=False, allow_global=False, limit=False)
     why = clean_reason(data.get('reason'))
     with transaction.atomic():
         lock_named('rates')
@@ -272,6 +291,8 @@ def set_global_rates(actor, data, request=None):
             current, _source = book.resolve(None, class_type, now)
             if current is not None and current.amount == amount:
                 continue
+            # Only a rate that changes is held to MAX_RATE: one in effect above it, sent unchanged, is left as it is.
+            _within_limit(class_type, amount, f'rates.{class_type}')
             changed.append(EarningsRate(class_type=class_type, amount=amount, effective_from=now, reason=why,
                                         created_by=actor, created_at=now))
         if not changed:
@@ -303,7 +324,7 @@ def set_tutor_rates(actor, tutor, data, request=None):
     version of each that differs, in effect from now. Only once pricing has
     started; NO_CHANGE when nothing differs. Returns the new versions.
     """
-    rates = _rates(data.get('rates'), 'rates', every_type=False, allow_global=True)
+    rates = _rates(data.get('rates'), 'rates', every_type=False, allow_global=True, limit=False)
     why = clean_reason(data.get('reason'))
     with transaction.atomic():
         lock_named('rates')
@@ -315,6 +336,9 @@ def set_tutor_rates(actor, tutor, data, request=None):
             own = book.own(tutor.pk, class_type, now)
             if (own.amount if own is not None else None) == amount:
                 continue
+            # Only a rate of their own that changes is held to MAX_RATE: taking a global rate above it as their own is a
+            # change; their own rate above it, sent unchanged, is left as it is.
+            _within_limit(class_type, amount, f'rates.{class_type}')
             changed.append(EarningsRate(class_type=class_type, tutor=tutor, amount=amount, effective_from=now,
                                         reason=why, created_by=actor, created_at=now))
         if not changed:

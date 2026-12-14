@@ -4,11 +4,24 @@ the bookings it replaced, the ones that replaced it, and where the
 acknowledgement of the bookings before it stands -- so that only one goes per
 chain (communications.planner, communications.rendering).
 """
-from django.db.models import TextChoices
+from time import monotonic
+
+from django.db.models import Exists, OuterRef, Prefetch, TextChoices, prefetch_related_objects
 
 from bookings.models import DiagnosticBooking
 
-from .models import HANDED_OVER_STATUSES, OUTCOME_UNKNOWN, Message, MessageStatus, Step
+from .models import (
+    HANDED_OVER_STATUSES,
+    LATE_RESULT_PREFIX,
+    NO_OUTCOME,
+    OUTCOME_UNKNOWN,
+    AttemptOutcome,
+    Message,
+    MessageAttempt,
+    MessageStatus,
+    MessageStatusEvent,
+    Step,
+)
 
 
 class EarlierAcknowledgement(TextChoices):
@@ -24,11 +37,21 @@ class EarlierAcknowledgement(TextChoices):
     NOT_ACCEPTED = 'NOT_ACCEPTED', 'Not accepted for any earlier booking'
 
 
-def earlier_bookings(booking):
+class AcknowledgementScanExpired(Exception):
+    """The recovery pass ran out of time to establish the earlier outcome."""
+
+
+def _check_scan_time(deadline):
+    if deadline is not None and monotonic() >= deadline:
+        raise AcknowledgementScanExpired
+
+
+def earlier_bookings(booking, *, deadline=None):
     """The ids of the bookings ``booking`` replaced, the nearest first."""
     model = type(booking)
     ids, pk = [], booking.rescheduled_from_id
     while pk is not None and pk not in ids and pk != booking.pk:
+        _check_scan_time(deadline)
         ids.append(pk)
         pk = model.objects.filter(pk=pk).values_list('rescheduled_from_id', flat=True).first()
     return ids
@@ -46,17 +69,60 @@ def later_bookings(booking):
         current = following
 
 
-def earlier_acknowledgement(booking):
+def earlier_acknowledgement(booking, *, deadline=None):
     """Where the acknowledgement of the bookings ``booking`` replaced stands (an EarlierAcknowledgement)."""
-    earlier = earlier_bookings(booking)
+    earlier = earlier_bookings(booking, deadline=deadline)
     if not earlier:
         return EarlierAcknowledgement.NONE
     field = 'diagnostic_booking' if isinstance(booking, DiagnosticBooking) else 'demo_booking'
-    acks = Message.objects.filter(**{f'{field}__in': earlier}, template__step=Step.ACKNOWLEDGEMENT)
-    if acks.filter(status__in=HANDED_OVER_STATUSES).exists():
+    _check_scan_time(deadline)
+    events = MessageStatusEvent.objects.filter(message_id=OuterRef('pk'))
+    acks = list(Message.objects.filter(**{f'{field}__in': earlier}, template__step=Step.ACKNOWLEDGEMENT).annotate(
+        archived_receipt=Exists(events.filter(status__in=(MessageStatus.DELIVERED, MessageStatus.READ))),
+        archived_failure=Exists(events.filter(status=MessageStatus.FAILED, provider=OuterRef('provider'))),
+        archived_event=Exists(events),
+    ))
+    if any(ack.status in HANDED_OVER_STATUSES or ack.delivered_at or ack.read_at or ack.archived_receipt for ack in acks):
         return EarlierAcknowledgement.ACCEPTED
-    if acks.filter(claimed_at__isnull=False).exists():
+    if any(ack.claimed_at is not None for ack in acks):
         return EarlierAcknowledgement.IN_FLIGHT
-    if acks.filter(status=MessageStatus.FAILED, failure_code=OUTCOME_UNKNOWN).exists():
+    _check_scan_time(deadline)
+    prefetch_related_objects(acks, Prefetch('attempts', queryset=MessageAttempt.objects.order_by('number')))
+    if any(_acknowledgement_uncertain(ack) for ack in acks):
         return EarlierAcknowledgement.UNKNOWN
     return EarlierAcknowledgement.NOT_ACCEPTED
+
+
+def _late_outcome(ack, recovery, result):
+    """Recognize the result of the recovered claim, never a separate later attempt."""
+    return (
+        recovery.error_code == NO_OUTCOME and result is not None
+        and result.number == recovery.number + 1 and result.provider == recovery.provider == ack.provider
+        and result.started_at == recovery.started_at
+        and result.error_message.startswith(LATE_RESULT_PREFIX)
+        and (
+            (result.outcome == AttemptOutcome.ACCEPTED and ack.provider_message_id
+             and result.provider_message_id == ack.provider_message_id)
+            or (result.outcome == AttemptOutcome.FAILED and not result.provider_message_id)
+        )
+    )
+
+
+def _acknowledgement_uncertain(ack):
+    attempts = list(ack.attempts.all())
+    last_recovery_settled = False
+    for index, attempt in enumerate(attempts):
+        if attempt.outcome != AttemptOutcome.UNKNOWN:
+            continue
+        next_attempt = attempts[index + 1] if index + 1 < len(attempts) else None
+        if not _late_outcome(ack, attempt, next_attempt):
+            return True
+        last_recovery_settled = next_attempt is attempts[-1]
+    if ack.failure_code == OUTCOME_UNKNOWN and not last_recovery_settled:
+        return True
+    accepted = [attempt for attempt in attempts if attempt.outcome == AttemptOutcome.ACCEPTED]
+    if ack.is_delivery_failure and ack.archived_failure:
+        # An archived failure only settles the accepted send identified by this row.
+        return any(attempt.provider_message_id != ack.provider_message_id or attempt.provider != ack.provider
+                   for attempt in accepted)
+    return bool(ack.has_handoff_evidence or ack.archived_event or accepted)

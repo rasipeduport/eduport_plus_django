@@ -7,6 +7,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
+from .autopay_models import AutopayInstallment
 from .payment_models import Payment, PaymentStatus, Sale, StripeEvent
 from .payments import accessible_lead, audit, refusal, stripe_configured, succeed
 
@@ -185,7 +186,8 @@ def process_event(event, source='WEBHOOK'):
         process_autopay_event(event, record)
     elif event_type == 'payment_method.detached':
         from .autopay_models import AutopayAgreement
-        for agreement in AutopayAgreement.objects.filter(stripe_payment_method_id=obj.get('id'), livemode=settings.STRIPE_LIVE_MODE):
+        for agreement in AutopayAgreement.objects.filter(stripe_payment_method_id=obj.get('id'), livemode=settings.STRIPE_LIVE_MODE,
+                                                         cancelled_at__isnull=True):
             agreement.setup_status, agreement.status = 'INCOMPLETE', 'SETUP_INCOMPLETE'
             agreement.setup_message = 'The saved payment method was detached. Admin follow-up is required.'
             agreement.save(update_fields=['setup_status', 'status', 'setup_message'])
@@ -225,12 +227,25 @@ def process_event(event, source='WEBHOOK'):
                     record.outcome = 'DUPLICATE'
                 elif Payment.objects.filter(stripe_payment_intent=obj['payment_intent']).exclude(pk=payment.pk).exists():
                     record.outcome, record.error = 'REJECTED', 'PaymentIntent was already credited.'
+                elif payment.emi_id and AutopayInstallment.objects.filter(pk=payment.emi_id, status='PAID').exists():
+                    # Add Payment's link for an EMI paid meanwhile on its Stripe invoice: never credited twice. It keeps
+                    # Stripe's PaymentIntent, so the money it holds can be traced and refunded (its charge follows from
+                    # the PaymentIntent's own event). An issue on the agreement until an administrator resolves it.
+                    payment.status, payment.failure_code = PaymentStatus.FAILED, 'EMI_ALREADY_PAID'
+                    payment.failure_message = 'This EMI was already paid. This payment was not credited; refund it in Stripe.'
+                    payment.stripe_payment_intent = obj['payment_intent']
+                    payment.save(update_fields=['status', 'failure_code', 'failure_message', 'stripe_payment_intent'])
+                    record.outcome, record.error = 'REJECTED', 'EMI already paid; Checkout payment not credited. Refund required.'
+                    emi = AutopayInstallment.objects.select_related('agreement').get(pk=payment.emi_id)
+                    review.paid_twice('LINK', emi.agreement, emi, obj, record)
                 else:
                     charge_id, payer = checkout_evidence(obj)
-                    succeed(payment, provider_id=obj['payment_intent'], charge_id=charge_id, payer=payer)
-                    # Verified success only: a missing parent email typed on Checkout is kept.
+                    # Verified success only: a missing parent email typed on Checkout is kept. Captured before the
+                    # payment credits its classes, so the enquiry (Lead) is locked before the Student, the order an
+                    # identity correction takes (student_accounts.correct_identity); one transaction either way.
                     from .student_accounts import capture_checkout_email
                     capture_checkout_email(sale, (obj.get('customer_details') or {}).get('email'), payment)
+                    succeed(payment, provider_id=obj['payment_intent'], charge_id=charge_id, payer=payer)
                     record.outcome = 'PROCESSED'
             elif payment.status != PaymentStatus.SUCCEEDED:
                 payment.status = PaymentStatus.EXPIRED if event_type.endswith('expired') else PaymentStatus.FAILED

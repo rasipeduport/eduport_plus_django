@@ -5,7 +5,9 @@ Demo and Diagnostic bookings, so the Admin Hub, the BDE Hub and the booking
 pages can be checked against a full calendar. It is for DEV only and refuses
 anything that looks like production. Its `--historical` mode seeds today or a
 recent past day, which the booking pages no longer offer; see
-[Historical mode](#historical-mode---historical).
+[Historical mode](#historical-mode---historical). A config that names a
+`batch` seeds a further, separate batch of fresh students from four
+countries; see [Batches](#batches-a-configs-batch).
 
 Code: `backend/bookings/dev_seed.py` (logic), `backend/bookings/dev_seed_data.py`
 (names and schools), `backend/bookings/management/commands/seed_dev_bookings.py`
@@ -326,6 +328,131 @@ It refuses production in exactly the same way as the normal mode. On top of
 that, `seed_historical()` checks the environment again itself, so even code
 that calls it directly, bypassing the command, cannot run it against
 production.
+
+## Batches (a config's `batch`)
+
+A batch is a further, separate set of test bookings beside the first seed's
+180. It never reuses or changes them, apart from teaching through the same six
+tutors. Name the batch in the config with `batch`, an id of 3 to 48 lowercase
+letters, digits and hyphens. Every lead the batch makes carries that id.
+
+### What a batch creates
+
+- **Its slots.** Only the **active** slot times of `slot_range`, both ends
+  included, for Demo and Diagnostic. Nothing is booked outside the range.
+- **Variable occupancy.** One to three bookings per slot, in a fixed
+  rotation along the day: Demo 1, 2, 3, 1, …; Diagnostic one step ahead,
+  2, 3, 1, 2, …. A slot never gets more than its capacity or more than there
+  are tutors.
+- **A different tutor for each booking in a slot.** The tutor that takes a
+  slot's first booking rotates from slot to slot, so the three tutors of each
+  type share the day.
+- **Fresh students and parents.** Booking N is Test Student N, Test Parent N
+  and Test School N, numbered in booking order: Demo slots first, then
+  Diagnostic.
+- **Four countries in turn.** Booking 1 is India, 2 the UAE, 3 Oman, 4
+  Bahrain, 5 India, and so on. Each booking takes its country's next
+  configured number. Country names, dial codes and time zones are the booking
+  pages' own:
+
+  | Country | Dial code | Time zone | National number |
+  |---|---|---|---|
+  | India | +91 | Asia/Kolkata | 10 digits, starting 6–9 |
+  | United Arab Emirates | +971 | Asia/Dubai | 9 digits, starting 5 |
+  | Oman | +968 | Asia/Muscat | 8 digits, starting 7 or 9 |
+  | Bahrain | +973 | Asia/Bahrain | 8 digits, starting 3, 63 or 66 |
+
+  Each booking's `display_time` is its slot in the student's own zone, as the
+  booking page sends it.
+- **Example.** From 09:30 to 19:30 with all eleven slots active, a batch makes
+  21 Demo and 23 Diagnostic bookings: 44 students, 11 per country.
+
+The same config and the same active schedule always give the same plan. The
+dry run prints it slot by slot.
+
+### How it books
+
+A batch books through the same path as the normal mode
+(`BookingRequestSerializer`, then `create_booking`, with the BDE's link
+token). It assigns tutors through the Hub's Assign endpoint, as the config's
+admin, by the real clock.
+
+With `--historical`, it books and assigns as of 12:00 noon IST on the day
+before the date, the same mechanism as
+[Historical mode](#historical-mode---historical). Use this once the date has
+come: the booking pages never offer today.
+
+A batch reuses the six tutors as they are. It creates none and never changes
+a Meet link. `meet_links` may be left out of the config; if given, it must
+match. The admin needs only `accounts.assign_booking_tutor`.
+
+### What stops a batch before it writes anything
+
+- A config without `target_date` or `slot_range`. A batch has no defaults.
+- A badly formatted number, or too few numbers for a country.
+- A configured number that belongs to **any** other lead. That includes the
+  first seed's students, another batch's "Test Student N", and a lead made by
+  hand with the same number and name. A batch only ever continues with leads
+  that carry its own id, and it marks each lead in the same transaction that
+  books it.
+- A planned slot that is closed, or without free seats for the bookings the
+  plan puts there.
+- One of the six tutors already teaching at a time the plan gives them.
+- Everything the normal mode refuses: production settings, WhatsApp sending
+  on, a date outside the booking window, a missing account or permission.
+
+After the run, it reads back every planned slot and checks that the batch's
+students hold no booking outside the plan. It also compares every column of
+the other seed data (the first seed's leads and their bookings, and the six
+tutors) before and after the run, and reports any difference.
+
+### Example config (3 December 2026)
+
+```json
+{
+  "batch": "dec-03-four-country",
+  "target_date": "2026-12-03",
+  "slot_range": {"from": "09:30", "to": "19:30"},
+  "expected_hub_host": "hub-dev.eduportplus.com",
+  "admin_email": "suhair@gmail.com",
+  "bde_email": "testbde@gmail.com",
+  "phone_numbers": {
+    "india": {"first": "<10-digit number>"},
+    "uae": {"first": "<9-digit number starting with 5>"},
+    "oman": {"first": "<8-digit number starting with 7 or 9>"},
+    "bahrain": {"first": "<8-digit number starting with 3>"}
+  }
+}
+```
+
+Use controlled test numbers for every country, as for the first seed. A
+country takes `{"first": …}` (that number and the ones after it) or
+`{"numbers": [...]}` (at least as many as the batch books there).
+
+### Running it, and checking the earlier data stays unchanged
+
+```sh
+python manage.py seed_dev_bookings --fingerprint > /tmp/before.txt     # read-only
+python manage.py seed_dev_bookings --config /tmp/dec-03.json            # dry run
+python manage.py seed_dev_bookings --config /tmp/dec-03.json --apply
+python manage.py seed_dev_bookings --fingerprint > /tmp/after.txt
+diff /tmp/before.txt /tmp/after.txt
+```
+
+Once the date has come, add `--historical` to the dry run and the apply.
+
+`--fingerprint` only reads. It prints one line per group of seed rows: the
+six tutors, each batch's leads, and each batch's bookings by type and date,
+each with a row count and a SHA-256 of every column. The `diff` must show
+only added lines, the new batch's. Every line for 29 November, 6 December,
+`leads [default]` and `tutors` must be byte-identical. Take the two
+fingerprints close together: anything that changes seed rows in the
+meantime also changes a line. That includes staff confirming a parent on a
+seeded booking, and a seeded tutor signing in (which updates their last
+login).
+
+Running a batch again creates nothing new, and an interrupted run carries on
+where it stopped.
 
 ## Tests
 

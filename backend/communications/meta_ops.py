@@ -10,7 +10,9 @@ operator runs one of those commands.
 """
 from dataclasses import dataclass
 
-from .models import MessageTemplate
+from bookings.models import BookingType
+
+from .models import AUTOMATED_MESSAGE_STEPS, MessageTemplate, template_key
 from .providers import meta_api, meta_templates
 
 OPS_TIMEOUT = 20
@@ -30,7 +32,7 @@ class MetaOpsError(Exception):
 @dataclass(frozen=True)
 class ExpectedTemplate:
     key: str
-    version: int
+    version: int | None
     # None -- with the reason in ``problems`` -- for a template whose Meta settings cannot be mapped.
     ref: object
     payload: dict
@@ -42,20 +44,24 @@ class ExpectedTemplate:
 
 
 def expected_templates():
-    """The template each message step needs approved: the latest version of every MessageTemplate, as it would be submitted."""
+    """The latest local version of each automated template, as it would be submitted to Meta."""
+    keys = sorted(template_key(kind, step) for kind in BookingType.values for step in AUTOMATED_MESSAGE_STEPS)
+    templates = MessageTemplate.objects.in_bulk(keys)
     found = []
-    for template in MessageTemplate.objects.order_by('key'):
-        version = template.current_version()
+    for key in keys:
+        template = templates.get(key)
+        version = template.current_version() if template else None
         if version is None:
+            found.append(ExpectedTemplate(key, None, None, None, ['No local template version. Apply migrations.']))
             continue
         try:
             built = meta_templates.submission(
-                template.key, version.version, version.body, (version.provider_refs or {}).get('meta'),
+                key, version.version, version.body, (version.provider_refs or {}).get('meta'),
             )
         except meta_templates.TemplateMappingError as exc:
-            found.append(ExpectedTemplate(template.key, version.version, None, None, [str(exc)]))
+            found.append(ExpectedTemplate(key, version.version, None, None, [str(exc)]))
             continue
-        found.append(ExpectedTemplate(template.key, version.version, built['ref'], built['payload'], built['problems']))
+        found.append(ExpectedTemplate(key, version.version, built['ref'], built['payload'], built['problems']))
     return found
 
 
@@ -73,8 +79,8 @@ def _call(method, path, config, **kwargs):
         raise MetaOpsError(f'The call to Meta failed: {exc}') from None
     error = meta_api.error_of(answer)
     if error is not None:
-        raise MetaOpsError(f'Meta refused the call (code {meta_api.error_code(error)}): '
-                           f'{meta_api.error_text(error, config)}')
+        code = meta_api.error_code(error) or meta_api.UNSPECIFIED_ERROR
+        raise MetaOpsError(f'Meta refused the call (code {code}).')
     if not 200 <= answer.status < 300 or not isinstance(answer.body, dict):
         raise MetaOpsError(f'Meta answered HTTP {answer.status} with nothing readable.')
     return answer
@@ -91,6 +97,8 @@ def held_templates(config=None):
     config = config or meta_api.MetaConfig.from_settings()
     if not config.waba_id:
         raise MetaOpsError('COMMUNICATIONS_META_WABA_ID is not set.')
+    if config.waba_problem():
+        raise MetaOpsError(config.waba_problem())
     found, after = {}, None
     for _page in range(TEMPLATE_PAGES):
         params = {'fields': TEMPLATE_FIELDS, 'limit': TEMPLATE_PAGE}
@@ -122,4 +130,6 @@ def submit(item, config=None):
     config = config or meta_api.MetaConfig.from_settings()
     if not config.waba_id:
         raise MetaOpsError('COMMUNICATIONS_META_WABA_ID is not set.')
+    if config.waba_problem():
+        raise MetaOpsError(config.waba_problem())
     return _call('POST', f'{config.waba_id}/message_templates', config, json=item.payload).body

@@ -100,12 +100,12 @@ duplicate the email, so none is used.
   student profile's **Finance** tab (see below). No new Sale or purchase is created. Tokens
   remain pre-enrollment only; a sale with an Autopay agreement is collected by
   its schedule only.
-- **Class credit is unchanged:** the first verified tuition payment enrolls the
-  student with the classes it paid for, and Autopay installments credit theirs.
-  A later one-time payment (a remaining balance) **records money only**: it is
-  shown as `classes_credited: false`, and the sale reports `class_quota` and
-  `classes_not_credited`. Paying the rest of the package never credits classes
-  by itself; how those classes are credited is a pending decision.
+- **Class credit (changed 2026-12-03, see [Class quota](class-quota.md)):** the
+  first verified tuition payment enrolls the student with the classes it paid
+  for, and every later verified tuition payment (a remaining balance, an Autopay
+  installment) credits exactly its own classes, once. Payments recorded money
+  only before that change keep `classes_credited: false` and are reported as
+  `classes_not_credited` until a separately approved reconciliation.
 - More than the outstanding classes or amount is refused. Only one pending link
   per sale can exist (database constraint), and links are created under the
   sale lock, so concurrent requests cannot collect twice.
@@ -135,8 +135,9 @@ profile's **Finance** tab. BDEs hold no permission for it.
   with an outstanding balance (`EARLIER_BALANCE_OUTSTANDING`) or a running
   Autopay (`EARLIER_AUTOPAY_ACTIVE`), and a student without an account
   (`NO_STUDENT_ACCOUNT`, e.g. sheet-managed).
-- Its payments **record money only** (`classes_not_credited`): no existing rule
-  credits an additional purchase's classes.
+- Each verified payment credits its own classes, once, as every tuition payment
+  does ([Class quota](class-quota.md)). Payments made before 2026-12-03 were
+  recorded money only and stay in `classes_not_credited` until reconciled.
 
 ## Checkout experience and field restrictions
 
@@ -223,7 +224,7 @@ the sale has one) → sale → payment. Students are never matched by email or p
 
 | Event | Mapped by | Effect |
 | --- | --- | --- |
-| `checkout.session.completed`, `.async_payment_succeeded` | Session ID → Payment; checks Customer, amount, AED, `client_reference_id`, metadata, account | Payment received (+ charge, payer snapshot, missing parent email saved); first tuition enrolls with its classes; a later one-time payment records money only. Unknown Session → review (`PAYMENT_LINK_PAYMENT` / `UNMATCHED_CHECKOUT`). Mismatch → 400 + review (`INCONSISTENT`). |
+| `checkout.session.completed`, `.async_payment_succeeded` | Session ID → Payment; checks Customer, amount, AED, `client_reference_id`, metadata, account | Payment received (+ charge, payer snapshot, missing parent email saved); first tuition enrolls with its classes; every later one credits its own classes once. Unknown Session → review (`PAYMENT_LINK_PAYMENT` / `UNMATCHED_CHECKOUT`). Mismatch → 400 + review (`INCONSISTENT`). |
 | `checkout.session.expired`, `.async_payment_failed` | Session ID | Pending payment → expired / failed. Never downgrades a received payment. |
 | `payment_intent.payment_failed` | `metadata.payment_id` + Customer | Records the decline on the still-payable link (status unchanged). |
 | `payment_intent.succeeded` | `metadata.payment_id` + Customer | Fills the charge ID once. |
@@ -264,9 +265,8 @@ and shows Autopay agreements in brief.
   (`payments.check_receipt`, `store_proof`). Complete Payment purchases are
   collected whole; one pending link per sale; a purchase with an Autopay
   agreement is collected by its schedule only (`AUTOPAY_EXISTS`).
-- **Class credit is unchanged:** every payment collected here records money
-  only (`classes_credited: false`); enrollment credited the initial tuition and
-  Autopay installments credit their own.
+- **Class credit:** every verified payment collected here credits its own
+  classes, once ([Class quota](class-quota.md)).
 - Requests are idempotent on `request_id`, made under the sale lock, and settled
   once by `payments.succeed`.
 
@@ -338,8 +338,9 @@ purchases exist.
 
 ## Known limitations
 
-- Payments collected after enrollment (remaining balances and additional
-  purchases) record money only: no class-credit rule exists for them yet. Autopay, purchases while an earlier sale has an
+- Payments collected after enrollment before 2026-12-03 (remaining balances and
+  additional purchases) were recorded money only; `report_uncredited_payments`
+  lists them for a separately approved reconciliation. Autopay, purchases while an earlier sale has an
   outstanding balance or a running Autopay, and sheet-managed students
   (no account) are refused with explicit codes until decided.
 - A parent email typed on Checkout is kept only after a verified payment and

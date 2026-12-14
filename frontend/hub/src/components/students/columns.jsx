@@ -5,10 +5,10 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { PERMISSIONS, can } from '@/lib/access';
 import { formatDate, getInitials } from '@/lib/utils';
 import { ActionCell } from './action-cell';
+import { statusColumn } from './status-column';
 
 function RemarksCell({ remarks }) {
   const [open, setOpen] = useState(false);
@@ -34,34 +34,6 @@ function RemarksCell({ remarks }) {
       </Dialog>
     </div>
   );
-}
-
-function StatusBadge({ status, note }) {
-  const badge =
-    status === 'active' ? (
-      <Badge variant="success">Active</Badge>
-    ) : status === 'inactive' ? (
-      <Badge variant="warning">Inactive</Badge>
-    ) : (
-      <Badge variant="secondary">Expired</Badge>
-    );
-
-  if (status !== 'active' && note) {
-    return (
-      <TooltipProvider>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <span className="cursor-help">{badge}</span>
-          </TooltipTrigger>
-          <TooltipContent>
-            <p className="max-w-xs">{note}</p>
-          </TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
-    );
-  }
-
-  return badge;
 }
 
 const admissionDateFormatter = new Intl.DateTimeFormat('en-GB', {
@@ -140,11 +112,7 @@ export function createColumns(user, onChanged) {
         return agreement ? <div className="space-y-1 text-xs"><Badge variant={agreement.setup_status === 'READY' && !agreement.attention_status ? 'success' : 'warning'}>{(agreement.attention_status || agreement.status).replaceAll('_', ' ')}</Badge><p>{agreement.creator} · {agreement.creator_role}</p>{agreement.collection_engine === 'STRIPE_BILLING' ? <p>Stripe Billing · {agreement.stripe_subscription_status || agreement.billing_status.replaceAll('_', ' ')}</p> : null}<p>{agreement.next_collection_at ? new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeZone: agreement.billing_timezone }).format(new Date(agreement.next_collection_at)) : 'No future collection'}</p></div> : '—';
       },
     }] : []),
-    {
-      accessorKey: 'status',
-      header: 'Status',
-      cell: ({ row }) => <StatusBadge status={row.original.status ?? 'active'} note={row.original.status_note} />,
-    },
+    statusColumn,
     {
       accessorKey: 'mobile_number',
       header: 'Mobile',

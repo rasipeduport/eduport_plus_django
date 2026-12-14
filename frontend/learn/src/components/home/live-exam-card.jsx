@@ -1,13 +1,20 @@
 import { Clock, GraduationCap, Link as LinkIcon, Video } from 'lucide-react';
 import { Card } from '../ui/card';
 import { Button } from '../ui/button';
-import { formatSessionDateTime } from '../../lib/formatting';
+import { formatSessionDateTime, formatTime } from '../../lib/formatting';
 import { useStudentZone } from '../student/student-context';
+import { examJoinAhead, examJoinable } from '../../lib/exam-status';
 import { examMeetLink, examMeetMissing } from '../../lib/meet-rooms';
+import { useNow } from '../../hooks/useNow';
 
-/** "Up next — your exam" hero (Learn LiveExamCard): the exam joins the Meet room of the mentor it is assigned to. */
+/**
+ * "Up next — your exam" hero (Learn LiveExamCard): the exam joins the Meet room of the mentor it is assigned to,
+ * from `start_opens_at` (5 minutes before it, by the server's rule) until its scheduled end; before that the card
+ * says when Join opens.
+ */
 export function LiveExamCard({ exam }) {
   const zone = useStudentZone();
+  const now = useNow();
   const meetLink = examMeetLink(exam);
   const { dateLabel, timeLabel } = formatSessionDateTime(exam.start_time, exam.end_time, zone);
   return (
@@ -56,9 +63,14 @@ export function LiveExamCard({ exam }) {
           </div>
         )}
 
-        <Button variant="primary" size="lg" fullWidth icon={<Video className="h-5 w-5" />} disabled={!meetLink} onClick={() => meetLink && window.open(meetLink, '_blank')}>
-          Join Exam
-        </Button>
+        {examJoinable(exam, now) && (
+          <Button variant="primary" size="lg" fullWidth icon={<Video className="h-5 w-5" />} disabled={!meetLink} onClick={() => meetLink && window.open(meetLink, '_blank')}>
+            Join Exam
+          </Button>
+        )}
+        {examJoinAhead(exam, now) && (
+          <p className="text-text-muted text-center text-sm">Join opens at {formatTime(exam.start_opens_at, zone)}.</p>
+        )}
       </div>
     </Card>
   );

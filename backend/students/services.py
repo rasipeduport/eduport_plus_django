@@ -20,8 +20,8 @@ from django.utils import timezone
 from core.querysets import EXAM_VIEW_PERMISSIONS, scope_exams
 from sessions.models import Session, SessionStatusChoices
 from sessions.lifecycle import ClassState
-from sessions.services import apply_content_filter, calculate_credits_used, state_q
-from students.models import StatusChoices
+from sessions.services import apply_content_filter, calculate_credits_used, historical_attended_hours, state_q
+from students.models import CURRENT_STATUSES
 
 
 # Without accounts.view_full_student_record (tutors) a student row carries no
@@ -75,7 +75,11 @@ def serialize_student(student):
     learning_plan = None
     autopay_summary = None
     additional_hours = None
+    historical_hours = None
     if student.quota_source == 'PAYMENTS':
+        # Hours a prefilled student attended before their classes were kept here (students.StudentOpeningBalance):
+        # used quota with no session rows, so the Hub's booking drawer adds them to the classes it lists.
+        historical_hours = historical_attended_hours(student) or None
         # Hours an administrator added on top of the plans (sales.additional_hours): already in
         # total_class_quota, some perhaps still to be paid for. Absent when there are none.
         from sales.additional_hours import quota_summary
@@ -96,15 +100,13 @@ def serialize_student(student):
             agreement = AutopayAgreement.objects.select_related('created_by').filter(purchase=purchase).first()
             if agreement:
                 from sales.payments import received
+                from sales.autopay import attention_status as autopay_attention
                 future = agreement.installments.filter(position__gt=0).exclude(status='PAID')
                 if agreement.collection_engine == 'STRIPE_BILLING':
                     future = future.filter(due_at__gt=timezone.now())
-                next_row = future.first()
-                attention = agreement.installments.filter(status__in=[
-                    'FAILED', 'REQUIRES_CUSTOMER_ACTION', 'REQUIRES_RECONCILIATION', 'UNKNOWN', 'VOID', 'UNCOLLECTIBLE']).first()
-                attention_status = attention.status if attention else None
-                if agreement.collection_engine == 'STRIPE_BILLING' and agreement.billing_status in ('REQUIRES_REVIEW', 'ERROR', 'UNKNOWN'):
-                    attention_status = agreement.billing_status
+                # A cancelled AutoPay collects nothing more; what is left is paid by hand.
+                next_row = None if agreement.cancelled_at else future.first()
+                attention_status = autopay_attention(agreement, agreement.installments.values_list('status', flat=True))
                 autopay_summary = {'id': str(agreement.pk), 'status': agreement.status, 'setup_status': agreement.setup_status,
                     'billing_timezone': agreement.billing_timezone, 'next_collection_at': next_row.due_at.isoformat() if next_row else None,
                     'remaining_amount': plain(purchase.amount - received(purchase.sale)['amount']),
@@ -116,6 +118,7 @@ def serialize_student(student):
         **({'learning_plan': learning_plan} if learning_plan else {}),
         **({'autopay': autopay_summary} if autopay_summary else {}),
         **({'additional_hours': additional_hours} if additional_hours else {}),
+        **({'historical_attended_hours': _round1(historical_hours)} if historical_hours else {}),
         "id": str(student.id),
         "student_code": student.student_code,
         "full_name": student.full_name,
@@ -133,6 +136,9 @@ def serialize_student(student):
         "remarks_for_mentor": student.remarks_for_mentor or "",
         "status": student.status.lower(),
         "status_note": student.status_note or "",
+        # What Reactivate or Restore would return an Inactive or Expired student
+        # to (students.lifecycle): 'pending' or 'activated'; None otherwise.
+        "restores_to": _restores_to(student),
         # Raw value: the scheduling sheet tells "unset" (offer the IST
         # default, say it is unset) apart from an explicit choice.
         "timezone": student.timezone,
@@ -143,6 +149,12 @@ def serialize_student(student):
         "mentor_profile": _profile_brief(student.mentor),
         "tutor_profile": _profile_brief(student.tutor),
     }
+
+
+def _restores_to(student):
+    from students.lifecycle import restore_target
+    from students.models import BLOCKED_STATUSES
+    return restore_target(student).lower() if student.status in BLOCKED_STATUSES else None
 
 
 def redact_student(data, user, request=None):
@@ -163,9 +175,8 @@ def redact_student(data, user, request=None):
     return data
 
 
-# The students the Hub's Enrolled Students list shows as current: every one but
-# the expired, who are listed apart in a section of their own.
-CURRENT_STATUSES = (StatusChoices.ACTIVE, StatusChoices.INACTIVE)
+# CURRENT_STATUSES (students.models): the students still enrolled -- Pending,
+# Activated or Inactive; the Expired are the archive.
 
 
 def pending_assignment(students):
@@ -212,13 +223,30 @@ def _session_stats(student):
 def _quota_stats(student):
     purchased = float(student.total_class_quota or 0)
     used = calculate_credits_used(student)
+    historical = historical_attended_hours(student)
     return {
         "purchased": student.total_class_quota or 0,
+        # Includes a prefilled student's historical hours (students.StudentOpeningBalance).
         "used_hours": _round1(used),
         # Can go negative only if a quota was lowered after booking; the UI
         # shows the overdraft rather than clamping it away.
         "remaining_hours": _round1(purchased - used),
+        **({"historical_attended_hours": _round1(historical)} if historical else {}),
     }
+
+
+def _hours_number(value):
+    """Hours as JSON shows them: 3 for a whole number, 61.5 otherwise."""
+    value = _round1(value)
+    return int(value) if value.is_integer() else value
+
+
+def historical_hours(student):
+    """
+    The hours a prefilled student attended before Eduport Plus (students.StudentOpeningBalance), as JSON shows
+    hours, or 0. They are always reported on their own, beside the classes attended in Eduport Plus.
+    """
+    return _hours_number(historical_attended_hours(student))
 
 
 def quota_stats(student):
@@ -284,7 +312,7 @@ def _homework_stats(student):
     # Homework rows only ever exist for this student's own sessions, so the
     # mentor/tutor scoping that core.querysets applies to the list endpoint is
     # already satisfied by the student filter.
-    return Homework.objects.filter(student=student).aggregate(
+    return Homework.objects.filter(student=student).exclude(status=HomeworkStatusChoices.WITHDRAWN).aggregate(
         total=Count('id'),
         assigned=Count('id', filter=Q(status=HomeworkStatusChoices.ASSIGNED)),
         submitted=Count('id', filter=Q(status=HomeworkStatusChoices.SUBMITTED)),
@@ -323,8 +351,9 @@ def profile_highlights(student, user, request=None):
     base = Session.objects.filter(student=student).select_related(
         'student', 'student__profile', 'tutor', 'homework'
     ).prefetch_related('files')
+    # A class its tutor has completed is no longer next, though it holds its booked time until attended.
     next_session = base.filter(
-        status=SessionStatusChoices.SCHEDULED, end_time__gt=now
+        status=SessionStatusChoices.SCHEDULED, end_time__gt=now, completed_at__isnull=True
     ).order_by('start_time').first()
     last_session = base.filter(
         status=SessionStatusChoices.ATTENDED

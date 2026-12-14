@@ -200,6 +200,10 @@ CATALOGUE = {
     'accounts.manage_additional_hours': _entry('Add and manage additional hours', 'Sales', ADMIN_ONLY),
     'accounts.collect_additional_hours_payments': _entry('Record additional hours payments for their students', 'Sales',
                                                          MENTOR_AND_ADMIN),
+    # The student account lifecycle (students.lifecycle), accounts.0035: only
+    # administrators activate, inactivate, expire, reactivate and restore a
+    # student's account. Mentors keep changing a student's details, not this.
+    'accounts.change_student_status': _entry("Change a student's account status", 'Students', ADMIN_ONLY),
 }
 
 

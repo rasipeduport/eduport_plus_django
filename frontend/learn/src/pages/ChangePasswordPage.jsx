@@ -12,7 +12,9 @@ export default function ChangePasswordPage() {
   useEffect(() => {
     let mounted = true;
     api.get('/api/auth/me/').then(({ data }) => {
-      if (!data.must_change_password) window.location.replace('/dashboard');
+      // A paused or archived account cannot use Learn, new password or not.
+      if (data.access_ended) window.location.replace('/access-ended');
+      else if (!data.must_change_password) window.location.replace('/dashboard');
       else if (mounted) setReady(true);
     }).catch(() => window.location.replace('/login'));
     return () => { mounted = false; };

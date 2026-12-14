@@ -109,10 +109,12 @@ def enrolled_refusal():
 
 
 def same_collection(existing, sale, actor, data):
-    """Whether a retried request ID repeats ``existing`` exactly; anything else is an idempotency conflict."""
+    """Whether a retried request ID repeats ``existing`` exactly; anything else is an idempotency conflict.
+    An EMI's Add Payment (``installment_id``) repeats only that EMI's payment."""
     direct = data['method'] != PaymentMethod.STRIPE
+    emi = data.get('installment_id')
     return (existing.sale_id == sale.pk and existing.recorded_by_id == actor.pk and existing.method == data['method']
-            and existing.classes == data['classes']
+            and (existing.emi_id == emi if emi else existing.emi_id is None and existing.classes == data['classes'])
             and all(getattr(existing, key) == data[key] for key in ('purpose', 'collection_mode') if key in data)
             and (not direct or (existing.amount == data.get('amount')
                                 and existing.payment_date == data.get('payment_date', existing.payment_date)
@@ -336,25 +338,32 @@ def preview_collection(actor, enquiry_id, data, request=None):
             'remaining_amount': plain(amount - paid['amount'] - due), 'remaining_classes': plain(classes - paid['classes'] - selected)}
 
 
-def classes_credited(payment, installment=None):
-    """Whether the existing rules credited this payment's classes: enrollment credits
-    the tuition received up to then, and Autopay installments credit their own."""
-    if payment.purpose != 'TUITION' or payment.status != PaymentStatus.SUCCEEDED:
-        return False
-    if installment is not None and installment.position > 0:
-        return True
-    sale = payment.sale
-    return bool(sale.kind != 'ADDITIONAL' and sale.enrolled_at and payment.verified_at and payment.verified_at <= sale.enrolled_at)
+def classes_credited(payment):
+    """Whether ``payment`` added its classes to the student's quota: verified tuition with its class-credit row
+    (sales.class_credits). Every verified tuition payment credits; only ones recorded money only before that rule did not."""
+    from .class_credits import is_credited
+    return payment.purpose == 'TUITION' and payment.status == PaymentStatus.SUCCEEDED and is_credited(payment)
 
 
 def payment_data(payment):
+    from . import review
     from .autopay_models import AutopayInstallment
     from .refunds import payment_extras
     installment = AutopayInstallment.objects.filter(payment=payment).first()
+    # A Stripe link payment Django refused (its EMI was already paid): its issue on the agreement, open until resolved.
+    issue = review.object_issue(payment.stripe_checkout_id) if payment.status == PaymentStatus.FAILED else None
     latest = installment.attempts.order_by('-number').first() if installment and installment.position == 0 else None
+    # A payment imported into a prefilled student's history, with the source row behind it (sales.ImportedPaymentRecord).
+    imported = getattr(payment, 'imported_record', None) if payment.method == PaymentMethod.IMPORTED else None
+    if installment and installment.position > 0:
+        method_label = 'Stripe · Autopay'
+    elif imported is not None:
+        method_label = f'Imported record · {imported.original_payment_type}'
+    else:
+        method_label = payment.get_method_display()
     return {
         'id': str(payment.pk), 'purpose': payment.purpose, 'method': payment.method,
-        'method_label': 'Stripe · Autopay' if installment and installment.position > 0 else payment.get_method_display(), 'collection_mode': payment.collection_mode,
+        'method_label': method_label, 'collection_mode': payment.collection_mode,
         'amount': plain(payment.amount), 'currency': payment.currency, 'classes': plain(payment.classes),
         'status': payment.status, 'payment_date': payment.payment_date.isoformat(),
         'transaction_reference': payment.transaction_reference, 'received_confirmed': payment.received_confirmed,
@@ -364,16 +373,24 @@ def payment_data(payment):
         'stripe_customer_id': payment.stripe_customer_id or None,
         'stripe_checkout_id': latest.stripe_checkout_id if latest else payment.stripe_checkout_id,
         'payment_url': latest.checkout_url if latest else payment.payment_url or None,
-        'collection_source': 'AUTOPAY' if installment and installment.position > 0 else 'INITIAL_AUTOPAY' if installment else 'INITIAL',
+        'collection_source': ('AUTOPAY' if installment and installment.position > 0 else 'INITIAL_AUTOPAY' if installment
+                              else 'IMPORTED' if imported is not None else 'INITIAL'),
         'stripe_payment_intent': payment.stripe_payment_intent,
         'stripe_charge_id': payment.stripe_charge_id or None,
         'stripe_invoice_id': installment.stripe_invoice_id if installment else None,
         'stripe_invoice_status': installment.stripe_invoice_status if installment else None,
         'failure_code': payment.failure_code or None, 'failure_message': payment.failure_message or None,
         'payer': payment.payer_details or None,
-        'classes_credited': classes_credited(payment, installment),
+        # Add Payment on a converted AutoPay: the EMI this payment collects.
+        'emi': {'id': str(payment.emi_id), 'position': payment.emi.position} if payment.emi_id else None,
+        'classes_credited': classes_credited(payment),
+        **({'imported': {'source': imported.get_source_display(), 'source_file': imported.source_file,
+                         'sheet_row': imported.sheet_row, 'sales_type': imported.cells.get('Sales Type', '').strip(),
+                         'original_payment_type': imported.original_payment_type,
+                         'evidence_url': imported.evidence_url or None, 'flags': imported.flags}} if imported is not None else {}),
         'verified_at': payment.verified_at.isoformat() if payment.verified_at else None,
         **payment_extras(payment),
+        **({'issue': issue} if issue else {}),
     }
 
 
@@ -407,7 +424,7 @@ def sale_data(actor, enquiry_id, request=None):
             except SalesError:
                 can_collect = False
     from .ledger_models import Refund
-    from . import student_accounts
+    from . import billing, student_accounts
     refunded = Refund.objects.filter(payment__sale=sale, status__in=['succeeded', 'pending', 'requires_action']).aggregate(
         n=Sum('amount'))['n'] if sale else None
     refunded = refunded or ZERO
@@ -416,7 +433,7 @@ def sale_data(actor, enquiry_id, request=None):
     from .autopay_models import AutopayInstallment
     installments = {row.payment_id: row for row in AutopayInstallment.objects.filter(payment__in=payments_shown)}
     not_credited = sum((row.classes for row in payments_shown if row.purpose == 'TUITION' and row.status == PaymentStatus.SUCCEEDED
-                        and not classes_credited(row, installments.get(row.pk))), ZERO)
+                        and not classes_credited(row)), ZERO)
     return {
         'enquiry_id': str(lead.pk), 'quote': quotes.quote_data(quote) if quote else None,
         'sale': {
@@ -450,8 +467,7 @@ def sale_data(actor, enquiry_id, request=None):
             include_actions=has_app_permission(actor, 'accounts.view_all_students', request)) if purchase else None,
         'billing_timezone': settings.SALES_BILLING_TIMEZONE, 'autopay_configured': autopay.configured(),
         'can_collect': can_collect,
-        'can_cancel_autopay': bool(agreement) and agreement.status not in ('COMPLETED', 'CANCELLED')
-                              and student_accounts.is_admin(actor, request),
+        'can_cancel_autopay': billing.can_cancel(actor, agreement, request),
         'account': student_accounts.account_data(account, actor, request),
         # Before a sale starts: existing families sharing this parent's phone or
         # email. Suggestions only; the BDE decides and the choice is recorded.
@@ -467,10 +483,11 @@ def stripe_configured():
     return settings.STRIPE_SECRET_KEY.startswith(prefix) and bool(settings.STRIPE_WEBHOOK_SECRET)
 
 
-def audit(action, sale, actor, request=None, **context):
+def audit(action, sale, actor, request=None, changes=None, **context):
     log_activity(action=action, entity_type='sale', entity_id=sale.pk if sale else context.get('enquiry'),
                  entity_label=sale.reservation_reference or str(sale.pk) if sale else 'Quote replacement',
-                 student=sale.student if sale and sale.student_id else None, context=context, actor=actor, request=request)
+                 student=sale.student if sale and sale.student_id else None, changes=changes, context=context,
+                 actor=actor, request=request)
 
 
 def collect(actor, enquiry_id, data, request=None):
@@ -573,23 +590,26 @@ def succeed(payment, actor=None, request=None, provider_id=None, charge_id='', p
         payment.payer_details = payer
     payment.save(update_fields=['status', 'verified_at', 'stripe_payment_intent', 'payment_date', 'stripe_charge_id', 'payer_details'])
     if payment.purpose == 'TUITION':
-        from .autopay_models import AutopayInstallment
-        # Existing class-credit rules only: an Autopay installment adds its classes,
-        # and the first verified tuition enrolls with the classes paid so far. A
-        # later one-time payment (a remaining balance) records money only; no rule
-        # credits its classes yet, so none are credited automatically.
-        if enrolled_before and AutopayInstallment.objects.filter(payment=payment, position__gt=0).exists():
-            from students.models import Student
-            student = Student.objects.select_for_update().get(pk=payment.sale.student_id)
-            if student.quota_source != 'PAYMENTS':
-                raise refusal('QUOTA_SOURCE_CONFLICT', 'This payment-managed student’s quota needs administrative review.', 409)
-            student.total_class_quota += payment.classes
-            student.save(update_fields=['total_class_quota'])
-        elif not enrolled_before:
+        # One rule for every student (sales.class_credits): the first verified tuition enrolls
+        # the student with its classes, and every later one -- a remaining balance, an AutoPay
+        # instalment or an additional purchase -- adds exactly its own classes to the quota, once.
+        if enrolled_before:
+            from . import class_credits
+            from .autopay_models import AutopayInstallment
+            from .credit_models import CreditSource
+            instalment = AutopayInstallment.objects.filter(payment=payment, position__gt=0).exists()
+            class_credits.credit(payment, CreditSource.AUTOPAY_INSTALLMENT if instalment else CreditSource.PAYMENT)
+        else:
             from .enrollment import enroll
             enroll(payment.sale, payment.purchase, actor or payment.recorded_by, request)
     from .autopay_models import AutopayInstallment
+    if payment.emi_id:
+        # Add Payment on a converted AutoPay: this payment settles its EMI (sales 0027 holds it to that EMI, once).
+        emi = AutopayInstallment.objects.select_for_update(of=('self',)).get(pk=payment.emi_id)
+        emi.status, emi.paid_at = 'PAID', payment.verified_at
+        emi.save(update_fields=['status', 'paid_at'])
     automatic = AutopayInstallment.objects.filter(payment=payment, position__gt=0).exists()
     audit('payment.received', payment.sale, None if automatic else actor or payment.recorded_by, request,
           payment=str(payment.pk), amount=plain(payment.amount), classes=plain(payment.classes),
-          collection_source='AUTOPAY' if automatic else 'BALANCE' if enrolled_before else 'INITIAL')
+          collection_source='AUTOPAY' if automatic else 'BALANCE' if enrolled_before else 'INITIAL',
+          **({'emi': str(payment.emi_id)} if payment.emi_id else {}))

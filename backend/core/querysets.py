@@ -13,10 +13,11 @@ the request so the permissions are read once per request.
 """
 from django.db.models import Q
 
-# The enrolment statuses under which a tutor still sees a student they tutor.
-# An expired student drops off the tutor's list and profile; a mentor keeps
-# them (follow-up, renewals).
-TUTORED_STATUSES = ('ACTIVE', 'INACTIVE')
+# The enrolment statuses under which a tutor still sees a student they tutor
+# (students.models.CURRENT_STATUSES): Pending, Activated and Inactive. An
+# expired student drops off the tutor's list and profile; a mentor keeps them
+# (follow-up, renewals).
+TUTORED_STATUSES = ('PENDING', 'ACTIVATED', 'INACTIVE')
 
 # module -> (the "view all" permission, ((narrower permission, the student's
 # field naming the caller), ...)). Exams are a mentor <-> student affair: no
@@ -78,7 +79,7 @@ def scope_students(qs, user, request=None, current_only=True):
     """
     Restrict a ``Student`` queryset to the students ``user`` may see: all of
     them, the ones they mentor, the ones they tutor. A tutor sees a student
-    only while ACTIVE or INACTIVE; ``current_only=False`` drops that rule (the
+    only while not EXPIRED; ``current_only=False`` drops that rule (the
     dashboard counts every student a tutor has).
     """
     tutored = {'status__in': TUTORED_STATUSES} if current_only else None

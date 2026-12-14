@@ -2,6 +2,21 @@ import { GraduationCap, Phone, User } from 'lucide-react';
 import { Card } from '../ui/card';
 import { Button } from '../ui/button';
 
+// wa.me needs the number with its country code, digits only. A number saved
+// with "+" or "00" keeps its own code; one saved without a code gets India's
+// 91 only when it is a valid 10-digit Indian mobile. Anything else: no link.
+function whatsappLink(phone) {
+  const raw = String(phone ?? '').trim();
+  const digits = raw.replace(/\D/g, '');
+  let number = null;
+  if (raw.startsWith('+')) number = digits; // +91 98765 43210, +971 50 123 4567
+  else if (digits.startsWith('00')) number = digits.slice(2); // 0091 98765 43210
+  else if (/^0?[6-9]\d{9}$/.test(digits)) number = `91${digits.slice(-10)}`; // 9876543210, 09876543210
+  else if (/^91[6-9]\d{9}$/.test(digits)) number = digits; // 919876543210
+  // A country code never starts with 0; 8 to 15 digits in all.
+  return number && /^[1-9]\d{7,14}$/.test(number) ? `https://wa.me/${number}` : null;
+}
+
 // Simple custom WhatsApp SVG icon
 function WhatsappIcon(props) {
   return (
@@ -45,7 +60,7 @@ export function MentorCard({ mentorName, mentorEmail, mentorPhone }) {
 
   const name = mentorName || mentorEmail;
   const phone = mentorPhone;
-  const waLink = phone ? `https://wa.me/${phone.replace(/\D/g, '')}` : null;
+  const waLink = whatsappLink(phone);
 
   return (
     <Card>

@@ -321,7 +321,7 @@ class StaffLifecycleTests(APITestCase):
         self.active_student = Student.objects.create(
             profile=self.student_user, student_code="LC001",
             full_name="Active Student", mentor=self.mentor, tutor=self.tutor,
-            status=StatusChoices.ACTIVE
+            status=StatusChoices.ACTIVATED
         )
         self.inactive_student = Student.objects.create(
             profile=self.student_user, student_code="LC002",

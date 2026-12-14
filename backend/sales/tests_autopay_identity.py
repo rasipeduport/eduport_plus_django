@@ -81,17 +81,22 @@ class AutopayIdentityTests(QuoteTestCase, APITestCase):
         self.assertEqual(self.cancel(agreement, gateway, reason='Parent asked to stop Autopay.').status_code, 403)
         self.client.force_authenticate(self.admin)
         self.assertEqual(self.cancel(agreement, gateway, reason='stop').json()['error'], 'REASON_REQUIRED')
-        gateway.v1.subscription_schedules.cancel.return_value = {'id': agreement.stripe_schedule_id, 'status': 'canceled'}
+        gateway.v1.invoices.list.return_value = billing_helpers.page([])
+
+        def stop(schedule_id, params):  # Cancelling the schedule cancels its subscription.
+            subscription['status'] = 'canceled'
+            return {'id': schedule_id, 'status': 'canceled'}
+        gateway.v1.subscription_schedules.cancel.side_effect = stop
         response = self.cancel(agreement, gateway, reason='Parent asked to stop Autopay after this term.', source='PARENT_REQUEST')
         self.assertEqual(response.status_code, 200, response.content)
         gateway.v1.subscription_schedules.cancel.assert_called_once_with(agreement.stripe_schedule_id, {'invoice_now': False, 'prorate': False})
         agreement.refresh_from_db()
         self.assertEqual((agreement.status, agreement.cancellation_source, agreement.cancelled_by), ('CANCELLED', 'PARENT_REQUEST', self.admin))
         self.assertEqual(response.json()['autopay']['cancellation_source'], 'PARENT_REQUEST')
-        self.assertEqual(list(agreement.installments.values_list('status', flat=True)), ['PAID', 'CANCELLED', 'CANCELLED', 'CANCELLED'])
+        # Every installment stays as agreed; the unpaid ones are now collected by hand.
+        self.assertEqual(list(agreement.installments.values_list('status', flat=True)), ['PAID', 'SCHEDULED', 'SCHEDULED', 'SCHEDULED'])
         self.assertEqual((Payment.objects.count(), Student.objects.get().total_class_quota), (1, D(2)))
         # Stripe then reports the stop: expected, so no review flag and no state change.
-        subscription['status'] = 'canceled'
         event = {'id': f'evt_{uuid.uuid4().hex}', 'livemode': False, 'type': 'customer.subscription.deleted', 'data': {'object': subscription}}
         with mock.patch('sales.stripe_gateway.client', return_value=gateway):
             self.assertEqual(self.webhook(event).status_code, 200)

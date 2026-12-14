@@ -22,11 +22,15 @@ from activity.models import ActivityLog
 from activity.utils import log_activity
 from core.permissions import HasAppPermission
 from core.students import (
+    access_ended_response_data,
+    account_access_block,
     get_account_students,
     get_usable_students,
     resolve_selected_student,
     EP_STUDENT_COOKIE,
 )
+from students.lifecycle import activate_on_first_sign_in
+from students.models import ELIGIBLE_STATUSES
 from .serializers import UserSerializer, StudentSerializer
 from .models import RoleChoices, normalize_username
 from .throttles import LoginIPThrottle, PasswordChangeThrottle
@@ -125,7 +129,9 @@ class LoginView(APIView):
         login uses too; a per-address rate limit (LoginIPThrottle) sits in
         front of it;
       * student accounts are refused here, and only here: they sign in to
-        Learn through its dedicated username/password endpoint;
+        Learn through its dedicated username/password endpoint, which also
+        refuses an account an administrator made Inactive or Expired -- with
+        its own answer, given only once the password is right;
       * login CSRF enforced with csrf_protect; the SPA primes the token via
         GET /api/auth/csrf/;
       * Django's login() rotates the session key.
@@ -164,6 +170,10 @@ class LoginView(APIView):
             )
             return Response(LOGIN_FAILED_RESPONSE, status=status.HTTP_400_BAD_REQUEST)
 
+        refusal = self.refusal(request, user)
+        if refusal is not None:
+            return refusal
+
         establish_session(request, user)
 
         log_activity(
@@ -174,6 +184,8 @@ class LoginView(APIView):
             context={"method": "password"},
             request=request,
         )
+
+        self.signed_in(request, user)
 
         return Response(
             {
@@ -189,6 +201,13 @@ class LoginView(APIView):
     def accepts_user(self, user):
         return user.role != RoleChoices.STUDENT
 
+    def refusal(self, request, user):
+        """A refusal for an account this endpoint accepts and whose password was right, or None."""
+        return None
+
+    def signed_in(self, request, user):
+        """Runs once ``user`` is signed in."""
+
     @staticmethod
     def _invalid_input():
         return Response(
@@ -198,12 +217,42 @@ class LoginView(APIView):
 
 
 class LearnLoginView(LoginView):
-    """Same session, CSRF, lockout and throttling as Hub; student accounts only."""
+    """
+    Same session, CSRF, lockout and throttling as Hub; student accounts only.
+
+    An account whose students an administrator made Inactive or Expired is
+    refused with STUDENT_ACCESS_ENDED and the status (core.students), and no
+    session starts. That answer comes only after the right password, so it
+    tells nobody else whether the account exists. A sign-in that leaves no
+    temporary password to replace completes the first sign-in: a Pending
+    student becomes Activated (students.lifecycle). With a temporary password,
+    that waits for the password change.
+    """
     def accepts_user(self, user):
         from invitations.models import Invitation
         return is_student_account(user) and Invitation.objects.filter(
             account=user, student__profile=user, role='STUDENT',
             status__in=['PENDING', 'ACCEPTED']).exists()
+
+    def refusal(self, request, user):
+        block = account_access_block(user)
+        if not block:
+            return None
+        log_activity(
+            action="user.sign_in_failed",
+            entity_type="profile",
+            entity_id=str(user.id),
+            entity_label=user.full_name or user.username,
+            actor=user,
+            context={"reason": f"student_{block.lower()}"},
+            request=request,
+        )
+        return Response(access_ended_response_data(block), status=status.HTTP_403_FORBIDDEN)
+
+    def signed_in(self, request, user):
+        if not user.must_change_password:
+            with transaction.atomic():
+                activate_on_first_sign_in(user, request)
 
 
 @method_decorator(sensitive_post_parameters('current_password', 'new_password'), name='dispatch')
@@ -214,6 +263,11 @@ class ChangePasswordView(APIView):
     Re-authenticates with the current password, applies AUTH_PASSWORD_VALIDATORS,
     clears the first-login flag, keeps THIS session alive and -- through the
     session hash Django stores at login -- signs every other session out.
+
+    For a student account it completes the first sign-in: the invitation is
+    accepted and, kept apart from it, a Pending student becomes Activated
+    (students.lifecycle). A blocked student never gets here
+    (accounts.middleware.StudentAccessMiddleware).
     """
     permission_classes = [IsAuthenticated]
     throttle_classes = [PasswordChangeThrottle]
@@ -261,6 +315,8 @@ class ChangePasswordView(APIView):
         Invitation.objects.filter(account=user, student__profile=user).update(
             status='ACCEPTED', activated_at=Coalesce('activated_at', Value(timezone.now(), output_field=DateTimeField())),
             credential_ciphertext='', updated_at=timezone.now())
+        if is_student_account(user):
+            activate_on_first_sign_in(user, request)
         # Re-key this session to the new hash so it survives; all others die.
         update_session_auth_hash(request._request, user)
 
@@ -327,8 +383,14 @@ class MeView(APIView):
             "csrf_token": csrf_token_for(request),
         }
 
-        if user.role == 'STUDENT' and not user.must_change_password:
-            response_data.update(build_student_payload(request, user))
+        if user.role == 'STUDENT':
+            # Which status blocks the account, when every student on it is
+            # Inactive or Expired (None otherwise): Learn shows its access-ended
+            # screen from it, even while a temporary password waits.
+            block = account_access_block(user)
+            response_data["access_ended"] = block.lower() if block else None
+            if not user.must_change_password:
+                response_data.update(build_student_payload(request, user))
 
         return Response(response_data, status=status.HTTP_200_OK)
 
@@ -479,7 +541,7 @@ class StaffStatusView(APIView):
 
 class StaffReassignView(APIView):
     """
-    POST /api/users/<id>/reassign/ — bulk hand over every ACTIVE student
+    POST /api/users/<id>/reassign/ — bulk hand over every Pending or Activated student
     assigned to a departing staff member to a replacement, before deactivating
     them (accounts.manage_team: Team's handover step). Re-points that student's classes still to come that nobody
     started (sessions.services.transferable_sessions) for a tutor handover; started, past, completed and cancelled
@@ -539,7 +601,7 @@ class StaffReassignView(APIView):
         # move. A student assigned to the departing tutor meanwhile is left
         # to them -- deactivation still waits for their handover.
         tutor_student_ids = sorted(
-            Student.objects.filter(tutor=old_staff, status='ACTIVE').values_list('id', flat=True), key=str
+            Student.objects.filter(tutor=old_staff, status__in=ELIGIBLE_STATUSES).values_list('id', flat=True), key=str
         )
 
         with transaction.atomic():
@@ -548,8 +610,8 @@ class StaffReassignView(APIView):
                     lock_scheduling(student_id, None)
                 if new_tutor_id:
                     lock_tutor_schedule(new_tutor_id)
-            mentor_students = Student.objects.filter(mentor=old_staff, status='ACTIVE')
-            tutor_students = Student.objects.filter(tutor=old_staff, status='ACTIVE', id__in=tutor_student_ids)
+            mentor_students = Student.objects.filter(mentor=old_staff, status__in=ELIGIBLE_STATUSES)
+            tutor_students = Student.objects.filter(tutor=old_staff, status__in=ELIGIBLE_STATUSES, id__in=tutor_student_ids)
             need_mentor = mentor_students.exists()
             need_tutor = tutor_students.exists()
 
@@ -597,12 +659,12 @@ class StaffReassignView(APIView):
                     return Response(handover_conflict_response_data(*clash, new_tutor), status=status.HTTP_409_CONFLICT)
 
             if need_mentor:
-                # Open exam work of the departing mentor's ACTIVE students moves
+                # Open exam work of the departing mentor's Pending/Activated students moves
                 # too (before the student pointer flips -- the query keys off it).
                 from django.db.models import Q as _Q
                 from exams.services import handover_open_exams
                 exams_repointed, additional_exams_repointed = handover_open_exams(
-                    _Q(student__mentor=old_staff, student__status='ACTIVE'), new_mentor
+                    _Q(student__mentor=old_staff, student__status__in=ELIGIBLE_STATUSES), new_mentor
                 )
                 students_mentor_reassigned = mentor_students.update(mentor=new_mentor)
 

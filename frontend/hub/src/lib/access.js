@@ -23,6 +23,7 @@ export const PERMISSIONS = {
   syncStudentQuota: 'accounts.sync_student_quota',
   reassignStudentStaff: 'accounts.reassign_student_staff',
   purgeStudent: 'accounts.purge_student',
+  changeStudentStatus: 'accounts.change_student_status',
 
   viewAllSessions: 'accounts.view_all_sessions',
   viewMentoredSessions: 'accounts.view_mentored_sessions',
@@ -250,7 +251,14 @@ export function isAdmin(user) {
 
 /** Whether the student action menu (components/students/action-cell) offers `user` anything. */
 export function hasStudentActions(user) {
-  return canAny(user, [P.changeStudentDetails, P.reassignStudentStaff, P.purgeStudent, ...SESSION_VIEW, ...EXAM_VIEW]);
+  return canAny(user, [
+    P.changeStudentDetails,
+    P.changeStudentStatus,
+    P.reassignStudentStaff,
+    P.purgeStudent,
+    ...SESSION_VIEW,
+    ...EXAM_VIEW,
+  ]);
 }
 
 /** Whether `user` may open the page at `path` (a top-level path such as '/exams'). */

@@ -6,6 +6,8 @@ version 1 the PRD 3.11 wording character for character, each template its
 type's own -- Demo and Diagnostic never share one -- and every version
 append-only.
 """
+from importlib import import_module
+
 from django.apps import apps
 from django.core.management import call_command
 from django.core.management.sql import emit_post_migrate_signal
@@ -19,7 +21,10 @@ from .models import MESSAGE_STEPS, MessageTemplate, MessageTemplateVersion, Step
 from .prd_templates import ensure_prd_templates
 from .rendering import VARIABLES, placeholders
 
-# The PRD's text, as 3.11.1 and 3.11.2 give it; [TEACHER] and [PENCIL] stand
+SIGNATURE_MIGRATION = import_module('communications.migrations.0012_signature_without_bde_name')
+
+# The PRD's text, as 3.11.1 and 3.11.2 give it -- but signed **Eduport Plus**
+# alone, without the BDE's name (11 Dec 2026) -- [TEACHER] and [PENCIL] stand
 # for its two emoji with invisible joiners, so nothing here can hide one.
 TEACHER = chr(0x1F469) + chr(0x200D) + chr(0x1F3EB)
 PENCIL = chr(0x270F) + chr(0xFE0F)
@@ -33,16 +38,12 @@ If you have any questions regarding the demo, please feel free to reach out to m
 
 Excited to begin your child’s learning journey with Eduport Plus!
 
-**{{bde_name}}**
-
 **Eduport Plus**""",
     'DEMO_CONFIRMATION_REQUEST': """Hi Sir/Ma'am,
 
 Your child’s Eduport Plus 1 on 1 Demo class is scheduled for **{{demo_date}} at {{demo_time}} IST**, and we are awaiting your confirmation.
 
 We kindly request you to confirm by this evening. If we do not receive your confirmation, we may need to release the slot for another student.
-
-**{{bde_name}}**
 
 **Eduport Plus**""",
     'DEMO_CONFIRMED': """✅ **Demo Confirmed!**
@@ -63,16 +64,12 @@ Thank you for confirming your child’s Eduport Plus 1 on 1 Demo class. Here are
 
 If you need any assistance, please feel free to contact me at {{bde_phone}}.
 
-**{{bde_name}}**
-
 **Eduport Plus**""",
     'DEMO_AFTER_ACTIVITY': """Hi Sir/Ma'am,
 
 Thank you for attending today’s Eduport Plus 1 on 1 demo session. We hope the class gave you a clear understanding of how our personalized 1-on-1 learning can support your child’s progress.
 
 Our Academic Counsellor will be reaching out to you soon to collect your feedback and guide you on the next steps.
-
-**{{bde_name}}**
 
 **Eduport Plus**""",
     'DIAGNOSTIC_ACKNOWLEDGEMENT': """Hi Sir/Ma'am,
@@ -85,16 +82,12 @@ If you have any questions regarding the diagnostic test, please feel free to rea
 
 Looking forward to assessing your child’s learning level with Eduport Plus!
 
-**{{bde_name}}**
-
 **Eduport Plus**""",
     'DIAGNOSTIC_CONFIRMATION_REQUEST': """Hi Sir/Ma'am,
 
 Your child’s Eduport Plus Diagnostic Test is scheduled for **{{diagnostic_date}} at {{diagnostic_time}} IST**, and we are awaiting your confirmation.
 
 We kindly request you to confirm by this evening. If we do not receive your confirmation, we may need to release the slot for another student.
-
-**{{bde_name}}**
 
 **Eduport Plus**""",
     # The one change from the PRD (Phase 2 decision 2): the link is the
@@ -117,8 +110,6 @@ Thank you for confirming your child’s Eduport Plus Diagnostic Test. Here are t
 
 If you need any assistance, please feel free to contact me at {{bde_phone}}.
 
-**{{bde_name}}**
-
 **Eduport Plus**""",
     'DIAGNOSTIC_AFTER_ACTIVITY': """Hi Sir/Ma'am,
 
@@ -127,8 +118,6 @@ Thank you for participating in today’s Eduport Plus Diagnostic Test. We apprec
 After carefully reviewing the diagnostic test results, our academic team will get back to you with detailed insights into your child’s performance along with the recommended next steps.
 
 Our Academic Counsellor will be reaching out to you shortly to guide you further and address any questions you may have.
-
-**{{bde_name}}**
 
 **Eduport Plus**""",
 }
@@ -159,6 +148,19 @@ class SeedTests(TestCase):
                 self.assertEqual(version.version, 1)
                 self.assertEqual(version.body, prd_text(key))
                 self.assertIsNone(version.created_by)
+
+    def test_every_message_is_signed_by_eduport_plus_without_the_bde_s_name(self):
+        for template in MessageTemplate.objects.all():
+            with self.subTest(key=template.key):
+                body = template.current_version().body
+                self.assertTrue(body.endswith('\n\n**Eduport Plus**'), body[-60:])
+                self.assertNotIn('bde_name', placeholders(body))
+        # The BDE's number stays in both confirmed messages, the tutor in the Demo's.
+        self.assertEqual(placeholders(current_body('DEMO_CONFIRMED')),
+                         ['tutor_name', 'demo_date', 'demo_time', 'meeting_link', 'bde_phone'])
+        self.assertEqual(placeholders(current_body('DIAGNOSTIC_CONFIRMED')),
+                         ['diagnostic_date', 'diagnostic_time', 'meeting_link', 'bde_phone'])
+        self.assertNotIn('bde_name', VARIABLES[BookingType.DEMO] + VARIABLES[BookingType.DIAGNOSTIC])
 
     def test_the_prd_typography_is_kept(self):
         self.assertIn('Hi Sir/Ma’am,', current_body('DIAGNOSTIC_CONFIRMED'))
@@ -231,3 +233,45 @@ class VersionRuleTests(TestCase):
         template = MessageTemplate.objects.get(key='DEMO_CONFIRMED')
         with self.assertRaises(IntegrityError), transaction.atomic():
             MessageTemplateVersion.objects.create(template=template, version=1, body='Again')
+
+
+class SignatureMigrationTests(TestCase):
+    """communications.0012: the stored version 1 rows lose the BDE's name in place, and get it back when undone."""
+
+    @staticmethod
+    def migrate(step):
+        with connection.schema_editor() as editor:
+            step(apps, editor)
+
+    @staticmethod
+    def stored():
+        return {(row.template.key, row.version): (row.pk, row.body, row.provider_refs, row.note, row.created_at)
+                for row in MessageTemplateVersion.objects.select_related('template')}
+
+    def test_the_old_wording_loses_only_the_name_and_its_line_in_place(self):
+        seeded = self.stored()
+        self.assertEqual(len(seeded), 8)
+        # Undone: the wording a database seeded before has -- the name on its own line above Eduport Plus.
+        self.migrate(SIGNATURE_MIGRATION.restore_bde_name)
+        for (key, _version), (pk, body, *rest) in self.stored().items():
+            with self.subTest(key=key):
+                self.assertTrue(body.endswith('!\n\n**{{bde_name}}**\n\n**Eduport Plus**')
+                                or body.endswith('.\n\n**{{bde_name}}**\n\n**Eduport Plus**'))
+                self.assertEqual(body.count('{{bde_name}}'), 1)
+                self.assertEqual((pk, *rest), (seeded[key, 1][0], *seeded[key, 1][2:]))
+        # Applied: exactly what the seeder writes now, in the same rows -- and applied again, nothing more.
+        for _ in range(2):
+            self.migrate(SIGNATURE_MIGRATION.remove_bde_name)
+            self.assertEqual(self.stored(), seeded)
+
+    def test_no_other_row_is_touched_and_the_rows_stay_append_only(self):
+        later = MessageTemplateVersion.objects.create(
+            template=MessageTemplate.objects.get(key='DEMO_ACKNOWLEDGEMENT'), version=2,
+            body='Edited\n\n**{{bde_name}}**\n\n**Eduport Plus**',
+        )
+        self.migrate(SIGNATURE_MIGRATION.restore_bde_name)
+        self.migrate(SIGNATURE_MIGRATION.remove_bde_name)
+        later.refresh_from_db()
+        self.assertEqual(later.body, 'Edited\n\n**{{bde_name}}**\n\n**Eduport Plus**')
+        with self.assertRaisesMessage(Exception, 'append-only'), transaction.atomic():
+            MessageTemplateVersion.objects.filter(pk=later.pk).update(note='changed')

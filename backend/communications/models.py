@@ -64,6 +64,8 @@ class Step(models.TextChoices):
 STEP_NUMBERS = {step: number for number, step in enumerate(Step, start=1)}
 # The steps that send the parent a message; the 15-minute call sends none.
 MESSAGE_STEPS = (Step.ACKNOWLEDGEMENT, Step.CONFIRMATION_REQUEST, Step.PARENT_CONFIRMATION, Step.AFTER_ACTIVITY)
+# Confirmation requests are rendered in the Hub and sent by the BDE.
+AUTOMATED_MESSAGE_STEPS = (Step.ACKNOWLEDGEMENT, Step.PARENT_CONFIRMATION, Step.AFTER_ACTIVITY)
 # Template keys are <BOOKING TYPE>_<this>: DEMO_ACKNOWLEDGEMENT ... DIAGNOSTIC_AFTER_ACTIVITY.
 TEMPLATE_KEY_SUFFIXES = {
     Step.ACKNOWLEDGEMENT: 'ACKNOWLEDGEMENT',
@@ -187,9 +189,8 @@ class TaskStatus(models.TextChoices):
 class TaskResolution(models.TextChoices):
     """
     How a task closed: what was done, or why it no longer applies. A message
-    step closes when the provider accepts the message -- ACCEPTED when it only
-    queued it, SENT when it reported it sent. Delivered and Read are the
-    message's own states (Message.status), never a task's.
+    step closes as SENT when the provider accepts the message. ACCEPTED is
+    retained for older tasks.
     """
     ACCEPTED = 'ACCEPTED', 'Accepted by the provider (queued, not yet sent)'
     SENT = 'SENT', 'Message sent'
@@ -383,22 +384,23 @@ class MessageStatus(models.TextChoices):
 
 # Not yet with the parent's provider: what a cancellation or expiry still stops.
 UNSENT_STATUSES = (MessageStatus.WAITING, MessageStatus.PENDING, MessageStatus.FAILED)
-# Handed to a provider, or sent by hand: the parent has it, or will.
+# Accepted by a provider or recorded as sent by hand, including historical states.
 HANDED_OVER_STATUSES = (MessageStatus.QUEUED, MessageStatus.SENT, MessageStatus.DELIVERED, MessageStatus.READ)
 SENT_STATUSES = (MessageStatus.SENT, MessageStatus.DELIVERED, MessageStatus.READ)
 # The failure code of a send whose outcome nobody knows: the provider may have
 # taken it, so it is never sent again by itself (communications.sending).
 OUTCOME_UNKNOWN = 'OUTCOME_UNKNOWN'
-# A delivery failure: the provider accepted the message (so it holds the
-# provider's id) and then reported it undelivered -- for the BDE to follow up,
-# unlike a send the provider refused. Never cancelled, expired or retried.
+NO_OUTCOME = 'NO_OUTCOME'
+LATE_RESULT_PREFIX = 'Late result, after the send was recovered as unknown.'
+# A historical delivery failure retains the provider ID from acceptance.
+# These rows are never cancelled, expired or retried.
 DELIVERY_FAILURES = Q(status=MessageStatus.FAILED) & ~Q(provider_message_id='')
 
 
 class Channel(models.TextChoices):
     """WhatsApp is the only channel: through a provider, or by the BDE by hand."""
     WHATSAPP = 'WHATSAPP', 'WhatsApp'
-    # Sent by the BDE from WhatsApp themselves: Sent at most, never Delivered or Read.
+    # Recorded by the BDE after sending from their own WhatsApp.
     MANUAL_WHATSAPP = 'MANUAL_WHATSAPP', 'WhatsApp (sent manually)'
 
 
@@ -572,13 +574,20 @@ class Message(models.Model):
         return self.status == MessageStatus.FAILED and bool(self.provider_message_id)
 
     @property
+    def has_handoff_evidence(self):
+        """Whether this row holds evidence that the provider took the message."""
+        return bool(
+            self.provider_message_id or self.queued_at or self.sent_at or self.delivered_at or self.read_at
+        )
+
+    @property
     def markable_as_sent(self):
         """
         Whether it may still be recorded as sent by hand (Channel.MANUAL_WHATSAPP):
         unsent and held by no provider -- Waiting, Pending, or refused when it
         was handed over -- and not being handed over now. Never one whose
         outcome is unknown, nor one that failed after a provider took it: the
-        provider may have delivered that one, or may still report on it.
+        provider accepted that one.
         """
         if self.claimed_at is not None:
             return False
@@ -643,11 +652,7 @@ class MessageAttempt(models.Model):
 
 
 class MessageStatusEvent(models.Model):
-    """
-    One status the provider reported for a message. A callback delivered twice
-    is kept once (dedupe_key); one arriving out of order is kept, but never
-    moves the message back.
-    """
+    """Historical provider status evidence retained for audit and operator safeguards."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     message = models.ForeignKey(Message, on_delete=models.PROTECT, related_name='status_events')
     provider = models.CharField(max_length=50)
@@ -683,14 +688,7 @@ class MessageStatusEvent(models.Model):
 
 
 class UnmatchedStatusEvent(models.Model):
-    """
-    A status a provider reported for a message id no message holds yet --
-    most often a callback that came before the sender had recorded the id.
-    Kept until a message does (communications.status_updates.reconcile), then
-    applied to it and removed; one never matched is purged after
-    UNMATCHED_RETENTION. It holds the report only: no recipient number, no
-    message text.
-    """
+    """Historical provider callbacks that could not be matched to a message."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     provider = models.CharField(max_length=50)
     provider_message_id = models.CharField(max_length=255)
@@ -725,53 +723,6 @@ class UnmatchedStatusEvent(models.Model):
 
     def __str__(self):
         return f'{self.get_status_display()} for an unknown message ({self.received_at:%Y-%m-%d %H:%M})'
-
-
-class InboundMessage(models.Model):
-    """
-    A message a parent sent to the WhatsApp number -- most often a reply to
-    one of ours -- as the provider's webhook reported it (communications.
-    inbound) -- only one that answers a message of ours or comes from a
-    lead's number; from anyone else it is never stored. Kept for the lead's
-    BDE and the Admin to read beside the booking's own messages; nothing is
-    ever done with one automatically,
-    since recording the parent's answer is the BDE's (booking_service.
-    record_parent_confirmation). Unlike the status reports it holds what the
-    parent wrote and their number, so it is read by the same people as a
-    message's text, and removed after INBOUND_RETENTION.
-    """
-    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    provider = models.CharField(max_length=50)
-    provider_message_id = models.CharField(max_length=255)
-    # "+<country code><number>": what a lead's phone_key holds, so it finds the lead.
-    sender_phone = models.CharField(max_length=20)
-    # text, button, interactive, image, ...: the provider's own word for it.
-    message_type = models.CharField(max_length=30)
-    text = models.TextField(blank=True, default='')
-    # When the parent sent it, by the provider's clock; when we learnt of it.
-    sent_at = models.DateTimeField(null=True, blank=True)
-    received_at = models.DateTimeField(default=timezone.now)
-    # Our message it answers, when the parent used WhatsApp's reply on it.
-    in_reply_to = models.ForeignKey(
-        Message, on_delete=models.SET_NULL, null=True, blank=True, related_name='replies',
-    )
-
-    class Meta:
-        db_table = 'communication_inbound_messages'
-        verbose_name = 'Inbound message'
-        verbose_name_plural = 'Inbound messages'
-        ordering = ['received_at']
-        constraints = [
-            # Meta delivers a callback again when it thinks it failed: a reply is kept once.
-            models.UniqueConstraint(fields=['provider', 'provider_message_id'], name='communication_inbound_one_per_id'),
-        ]
-        indexes = [
-            models.Index(fields=['sender_phone', 'received_at'], name='comm_inbound_sender_idx'),
-            models.Index(fields=['received_at'], name='comm_inbound_received_idx'),
-        ]
-
-    def __str__(self):
-        return f'Reply ({self.message_type}, {self.received_at:%Y-%m-%d %H:%M})'
 
 
 # ---------------------------------------------------------------- outbox

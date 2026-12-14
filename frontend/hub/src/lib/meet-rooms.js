@@ -30,3 +30,23 @@ export function examMeetLink(exam) {
 export function examMeetMissing(exam) {
   return exam?.mentor_profile || exam?.mentor ? "Mentor's Meet link not set" : 'No mentor assigned';
 }
+
+/**
+ * A blank tab for a room, opened while the click that starts a class or an
+ * exam still counts as one (a browser blocks a tab opened only once the API
+ * has answered), cut from the Hub (no `opener`) before it loads Meet. Start
+ * Session and Start Exam both open their room this way.
+ */
+export function openMeetTab(link) {
+  if (!link) return null;
+  const tab = window.open('', '_blank');
+  if (tab) tab.opener = null;
+  return tab;
+}
+
+/** Point the tab openMeetTab gave at `link` -- or open it now, should that tab be gone; no link closes it. */
+export function showMeet(tab, link) {
+  if (!link) tab?.close();
+  else if (tab && !tab.closed) tab.location.replace(link);
+  else window.open(link, '_blank', 'noopener,noreferrer');
+}

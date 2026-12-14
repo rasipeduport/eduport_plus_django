@@ -3,6 +3,7 @@ from .views import (
     CancelSeriesView,
     SessionFileDownloadView,
     SessionFileUploadView,
+    SessionCompleteView,
     SessionOutcomeCorrectionView,
     SessionOutcomeRevokeView,
     SessionOutcomeView,
@@ -23,6 +24,8 @@ urlpatterns = [
     # from 5 minutes before the class (sessions.lifecycle).
     path('<uuid:session_id>/start/', SessionStartView.as_view(), name='session-start'),
     path('<uuid:session_id>/start', SessionStartView.as_view()),
+    # Complete Session: the assigned tutor, once the class has been started (sessions.lifecycle).
+    path('<uuid:session_id>/complete/', SessionCompleteView.as_view(), name='session-complete'),
     # No-show / Not Conducted, and an administrator's correction or
     # revocation of a recorded outcome (sessions.lifecycle).
     path('<uuid:session_id>/outcome/', SessionOutcomeView.as_view(), name='session-outcome'),
