@@ -48,7 +48,7 @@ class ActivityAccessTests(APITestCase):
         self.student = Student.objects.create(
             profile=self.student_user, student_code="ACT001",
             full_name="Activity Student", mentor=self.mentor, tutor=self.tutor,
-            status=StatusChoices.ACTIVE
+            status=StatusChoices.ACTIVATED
         )
         make_log(
             self.admin, 'student.update_status', student=self.student,
@@ -115,11 +115,11 @@ class ActivityStaffScopeTests(APITestCase):
         self.parent = make_user('scope', 'STUDENT')
         self.student_a = Student.objects.create(
             profile=self.parent, student_code="SCP001", full_name="Student A",
-            mentor=self.mentor_a, tutor=self.tutor_a, status=StatusChoices.ACTIVE
+            mentor=self.mentor_a, tutor=self.tutor_a, status=StatusChoices.ACTIVATED
         )
         self.student_b = Student.objects.create(
             profile=self.parent, student_code="SCP002", full_name="Student B",
-            mentor=self.mentor_b, tutor=self.tutor_b, status=StatusChoices.ACTIVE
+            mentor=self.mentor_b, tutor=self.tutor_b, status=StatusChoices.ACTIVATED
         )
 
         # One entry per person, each touching a student the others also work with.
@@ -218,7 +218,7 @@ class ActivitySubjectFilterTests(APITestCase):
         self.parent = make_user('subj', 'STUDENT')
         self.student = Student.objects.create(
             profile=self.parent, student_code="SUB001", full_name="Subject Student",
-            mentor=self.mentor, status=StatusChoices.ACTIVE
+            mentor=self.mentor, status=StatusChoices.ACTIVATED
         )
         about = {'entity_type': 'profile'}
         self.by_mentor = make_log(self.mentor, 'session.create', entity_type='session', student=self.student)
@@ -293,7 +293,7 @@ class ActivityAppendOnlyTests(APITestCase):
         )
         self.student = Student.objects.create(
             profile=self.student_user, student_code="AO001",
-            full_name="AO Student", status=StatusChoices.ACTIVE
+            full_name="AO Student", status=StatusChoices.ACTIVATED
         )
         self.log = ActivityLog.objects.create(
             actor=self.admin, actor_email=self.admin.email,

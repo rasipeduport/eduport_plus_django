@@ -146,13 +146,16 @@ class Session(models.Model):
                 condition=Q(completed_by__isnull=True) | Q(completed_at__isnull=False),
                 name='sessions_completed_by_needs_completed_at',
             ),
-            # Completed = attended, and no earlier than the scheduled end of
-            # the class.
+            # A completion is its tutor's Complete Session: no earlier than the
+            # start it follows -- before or after the scheduled end -- on a
+            # class still scheduled (awaiting its attendance) or attended.
             models.CheckConstraint(
                 condition=Q(completed_at__isnull=True) | (
-                    Q(status=SessionStatusChoices.ATTENDED) & Q(completed_at__gte=F('end_time'))
+                    Q(status__in=[SessionStatusChoices.SCHEDULED, SessionStatusChoices.ATTENDED])
+                    & Q(started_at__isnull=False)
+                    & Q(completed_at__gte=F('started_at'))
                 ),
-                name='sessions_completed_is_attended_after_end',
+                name='sessions_completed_is_scheduled_or_attended_after_start',
             ),
             # A class is completed only after someone started it. (Every
             # comparison with a nullable column below says NOT NULL as well: a

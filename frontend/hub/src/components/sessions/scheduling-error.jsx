@@ -8,13 +8,16 @@ import { cn } from '@/lib/utils';
  *
  * `legacy` keeps the SessionsPage's hardcoded dark palette (that page is not
  * on the design system yet); the default uses design tokens for the sheet.
+ * `id` lets the field it is about point at it (aria-describedby).
  */
-export function SchedulingError({ error, legacy = false, className }) {
+export function SchedulingError({ error, legacy = false, className, id }) {
   if (!error) return null;
   const { title, message, conflict } = typeof error === 'string' ? { message: error } : error;
 
   return (
     <div
+      id={id}
+      data-scheduling-error=""
       role="alert"
       className={cn(
         'm-0 rounded border p-2 text-xs',
@@ -28,7 +31,7 @@ export function SchedulingError({ error, legacy = false, className }) {
       <p className={cn('m-0', title && 'mt-1')}>{message}</p>
       {conflict && (
         <p className={cn('m-0 mt-1 opacity-80', legacy ? 'text-red-300' : null)}>
-          {conflict.title ? `“${conflict.title}”` : 'Existing session'}
+          {conflict.label || (conflict.title ? `“${conflict.title}”` : 'Existing session')}
           {conflict.who ? ` · ${conflict.who}` : ''}
           {` · ${conflict.when}`}
         </p>

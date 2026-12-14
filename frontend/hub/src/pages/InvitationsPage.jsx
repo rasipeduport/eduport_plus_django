@@ -1,16 +1,64 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { CircleCheckIcon, ClockIcon, KeyRoundIcon, MailIcon } from 'lucide-react';
 
 import api from '@/lib/api';
+import { ToneIcon } from '@/components/dashboard/dashboard-primitives';
 import { TableSkeleton } from '@/components/table-skeleton';
 import { InvitationsTable } from '@/components/invitations/invitations-table';
+import { passwordResetRequired } from '@/components/invitations/password-reset';
 import { NewInvitation } from '@/components/invitations/new-invitation';
 import { Page, PageHeader } from '@/components/page/page';
 import { ErrorState } from '@/components/page/states';
 
+// The counts above the list, from the invitations it lists.
+const STATS = [
+  { key: 'total', label: 'Total Invitations', icon: MailIcon, tone: 'info', count: (rows) => rows.length },
+  {
+    key: 'activated',
+    label: 'Activated',
+    icon: CircleCheckIcon,
+    tone: 'success',
+    count: (rows) => rows.filter((invitation) => invitation.status === 'ACCEPTED').length,
+  },
+  {
+    key: 'pending',
+    label: 'Pending',
+    icon: ClockIcon,
+    tone: 'warning',
+    count: (rows) => rows.filter((invitation) => !invitation.legacy && invitation.status === 'PENDING').length,
+  },
+  {
+    // Activated students an administrator's Reset Password left on a temporary password they have
+    // not changed yet; they leave the count once they set their own. Pending invitations never count.
+    key: 'resetRequired',
+    label: 'Password Reset Required',
+    icon: KeyRoundIcon,
+    tone: 'warning',
+    count: (rows) => rows.filter(passwordResetRequired).length,
+  },
+];
+
+function InvitationStats({ invitations }) {
+  return (
+    <ul aria-label="Invitation counts" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      {STATS.map((stat) => (
+        <li key={stat.key} className="bg-card flex items-center gap-3 rounded-xl border p-4">
+          <ToneIcon icon={stat.icon} tone={stat.tone} />
+          <div className="min-w-0">
+            <p className="text-2xl font-semibold tabular-nums">{invitations ? stat.count(invitations) : '–'}</p>
+            <p className="text-muted-foreground text-xs font-medium">{stat.label}</p>
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /**
  * Invitations: the students invited to Eduport Plus and where each invitation
- * stands, with their initial Learn credentials for whoever may reveal them.
- * Invitations are created by enrollment only: "New Invitation" just says so.
+ * stands, with their initial Learn credentials for whoever may reveal them and
+ * their WhatsApp messages. Invitations are created by enrollment only:
+ * "Invite Student" just says so.
  * Staff are no longer invited: their accounts are made in Team. The API
  * enforces every rule.
  *
@@ -52,10 +100,17 @@ export default function InvitationsPage({ user }) {
   return (
     <Page>
       <PageHeader
-        title="Invitations"
-        description="Learn accounts are created at enrollment. Share initial credentials securely here; activation requires a password change."
+        title={
+          <span className="flex items-center gap-2">
+            <MailIcon className="text-primary size-6" aria-hidden="true" />
+            Invitations
+          </span>
+        }
+        description="Manage student invitations, credentials and WhatsApp messages."
         actions={<NewInvitation />}
       />
+
+      <InvitationStats invitations={invitations} />
 
       {error ? <ErrorState message={error} onRetry={fetchInvitations} pending={pending} /> : null}
 

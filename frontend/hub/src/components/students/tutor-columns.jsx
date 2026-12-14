@@ -4,9 +4,11 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { getInitials } from '@/lib/utils';
 import { TutorActionCell } from './tutor-action-cell';
+import { statusColumn } from './status-column';
 
 // Tutors only need enough to identify a student and join their class, so this
-// set deliberately omits contact details, assignment history and quota.
+// set deliberately omits contact details, assignment history and quota. The
+// status shows whether the student can use Learn yet (Pending), or not any more.
 export const tutorColumns = [
   {
     id: 'avatar',
@@ -47,6 +49,7 @@ export const tutorColumns = [
     accessorKey: 'full_name',
     header: 'Name',
   },
+  statusColumn,
   {
     accessorKey: 'grade',
     header: 'Grade',

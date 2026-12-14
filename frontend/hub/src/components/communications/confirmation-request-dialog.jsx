@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CheckCheckIcon, CopyIcon, MessageCircleIcon, TriangleAlertIcon } from 'lucide-react';
+import { CheckIcon, CopyIcon, MessageCircleIcon, TriangleAlertIcon } from 'lucide-react';
 
 import api from '@/lib/api';
 import { Button } from '@/components/ui/button';
@@ -184,7 +184,7 @@ export function ConfirmationRequestDialog({
         </DialogHeader>
         {status ? (
           <p role="status" className="flex items-center gap-2 text-sm">
-            {sentByHand(request) ? <CheckCheckIcon className="text-success size-4 shrink-0" aria-hidden="true" /> : null}
+            {sentByHand(request) ? <CheckIcon className="text-success size-4 shrink-0" aria-hidden="true" /> : null}
             {status}
           </p>
         ) : null}

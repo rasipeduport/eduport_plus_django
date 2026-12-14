@@ -99,6 +99,11 @@ MIDDLEWARE = [
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    # Needs request.user: a student account an administrator made Inactive or
+    # Expired reaches nothing but /me, sign-in and sign-out, from its next
+    # request (students.lifecycle). Before the password rule, so such an account
+    # is told its access ended rather than asked for a new password.
+    'accounts.middleware.StudentAccessMiddleware',
     # Needs request.user, so it sits directly after AuthenticationMiddleware:
     # a user holding a temporary password can reach nothing but the
     # password-change flow, in the API and the Django admin alike.
@@ -539,11 +544,15 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'communications.tasks.purge_communication_events',
         'schedule': crontab(minute='40', hour='3'),
     },
-    # WhatsApp statuses that came before their message's id was recorded.
-    'reconcile-whatsapp-statuses': {
-        'task': 'communications.tasks.reconcile_status_updates',
-        'schedule': crontab(minute='4-59/5'),
-        'options': {'expires': 240},
+    # Learn login details on WhatsApp (invitations.whatsapp): every minute the
+    # queued messages an enabled trigger wrote, and the retries that are due,
+    # are sent; stale ones cancelled and stuck sends recovered as unknown. A
+    # tick no worker takes in time expires. Nothing is sent while
+    # COMMUNICATIONS_SENDING_ENABLED is off.
+    'dispatch-invitation-whatsapp': {
+        'task': 'invitations.tasks.dispatch_invitation_messages',
+        'schedule': crontab(minute='*'),
+        'options': {'expires': 55},
     },
     # Tutor Earnings (earnings.ledger): every 10 minutes the eligible classes
     # with no earning yet are priced and added to the ledger -- each once,
@@ -596,9 +605,10 @@ LEAD_PHONE_DAILY_LIMIT = env.int('LEAD_PHONE_DAILY_LIMIT', default=5)
 # set means the APIs answer nobody.
 BOOKING_SERVICE_API_KEYS = env.list('BOOKING_SERVICE_API_KEYS', default=[])
 
-# Parent communication (communications app). Messages for a lead with no BDE --
-# a booking made without a valid BDE link -- sign with this central name and
-# phone; while either is unset they wait instead of going out with a blank.
+# Parent communication (communications app). The confirmed messages for a
+# lead with no BDE -- a booking made without a valid BDE link -- give this
+# central phone; while it is unset they wait instead of going out with a blank.
+# No message is signed with a name any more (11 Dec 2026): the name is unused.
 COMMUNICATIONS_FALLBACK_SENDER_NAME = env('COMMUNICATIONS_FALLBACK_SENDER_NAME', default='')
 COMMUNICATIONS_FALLBACK_SENDER_PHONE = env('COMMUNICATIONS_FALLBACK_SENDER_PHONE', default='')
 
@@ -622,13 +632,6 @@ except ValueError:
 # Tests only: apply each communication event as it is recorded, in a savepoint
 # of the business transaction (communications.outbox). Never set in a deployment.
 COMMUNICATIONS_OUTBOX_INLINE = False
-# Meta's WhatsApp Cloud API webhook (communications.webhooks): the app secret
-# every callback is signed with, and the token Meta's subscription check
-# presents. Both from the platform's secret store, never a tracked file; while
-# either is unset the webhook refuses everything.
-# Stripped: a trailing newline pasted with a secret would make every signature fail without a word.
-COMMUNICATIONS_META_APP_SECRET = env('COMMUNICATIONS_META_APP_SECRET', default='').strip()
-COMMUNICATIONS_META_VERIFY_TOKEN = env('COMMUNICATIONS_META_VERIFY_TOKEN', default='').strip()
 # Sending through Meta's WhatsApp Cloud API (COMMUNICATIONS_WHATSAPP_PROVIDER=meta,
 # communications.providers.meta). The access token is a System User token and
 # the phone number id the sending number's -- both from the platform's secret
@@ -643,3 +646,26 @@ COMMUNICATIONS_META_WABA_ID = env('COMMUNICATIONS_META_WABA_ID', default='')
 COMMUNICATIONS_META_API_VERSION = env('COMMUNICATIONS_META_API_VERSION', default='v25.0')
 COMMUNICATIONS_META_TEMPLATE_LANGUAGE = env('COMMUNICATIONS_META_TEMPLATE_LANGUAGE', default='en')
 COMMUNICATIONS_META_PARAMETER_FORMAT = env('COMMUNICATIONS_META_PARAMETER_FORMAT', default='named')
+# Sending through Interakt instead (COMMUNICATIONS_WHATSAPP_PROVIDER=interakt,
+# communications.providers.interakt). The API key is the Secret Key of
+# Interakt's Developer Settings, set as shown there (it goes after "Basic " in
+# one header; that format is unverified until a restricted live call or
+# Interakt confirms it) -- from the platform's secret store, never a tracked
+# file. No rate limit is assumed: it depends on the Interakt plan. Each
+# of the six automated templates names its approved Interakt template (its code
+# name) in its own setting; there are no defaults. While the key or any of the
+# six is unset or malformed no message is sent (held back as MISCONFIGURED).
+# The language is the one the templates were approved in.
+COMMUNICATIONS_INTERAKT_API_KEY = env('COMMUNICATIONS_INTERAKT_API_KEY', default='')
+COMMUNICATIONS_INTERAKT_TEMPLATE_LANGUAGE = env('COMMUNICATIONS_INTERAKT_TEMPLATE_LANGUAGE', default='en')
+COMMUNICATIONS_INTERAKT_TEMPLATE_NAMES = {
+    key: env(f'COMMUNICATIONS_INTERAKT_TEMPLATE_{key}', default=default)
+    for key, default in (
+        ('DEMO_ACKNOWLEDGEMENT', ''), ('DEMO_CONFIRMED', ''), ('DEMO_AFTER_ACTIVITY', ''),
+        ('DIAGNOSTIC_ACKNOWLEDGEMENT', ''), ('DIAGNOSTIC_CONFIRMED', ''), ('DIAGNOSTIC_AFTER_ACTIVITY', ''),
+        # The Learn login details (invitations.whatsapp), version 1 of each template: Interakt's code names
+        # for them, which the environment may override. Not required for booking messages; a name Interakt
+        # has not approved is refused by Interakt at the send, and only that message fails.
+        ('STUDENT_INVITATION', 'student_invitation'), ('STUDENT_PASSWORD_RESET', 'student_password_reset'),
+    )
+}

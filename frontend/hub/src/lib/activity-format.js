@@ -59,6 +59,9 @@ export const ACTION_LABELS = {
   'exam.reschedule': 'Exam rescheduled',
   'exam.cancel': 'Exam cancelled',
   'exam.mark_attended': 'Exam marked attended',
+  'exam.start': 'Exam started',
+  'exam.complete': 'Exam completed',
+  'exam.record_result': 'Exam result recorded',
   'exam.update_result': 'Exam result updated',
   'additional_exam.create': 'Additional exam assigned',
   'additional_exam.submit': 'Answer sheet submitted',
@@ -66,6 +69,8 @@ export const ACTION_LABELS = {
   'homework.assign': 'Homework assigned',
   'homework.submit': 'Homework submitted',
   'homework.score': 'Homework scored',
+  'homework.correct_score': 'Homework score corrected',
+  'homework.withdraw': 'Homework withdrawn',
   'invitation.create': 'Invitation sent',
   'invitation.update_email': 'Invitation email changed',
   'invitation.withdraw': 'Invitation withdrawn',
@@ -75,6 +80,12 @@ export const ACTION_LABELS = {
   'invitation.credentials_regenerated': 'Temporary password regenerated',
   'invitation.credentials_copied': 'Login details copied',
   'invitation.password_reset': 'Learn password reset',
+  // The Learn login details on WhatsApp (backend invitations.whatsapp): never the number, text or password.
+  'invitation.whatsapp_queued': 'WhatsApp message queued',
+  'invitation.whatsapp_sent': 'WhatsApp message sent',
+  'invitation.whatsapp_failed': 'WhatsApp message failed',
+  'invitation.whatsapp_retry': 'WhatsApp message retrying',
+  'invitation.whatsapp_cancelled': 'WhatsApp message cancelled',
   'user.deactivate': 'User deactivated',
   'user.reactivate': 'User reactivated',
   'staff.reassign_all': 'Workload reassigned',
@@ -231,6 +242,8 @@ const SIGN_IN_REFUSALS = {
   no_password: 'Sign-in refused: no password set',
   student_account: 'Password sign-in refused: student account',
   google_staff_account: 'Google sign-in refused: staff sign in with a username and password',
+  student_inactive: 'Learn sign-in refused: the student account is inactive',
+  student_expired: 'Learn sign-in refused: the student account has expired',
 };
 
 const formatRole = (role) => (typeof role === 'string' ? role.charAt(0) + role.slice(1).toLowerCase() : '—');
@@ -258,6 +271,23 @@ function reasonOf(row) {
  * A concise, human description of WHAT happened (the actor and timestamp are
  * shown separately in the UI). Falls back to a generic label + raw diff.
  */
+// What set off an invitation's WhatsApp message (backend invitations.MessageEvent).
+const WHATSAPP_EVENTS = {
+  INVITATION_CREATED: 'automatic: invitation created',
+  CREDENTIALS_REGENERATED: 'automatic: temporary password regenerated',
+  PASSWORD_RESET: 'automatic: password reset',
+};
+const WHATSAPP_CANCEL_REASONS = {
+  SUPERSEDED: 'newer login details were issued',
+  ACTIVATED: 'the account was activated',
+  TRIGGER_OFF: 'its automatic trigger was turned off',
+  NO_CREDENTIALS: 'no temporary password to send',
+};
+const whatsappEvent = (row) => {
+  const event = WHATSAPP_EVENTS[row.context?.event];
+  return event ? ` (${event})` : '';
+};
+
 export function describeActivity(row) {
   const c = row.changes ?? {};
 
@@ -265,8 +295,11 @@ export function describeActivity(row) {
     case 'student.create':
       return 'Added the student';
     case 'student.update_status': {
+      // The student's own first sign-in (students.lifecycle.activate_on_first_sign_in).
+      if (row.context?.action === 'first_sign_in') return 'Account activated by the first sign-in to Learn';
       const s = c.status;
-      const note = c.status_note?.new;
+      // An admin's change records its reason; entries from before that, a status note.
+      const note = c.reason?.new ?? c.status_note?.new;
       const base = s
         ? `Changed status from "${formatValue(s.old)}" to "${formatValue(s.new)}"`
         : 'Updated status';
@@ -353,18 +386,36 @@ export function describeActivity(row) {
       const m = c.max_score?.new;
       return s != null && m != null ? `Marked the exam attended — scored ${s}/${m}` : 'Marked the exam attended';
     }
+    case 'exam.start':
+      return 'Started the exam';
+    case 'exam.complete':
+      return 'Marked the exam completed';
+    case 'exam.record_result': {
+      const s = c.score?.new;
+      const m = c.max_score?.new;
+      return s != null && m != null ? `Recorded the exam result — scored ${s}/${m}` : 'Recorded the exam result';
+    }
     case 'exam.update_result': {
       const s = c.score;
       return s ? `Changed the score from ${formatValue(s.old)} to ${formatValue(s.new)}` : 'Updated the exam result';
     }
     case 'homework.assign':
-      return 'Assigned homework';
+      return row.context?.reinstated ? 'Reinstated the homework (its assignment was added again)' : 'Assigned homework';
+    case 'homework.withdraw':
+      return 'Withdrew the homework — its assignment was removed before the student submitted';
     case 'homework.submit':
       return 'Submitted homework';
     case 'homework.score': {
       const s = c.score?.new;
       const m = c.max_score?.new;
       return s != null && m != null ? `Scored homework ${s}/${m}` : 'Scored homework';
+    }
+    case 'homework.correct_score': {
+      const s = c.score;
+      const m = c.max_score;
+      return s && m
+        ? `Corrected the homework score from ${formatValue(s.old)}/${formatValue(m.old)} to ${formatValue(s.new)}/${formatValue(m.new)}`
+        : 'Corrected the homework score';
     }
     case 'additional_exam.create':
       return 'Assigned an additional exam';
@@ -407,6 +458,20 @@ export function describeActivity(row) {
       return row.context?.unlocked
         ? 'Reset the Learn password to a temporary one and cleared a sign-in lockout'
         : 'Reset the Learn password to a temporary one';
+    case 'invitation.whatsapp_queued':
+      return `Queued the Learn login details on WhatsApp${whatsappEvent(row)}`;
+    case 'invitation.whatsapp_sent':
+      return `Sent the Learn login details on WhatsApp${row.context?.resend ? ' again' : ''}${whatsappEvent(row)}`;
+    case 'invitation.whatsapp_failed': {
+      const code = row.context?.error_code;
+      return `The Learn login details could not be sent on WhatsApp${code ? ` — ${code}` : ''}${whatsappEvent(row)}`;
+    }
+    case 'invitation.whatsapp_retry':
+      return `WhatsApp refused the Learn login details; they will be tried again${whatsappEvent(row)}`;
+    case 'invitation.whatsapp_cancelled': {
+      const reason = WHATSAPP_CANCEL_REASONS[row.context?.reason];
+      return `Cancelled the queued WhatsApp message${reason ? ` — ${reason}` : ''}`;
+    }
     case 'user.permissions_update': {
       const added = row.context?.added ?? [];
       const removed = row.context?.removed ?? [];

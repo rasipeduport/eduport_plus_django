@@ -1,13 +1,23 @@
-import { CalendarCheck, ExternalLink, Star } from 'lucide-react';
+import { ArrowRight, CalendarCheck, ExternalLink, Play, Star } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { MENTOR_TIMEZONE, formatShortDateInZone, formatTimeInZone } from '@/lib/timezone';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { JoinMeetButton } from '@/components/bookings/meet-link';
+import { useClockTick } from '@/hooks/use-clock-tick';
 import { HOMEWORK_STATUS_VARIANT, homeworkBadgeLabel } from '@/lib/homework-status';
-import { classState, outcomeReasonLabel } from '@/lib/session-lifecycle';
-import { CLASS_STATE_VARIANT, SESSION_CONTENT_LABEL, classStateLabel, sessionHours, sessionStatusKey } from '@/lib/session-status';
+import { classMeetLink, classMeetMissing } from '@/lib/meet-rooms';
+import { classState, notesPending, outcomeReasonLabel, profileSessionAction, startsInLabel } from '@/lib/session-lifecycle';
+import {
+  SESSION_CONTENT_LABEL,
+  classStateLabel,
+  classStateNote,
+  classStateVariant,
+  sessionHours,
+  sessionStatusKey,
+} from '@/lib/session-status';
 import { EMPTY, EmptyState, ProfileTable, SectionHeading, Td } from './profile-primitives';
 
 const COLUMNS = [
@@ -18,14 +28,95 @@ const COLUMNS = [
   { key: 'content', label: 'Content' },
   { key: 'homework', label: 'Homework' },
   { key: 'rating', label: 'Rating' },
+  // Below lg the table scrolls sideways, so this column stays pinned at its right edge (as on the Sessions page):
+  // the arrow is always in view. Its header matches the header row's tint (bg-muted/50 over the page).
+  {
+    key: 'actions',
+    label: <span className="sr-only">Actions</span>,
+    className:
+      'w-px max-lg:sticky max-lg:right-0 max-lg:border-l max-lg:bg-[color-mix(in_oklab,var(--color-muted)_50%,var(--color-background))]',
+  },
 ];
+
+/**
+ * The row's last cell: what the class offers right now (lib/session-lifecycle profileSessionAction -- never Start
+ * Session itself, which stays on the Sessions page), then the arrow to its own row on the Sessions page, which every
+ * row has whatever state it is in. Start in Sessions and Continue Session lead to that same row, where Start, Join
+ * Meet and Complete Session already are.
+ */
+function ActionsCell({ session, studentId, user, now }) {
+  const to = `/sessions?student_id=${studentId}&session=${session.id}`;
+  const action = profileSessionAction(session, user, now);
+  let offer = null;
+  if (action?.kind === 'starts_in') {
+    offer = <span className="text-muted-foreground text-xs whitespace-nowrap">{startsInLabel(action.at, now)}</span>;
+  } else if (action?.kind === 'join') {
+    offer = (
+      <JoinMeetButton
+        link={classMeetLink(session)}
+        missingLabel={classMeetMissing(session)}
+        label={`Join Meet: ${session.title}`}
+        className="text-xs"
+      />
+    );
+  } else if (action?.kind === 'start_in_sessions') {
+    offer = (
+      <Button variant="outline" size="sm" asChild>
+        <Link to={to} aria-label={`Start in Sessions: ${session.title}`}>
+          Start in Sessions
+        </Link>
+      </Button>
+    );
+  } else if (action?.kind === 'continue') {
+    offer = (
+      <Button size="sm" asChild>
+        <Link to={to} aria-label={`Continue Session: ${session.title}`}>
+          <Play />
+          Continue Session
+        </Link>
+      </Button>
+    );
+  }
+  return (
+    <div className="flex items-center justify-end gap-2">
+      {offer}
+      <Button variant="ghost" size="icon-sm" asChild>
+        <Link to={to} aria-label={`Open ${session.title} in Sessions`} title="Open in Sessions">
+          <ArrowRight />
+        </Link>
+      </Button>
+    </div>
+  );
+}
 
 // Where the class stands (lib/session-lifecycle classState), with why it was
 // cancelled or not conducted, or what an attended class's material still
-// lacks on hover.
+// lacks on hover; a Notes Pending chip while its tutor's notes are missing;
+// and, under a completed class still to be attended, "Tutor completed ·
+// Awaiting mentor attendance".
 function StatusCell({ session }) {
+  const cell = <StatusBadgeCell session={session} />;
+  const badges = notesPending(session) ? (
+    <span className="flex flex-wrap items-center gap-1">
+      {cell}
+      <Badge variant="warning">Notes Pending</Badge>
+    </span>
+  ) : (
+    cell
+  );
+  const note = classStateNote(classState(session, new Date()), session);
+  if (!note) return badges;
+  return (
+    <div className="flex flex-col items-start gap-1">
+      {badges}
+      <span className="text-muted-foreground text-xs">{note}</span>
+    </div>
+  );
+}
+
+function StatusBadgeCell({ session }) {
   const state = classState(session, new Date());
-  const badge = <Badge variant={CLASS_STATE_VARIANT[state] || 'secondary'}>{classStateLabel(state, session)}</Badge>;
+  const badge = <Badge variant={classStateVariant(state, session)}>{classStateLabel(state, session)}</Badge>;
   let hint = null;
   if (state === 'cancelled' && session.cancellation_reason) {
     hint = session.cancellation_reason;
@@ -89,7 +180,9 @@ function ContentCell({ session }) {
  * marking attended stay on /sessions — the one place those flows live — so
  * this panel reports rather than duplicating them.
  */
-export function SessionsTab({ sessions, studentId, onOpenHomework }) {
+export function SessionsTab({ sessions, studentId, user, onOpenHomework }) {
+  // The countdown and the 5-minute window move with the clock while the tab stays open (it reads nothing).
+  const now = useClockTick(15_000);
   const attendedHours = sessions
     .filter((session) => (session.status || '').toLowerCase() !== 'cancelled')
     .reduce((total, session) => total + sessionHours(session), 0);
@@ -166,6 +259,9 @@ export function SessionsTab({ sessions, studentId, onOpenHomework }) {
                 ) : (
                   <span className="text-muted-foreground">{EMPTY}</span>
                 )}
+              </Td>
+              <Td className="bg-background py-2 whitespace-nowrap max-lg:sticky max-lg:right-0 max-lg:border-l lg:bg-transparent">
+                <ActionsCell session={session} studentId={studentId} user={user} now={now} />
               </Td>
             </>
           )}

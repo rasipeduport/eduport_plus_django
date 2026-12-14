@@ -17,7 +17,7 @@ placeholders of the body in the order they first appear. Any of it can be set
 for a version in its ``provider_refs["meta"]``::
 
     {"name": "demo_acknowledgement", "language": "en_GB",
-     "parameter_format": "positional", "parameters": ["demo_date", "demo_time", "bde_name"]}
+     "parameter_format": "positional", "parameters": ["demo_date", "demo_time"]}
 
 Parameters go by name ("named", the default: Meta checks each against the
 template, so a date can never land where a time belongs) or by position.
@@ -62,7 +62,6 @@ SAMPLE_VALUES = {
     'student_name': 'Aarav',
     'tutor_name': 'Anita',
     'meeting_link': 'https://meet.google.com/abc-defg-hij',
-    'bde_name': 'Rahul',
     'bde_phone': '+919876543210',
 }
 
@@ -93,7 +92,7 @@ def template_ref(template_key, version, body, provider_ref=None):
         raise TemplateMappingError('The template\'s Meta settings are not an object.')
     parameter_format = ref.get('parameter_format') or settings.COMMUNICATIONS_META_PARAMETER_FORMAT
     if parameter_format not in PARAMETER_FORMATS:
-        raise TemplateMappingError(f'Unknown parameter format {parameter_format!r}.')
+        raise TemplateMappingError('The Meta parameter format must be named or positional.')
     parameters = ref.get('parameters')
     if parameters is None:
         parameters = placeholders(body)
@@ -112,19 +111,29 @@ def template_ref(template_key, version, body, provider_ref=None):
             raise TemplateMappingError(f'Not a Meta parameter name (lower-case letters and underscores): {", ".join(bad)}.')
     name = ref.get('name') or default_name(template_key, version)
     language = ref.get('language') or settings.COMMUNICATIONS_META_TEMPLATE_LANGUAGE
+    if not isinstance(language, str) or not LANGUAGE_CODE.fullmatch(language):
+        raise TemplateMappingError('The template must use a valid Meta language code.')
     return TemplateRef(name=name, language=language, parameter_format=parameter_format, parameters=tuple(parameters))
 
 
-def parameter_value(name, body, variables):
+def parameter_value(name, body, variables, verbatim=()):
     """
     What fills placeholder ``name`` for a message written from ``body`` with
     ``variables``, as one line of plain text. The time carries its zone when
     the template writes one after it. TemplateMappingError for a value the
     message does not have.
+
+    A name in ``verbatim`` (a temporary password) goes exactly as given: plain
+    text would swap its "_" for a look-alike the student could not type. It
+    must be one unbroken string -- a parameter takes no line breaks or tabs.
     """
     value = variables.get(name)
     if not isinstance(value, str) or not value.strip():
         raise TemplateMappingError(f'No value for {name}.')
+    if name in verbatim:
+        if any(character.isspace() for character in value):
+            raise TemplateMappingError(f'The value of {name} cannot go as it is: it holds spaces or line breaks.')
+        return value
     for prefix in dict.fromkeys(match.group(2) for match in ZONED_TIME.finditer(body)):
         # Once, however many times the template writes the zone after the time.
         if name == f'{prefix}_time':
@@ -132,11 +141,11 @@ def parameter_value(name, body, variables):
     return whatsapp_value(value)
 
 
-def components(ref, body, variables):
+def components(ref, body, variables, verbatim=()):
     """The ``components`` of Meta's template message: the body's parameters, or none for a template with none."""
     if not ref.parameters:
         return []
-    values = [(name, parameter_value(name, body, variables)) for name in ref.parameters]
+    values = [(name, parameter_value(name, body, variables, verbatim)) for name in ref.parameters]
     if ref.parameter_format == NAMED:
         parameters = [{'type': 'text', 'parameter_name': name, 'text': text} for name, text in values]
     else:
@@ -148,7 +157,7 @@ def send_payload(outgoing):
     """The JSON body of Meta's send-message call for ``outgoing`` (providers.base.OutgoingMessage)."""
     ref = template_ref(outgoing.template_key, outgoing.template_version, outgoing.body, outgoing.provider_ref)
     template = {'name': ref.name, 'language': {'code': ref.language}}
-    parts = components(ref, outgoing.body, outgoing.variables)
+    parts = components(ref, outgoing.body, outgoing.variables, outgoing.verbatim)
     if parts:
         template['components'] = parts
     return {

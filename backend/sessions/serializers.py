@@ -142,7 +142,9 @@ class SessionSerializer(serializers.ModelSerializer):
 
     def get_homework(self, instance):
         hw = getattr(instance, 'homework', None)
-        if hw is None:
+        # A withdrawn homework (assignment removed before submission) is gone
+        # for the student's Library and the staff tables alike.
+        if hw is None or hw.status == 'WITHDRAWN':
             return None
         return {
             'id': str(hw.id),

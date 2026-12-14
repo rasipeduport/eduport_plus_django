@@ -272,13 +272,12 @@ class InitialPaymentTests(QuoteTestCase, APITestCase):
         balance = finance.post(balance_url, receipt(classes='4', amount='200'), format='multipart')
         self.assertEqual(balance.status_code, 201, balance.content)
         self.assertEqual((Payment.objects.count(), Student.objects.count()), (2, 1))
-        # Existing class-credit rules only: enrollment credited the first 6 classes;
-        # the later balance payment records money and credits nothing automatically.
-        self.assertEqual(Student.objects.get().total_class_quota, D(6))
+        # Enrollment credited the first 6 classes; the later balance payment credits its own 4.
+        self.assertEqual(Student.objects.get().total_class_quota, D(10))
         state = self.client.get(self.url()).json()
         self.assertEqual((state['totals']['outstanding_amount'], state['totals']['fully_paid'], state['can_collect']), ('0', True, False))
-        self.assertEqual((state['totals']['class_quota'], state['totals']['classes_not_credited']), ('6', '4'))
-        self.assertEqual([row['classes_credited'] for row in state['payments']], [True, False])
+        self.assertEqual((state['totals']['class_quota'], state['totals']['classes_not_credited']), ('10', '0'))
+        self.assertEqual([row['classes_credited'] for row in state['payments']], [True, True])
 
     def test_discounted_installments_require_immutable_replacement(self):
         # Repin a quote at v1, where the Bridge single-payment privilege is 5%.

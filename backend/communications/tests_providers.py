@@ -47,12 +47,10 @@ class FakeProvider(WhatsAppProvider):
     """
     Test-only: answers each send from ``outcomes`` -- a SendResult, an
     exception to raise, or a function of the message returning either, which
-    runs during the call -- Queued by default, and keeps every message it was
+    runs during the call -- accepted by default, and keeps every message it was
     given in ``outbox``. Never registered outside tests: use_fake_provider().
     """
     name = 'fake'
-    statuses = frozenset({MessageStatus.QUEUED, MessageStatus.SENT, MessageStatus.DELIVERED,
-                          MessageStatus.READ, MessageStatus.FAILED})
     outbox = []
     outcomes = []
 
@@ -63,7 +61,7 @@ class FakeProvider(WhatsAppProvider):
     def send(self, message, timeout):
         self.outbox.append((message, timeout))
         outcome = self.outcomes.pop(0) if self.outcomes else SendResult(
-            accepted=True, status=MessageStatus.QUEUED, provider_message_id=f'fake-{len(self.outbox)}',
+            accepted=True, status=MessageStatus.SENT, provider_message_id=f'fake-{len(self.outbox)}',
         )
         if callable(outcome):
             outcome = outcome(message)
@@ -95,9 +93,9 @@ CLOSED = dict(
 
 @override_settings(**CLOSED)
 class ProviderSelectionTests(SimpleTestCase):
-    def test_none_is_the_default_with_console_and_meta_the_others(self):
+    def test_none_is_the_default_with_console_meta_and_interakt_the_others(self):
         self.assertIsInstance(get_provider(), NoneProvider)
-        self.assertEqual(set(PROVIDERS), {'none', 'console', 'meta'})
+        self.assertEqual(set(PROVIDERS), {'none', 'console', 'meta', 'interakt'})
         with override_settings(COMMUNICATIONS_WHATSAPP_PROVIDER=' Console '):
             self.assertIsInstance(get_provider(), ConsoleProvider)
         self.assertIsInstance(get_provider('console'), ConsoleProvider)
@@ -105,7 +103,7 @@ class ProviderSelectionTests(SimpleTestCase):
     def test_an_unknown_provider_is_refused_never_guessed(self):
         for name in ('twilio', 'sms', '', 'fake'):
             with self.subTest(name=name), override_settings(COMMUNICATIONS_WHATSAPP_PROVIDER=name):
-                with self.assertRaisesMessage(ImproperlyConfigured, 'Choose one of: console, meta, none.'):
+                with self.assertRaisesMessage(ImproperlyConfigured, 'Choose one of: console, interakt, meta, none.'):
                     get_provider()
 
     def test_the_fake_exists_for_tests_only(self):
@@ -116,15 +114,15 @@ class ProviderSelectionTests(SimpleTestCase):
     def test_the_system_check_warns_about_a_misconfiguration_and_never_stops_startup(self):
         self.assertEqual(check_whatsapp_settings(), [])
         cases = (
-            ({'COMMUNICATIONS_WHATSAPP_PROVIDER': 'twilio'}, 'communications.W001', "Unknown WhatsApp provider 'twilio'"),
-            ({'COMMUNICATIONS_WHATSAPP_PROVIDER': ''}, 'communications.W001', "Unknown WhatsApp provider ''"),
-            ({'COMMUNICATIONS_WHATSAPP_PROVIDER': 'consol'}, 'communications.W001', "Unknown WhatsApp provider 'consol'"),
+            ({'COMMUNICATIONS_WHATSAPP_PROVIDER': 'twilio'}, 'communications.W001', "Unknown WhatsApp provider in COMMUNICATIONS_WHATSAPP_PROVIDER"),
+            ({'COMMUNICATIONS_WHATSAPP_PROVIDER': ''}, 'communications.W001', "Unknown WhatsApp provider in COMMUNICATIONS_WHATSAPP_PROVIDER"),
+            ({'COMMUNICATIONS_WHATSAPP_PROVIDER': 'consol'}, 'communications.W001', "Unknown WhatsApp provider in COMMUNICATIONS_WHATSAPP_PROVIDER"),
             ({'COMMUNICATIONS_RECIPIENT_ALLOWLIST': ['0501234567']}, 'communications.W002',
-             "'0501234567' is not an international number"),
-            ({'COMMUNICATIONS_PROVIDER_TIMEOUT': 0}, 'communications.W003', 'from 1 to 60, not 0.'),
-            ({'COMMUNICATIONS_PROVIDER_TIMEOUT': 120}, 'communications.W003', 'from 1 to 60, not 120.'),
-            ({'COMMUNICATIONS_PROVIDER_TIMEOUT': 'abc'}, 'communications.W003', "from 1 to 60, not 'abc'."),
-            ({'COMMUNICATIONS_PROVIDER_TIMEOUT': ''}, 'communications.W003', "from 1 to 60, not ''."),
+             "entry 1 is not an international number"),
+            ({'COMMUNICATIONS_PROVIDER_TIMEOUT': 0}, 'communications.W003', 'from 1 to 60.'),
+            ({'COMMUNICATIONS_PROVIDER_TIMEOUT': 120}, 'communications.W003', 'from 1 to 60.'),
+            ({'COMMUNICATIONS_PROVIDER_TIMEOUT': 'abc'}, 'communications.W003', "from 1 to 60."),
+            ({'COMMUNICATIONS_PROVIDER_TIMEOUT': ''}, 'communications.W003', "from 1 to 60."),
         )
         for changes, check_id, problem in cases:
             with self.subTest(check=check_id, changes=changes), override_settings(**changes):
@@ -147,32 +145,25 @@ class ProviderSelectionTests(SimpleTestCase):
 
 
 class ProviderBehaviourTests(SimpleTestCase):
-    def test_none_sends_nothing_and_reports_nothing(self):
+    def test_none_sends_nothing(self):
         provider = NoneProvider()
-        self.assertEqual((provider.sends, provider.statuses), (False, frozenset()))
+        self.assertFalse(provider.sends)
         with self.assertRaises(ProviderNotConfigured):
             provider.send(outgoing(), timeout=10)
-        self.assertFalse(provider.verify_webhook(object()))
 
-    def test_console_writes_the_message_to_the_log_and_reports_sent_only(self):
+    def test_console_logs_simulation_without_recipient_or_body(self):
         provider = ConsoleProvider()
         with self.assertLogs('communications.providers.console', 'INFO') as logged:
             result = provider.send(outgoing(text='✅ *Demo Confirmed!*\n\nHi'), timeout=10)
         self.assertEqual(result, SendResult(accepted=True, status=MessageStatus.SENT, provider_message_id='console-m-1'))
         line = logged.output[0]
         self.assertIn('not sent', line)
-        self.assertIn('DEMO_ACKNOWLEDGEMENT, message m-1', line)
-        self.assertIn('✅ *Demo Confirmed!*\n\nHi', line)
-        # The recipient by its last four digits only.
-        self.assertIn('+********4567', line)
-        self.assertNotIn('971501234567', line)
-        # It cannot know a delivery or a read, so it never reports one.
-        self.assertEqual(provider.statuses, {MessageStatus.SENT})
-        self.assertFalse(provider.reports(MessageStatus.DELIVERED) or provider.reports(MessageStatus.READ))
-        self.assertFalse(provider.verify_webhook(object()))
+        self.assertIn('message m-1', line)
+        self.assertNotIn('Demo Confirmed', line)
+        self.assertNotIn('4567', line)
 
     def test_a_send_result_says_what_happened(self):
-        SendResult(accepted=True, status=MessageStatus.QUEUED, provider_message_id='p-1')
+        SendResult(accepted=True, status=MessageStatus.SENT, provider_message_id='p-1')
         SendResult(accepted=False, error_code='TIMEOUT', retryable=True)
         for bad in (dict(accepted=True), dict(accepted=True, status=MessageStatus.DELIVERED),
                     dict(accepted=False), dict(accepted=False, status=MessageStatus.SENT, error_code='X')):
@@ -185,7 +176,7 @@ class ProviderBehaviourTests(SimpleTestCase):
         self.assertEqual(provider.send(outgoing(), timeout=5).error_code, 'TIMEOUT')
         with self.assertRaises(RuntimeError):
             provider.send(outgoing(), timeout=5)
-        self.assertEqual(provider.send(outgoing(), timeout=5).status, MessageStatus.QUEUED)
+        self.assertEqual(provider.send(outgoing(), timeout=5).status, MessageStatus.SENT)
         self.assertEqual([timeout for _message, timeout in FakeProvider.outbox], [5, 5, 5])
 
 
@@ -206,12 +197,12 @@ class WhatsAppFormattingTests(TestCase):
         values = {
             'demo_date': format_date(date(2026, 10, 28)), 'demo_time': format_time(time(19, 30)),
             'tutor_name': 'Tutor Anu', 'meeting_link': 'https://meet.google.com/abc-defg-hij',
-            'bde_name': 'Bde Anil', 'bde_phone': '+971 50 123 4567',
+            'bde_phone': '+971 50 123 4567',
         }
         confirmed = whatsapp_message(prd_text('DEMO_CONFIRMED'), values)
         self.assertTrue(confirmed.startswith("✅ *Demo Confirmed!*\n\nHi Sir/Ma'am,\n\n"))
         self.assertIn('⏰ Time: 7:30 PM IST\n\n💻 Join the class: https://meet.google.com/abc-defg-hij', confirmed)
-        self.assertTrue(confirmed.endswith('contact me at +971 50 123 4567.\n\n*Bde Anil*\n\n*Eduport Plus*'))
+        self.assertTrue(confirmed.endswith('contact me at +971 50 123 4567.\n\n*Eduport Plus*'))
         ack = whatsapp_message(prd_text('DEMO_ACKNOWLEDGEMENT'), values)
         self.assertIn('Demo class on *Wed, 28 Oct 2026 at 7:30 PM IST*. We will share', ack)
         self.assertEqual(len(PRD), 8)
@@ -247,16 +238,16 @@ class WhatsAppFormattingTests(TestCase):
                 self.assertEqual(message.count('\n'), own.count('\n'))
                 self.assertNotIn('\n> ', message)
 
-    def test_a_name_full_of_marks_keeps_the_signature_bold(self):
-        message = whatsapp_message(prd_text('DEMO_AFTER_ACTIVITY'), {'bde_name': 'Anil ** Kumar*'})
+    def test_a_value_full_of_marks_keeps_the_templates_bold(self):
+        message = whatsapp_message(prd_text('DEMO_ACKNOWLEDGEMENT'), {'demo_date': 'Wed ** 28*', 'demo_time': '7:30 PM'})
         star = chr(0x2217)
-        self.assertTrue(message.endswith(f'*Anil {star}{star} Kumar{star}*\n\n*Eduport Plus*'))
+        self.assertIn(f' on *Wed {star}{star} 28{star} at 7:30 PM IST*. ', message)
 
     def test_an_empty_value_still_blocks_the_message(self):
         for blank in ('', '   ', '\n\t'):
             with self.subTest(blank=repr(blank)), self.assertRaises(MissingValues) as caught:
-                whatsapp_message(prd_text('DEMO_AFTER_ACTIVITY'), {'bde_name': blank})
-            self.assertEqual(caught.exception.names, ['bde_name'])
+                whatsapp_message(prd_text('DEMO_ACKNOWLEDGEMENT'), {'demo_date': blank, 'demo_time': '7:30 PM'})
+            self.assertEqual(caught.exception.names, ['demo_date'])
 
 
 class WhatsAppOnlyTests(SimpleTestCase):
@@ -335,7 +326,7 @@ class SafetyGateTests(SimpleTestCase):
     def test_a_malformed_allow_list_entry_holds_every_message_back(self):
         self.assertEqual(sending_block(UAE), SendBlock.MISCONFIGURED)
         # The allow-list itself still refuses the entry, saying which.
-        with self.assertRaisesMessage(ImproperlyConfigured, "'0501234567' is not an international number"):
+        with self.assertRaisesMessage(ImproperlyConfigured, "entry 1 is not an international number"):
             allowlist()
 
     @override_settings(**{**CLOSED, 'COMMUNICATIONS_SENDING_ENABLED': True, 'COMMUNICATIONS_WHATSAPP_PROVIDER': 'console',

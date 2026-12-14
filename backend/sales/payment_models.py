@@ -12,6 +12,9 @@ class SaleKind(models.TextChoices):
     TOKEN = 'TOKEN', 'Token Sale'
     # A Mentor's further purchase for an enrolled student: its own Sale on the same account.
     ADDITIONAL = 'ADDITIONAL', 'Additional purchase'
+    # Payments a prefilled student made before Eduport Plus kept their records, imported from the
+    # source sheets as they were (students.legacy_import): no quote, purchase or provider record.
+    HISTORICAL = 'HISTORICAL', 'Imported history'
 
 
 INITIAL_KINDS = ('NEW', 'TOKEN')
@@ -27,6 +30,13 @@ class PaymentMethod(models.TextChoices):
     TRANSFER = 'TRANSFER', 'Account Transfer'
     AJAS_UAE = 'AJAS_UAE', 'AJAS – CEO UAE Account'
     AJAS_INDIA = 'AJAS_INDIA', 'AJAS – CEO Indian Account'
+    # A payment received before Eduport Plus kept its records, imported from the source sheet with its
+    # evidence (sales.ImportedPaymentRecord). Never collected through the API: no provider, no receipt file.
+    IMPORTED = 'IMPORTED', 'Imported record'
+
+
+# The methods a collection may use: every one but an imported record.
+COLLECTION_METHOD_CHOICES = [(method.value, method.label) for method in PaymentMethod if method != PaymentMethod.IMPORTED]
 
 
 class PaymentStatus(models.TextChoices):
@@ -65,14 +75,16 @@ class Sale(models.Model):
 
     class Meta:
         constraints = [
-            models.CheckConstraint(condition=Q(kind__in=['NEW', 'ADDITIONAL']) | Q(kind='TOKEN', expected_start_date__isnull=False, reservation_reference__isnull=False), name='sales_token_has_date_reference'),
+            models.CheckConstraint(condition=Q(kind__in=['NEW', 'ADDITIONAL', 'HISTORICAL']) | Q(kind='TOKEN', expected_start_date__isnull=False, reservation_reference__isnull=False), name='sales_token_has_date_reference'),
             models.CheckConstraint(condition=Q(balance_due_date__isnull=True) | Q(kind='TOKEN'), name='sales_balance_due_date_token_only'),
             models.CheckConstraint(condition=Q(kind__in=INITIAL_KINDS, student__isnull=True, enrolled_at__isnull=True)
                                    | Q(kind__in=INITIAL_KINDS, student__isnull=False, enrolled_at__isnull=False)
-                                   | Q(kind='ADDITIONAL', student__isnull=False, enrolled_at__isnull=True), name='sales_enrollment_fields_together'),
+                                   | Q(kind__in=['ADDITIONAL', 'HISTORICAL'], student__isnull=False, enrolled_at__isnull=True), name='sales_enrollment_fields_together'),
             models.CheckConstraint(condition=Q(kind__in=INITIAL_KINDS, enquiry__isnull=False, original_bde__isnull=False)
-                                   | Q(kind='ADDITIONAL', enquiry__isnull=True, reservation_reference__isnull=True), name='sales_kind_origin'),
+                                   | Q(kind__in=['ADDITIONAL', 'HISTORICAL'], enquiry__isnull=True, reservation_reference__isnull=True), name='sales_kind_origin'),
             models.UniqueConstraint(fields=['student'], condition=Q(kind__in=INITIAL_KINDS), name='sales_one_initial_sale_per_student'),
+            # One imported history per student account: a repeated import finds it instead of adding another.
+            models.UniqueConstraint(fields=['account'], condition=Q(kind='HISTORICAL'), name='sales_one_history_per_account'),
         ]
 
 
@@ -156,6 +168,10 @@ class Payment(models.Model):
     # Who actually paid, as Stripe reported it (name, email, phone, country,
     # card brand/last4/country). Evidence only: never used to identify a student.
     payer_details = models.JSONField(default=dict, blank=True)
+    # Add Payment on an AutoPay converted to ordinary payment (sales.student_finance): the EMI this payment
+    # collects, for exactly its amount and classes. Received, it settles that EMI (sales 0027 triggers).
+    emi = models.ForeignKey('sales.AutopayInstallment', on_delete=models.PROTECT, null=True, blank=True,
+                            related_name='ordinary_payments')
     verified_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(default=timezone.now, editable=False)
 
@@ -166,10 +182,18 @@ class Payment(models.Model):
             models.CheckConstraint(condition=Q(status__in=PaymentStatus.values), name='sales_payment_known_status'),
             models.CheckConstraint(condition=Q(method__in=PaymentMethod.values), name='sales_payment_known_method'),
             models.CheckConstraint(condition=Q(collection_mode__in=CollectionMode.values), name='sales_payment_collection_mode'),
-            models.CheckConstraint(condition=Q(purpose='TOKEN', classes=0, amount=100, purchase__isnull=True) | Q(purpose='TUITION', classes__gt=0, purchase__isnull=False), name='sales_payment_allocation_shape'),
+            # Imported tuition has no purchase: no quote ever existed for it (SaleKind.HISTORICAL).
+            models.CheckConstraint(condition=Q(purpose='TOKEN', classes=0, amount=100, purchase__isnull=True)
+                                   | Q(purpose='TUITION', classes__gt=0, purchase__isnull=False)
+                                   | Q(purpose='TUITION', classes__gt=0, purchase__isnull=True, method='IMPORTED'),
+                                   name='sales_payment_allocation_shape'),
             models.UniqueConstraint(fields=['sale'], condition=Q(status='PENDING', collection_scope='INITIAL'), name='sales_one_pending_initial'),
             models.CheckConstraint(condition=Q(collection_scope='INITIAL') | Q(collection_scope='BILLING_INSTALLMENT', purpose='TUITION', purchase__isnull=False), name='sales_payment_collection_scope'),
             models.UniqueConstraint(fields=['sale'], condition=Q(purpose='TOKEN', status='SUCCEEDED'), name='sales_one_received_token'),
+            # An EMI has at most one ordinary payment open or received; an expired or failed one frees it.
+            models.UniqueConstraint(fields=['emi'], condition=Q(status__in=['PENDING', 'SUCCEEDED']), name='sales_one_live_emi_payment'),
+            models.CheckConstraint(condition=Q(emi__isnull=True) | Q(purpose='TUITION', collection_scope='INITIAL', purchase__isnull=False),
+                                   name='sales_emi_payment_shape'),
         ]
 
 

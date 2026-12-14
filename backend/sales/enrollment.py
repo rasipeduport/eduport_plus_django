@@ -8,7 +8,7 @@ from django.utils import timezone
 from invitations.models import Invitation
 from students.models import Student
 from .payment_models import SalesSequence
-from .payments import audit, received, refusal
+from .payments import audit, received, received_payments, refusal
 
 
 def next_number(name):
@@ -48,7 +48,7 @@ def enroll(sale, purchase, actor, request=None):
         profile=account, student_code=code, full_name=student_account.student_name,
         mobile_number=lead.phone_key, country=lead.country, school_name=lead.school_name,
         grade=lead.grade, syllabus=purchase.quote.revision.board, timezone=lead.student_timezone or None,
-        admission_date=timezone.localdate(), total_class_quota=paid['classes'], quota_source='PAYMENTS',
+        admission_date=timezone.localdate(), total_class_quota=0, quota_source='PAYMENTS',
         tutor=demo.assigned_tutor if demo else None, meet_link=demo.tutor_meet_link if demo else None,
     )
     # The account keeps its SA reference and gains the Student/EDP ID; it is
@@ -60,6 +60,13 @@ def enroll(sale, purchase, actor, request=None):
     sale.save(update_fields=['student', 'enrolled_at'])
     purchase.student = student
     purchase.save(update_fields=['student'])
+    # The tuition received so far (the payment enrolling the student) adds its classes to the
+    # quota through the class-credit ledger, as every later payment does (sales.class_credits).
+    from . import class_credits
+    from .credit_models import CreditSource
+    for row in received_payments(sale.payments.all()).filter(purpose='TUITION').order_by('verified_at', 'created_at', 'pk'):
+        class_credits.credit(row, CreditSource.ENROLLMENT, student_id=student.pk)
+    student.refresh_from_db(fields=['total_class_quota'])
     create_invitation(student, account, password, actor,
                       extra_data={'source': 'INITIAL_SALE', 'enquiry_id': str(lead.pk), 'sale_id': str(sale.pk)})
     audit('student.enrolled', sale, actor, request, student_code=student.student_code,

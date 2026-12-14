@@ -175,15 +175,27 @@ def consumes_credit(session):
     return True
 
 
+def historical_attended_hours(student):
+    """
+    Hours a prefilled student attended before Eduport Plus kept their classes
+    (students.StudentOpeningBalance), or 0. They are not Session rows.
+    """
+    from students.models import StudentOpeningBalance
+    hours = StudentOpeningBalance.objects.filter(student_id=student.pk).values_list('attended_hours', flat=True).first()
+    return float(hours or 0)
+
+
 def calculate_credits_used(student):
     """
-    Total hours consumed by the student's sessions: every class but a
-    cancelled one, or one recorded as not conducted for a reason other than
-    the student's no-show (CREDIT_RETURNED). A class nobody has recorded an
+    Total hours of the student's quota used: every class but a cancelled one,
+    or one recorded as not conducted for a reason other than the student's
+    no-show (CREDIT_RETURNED), plus the hours a prefilled student had already
+    attended (historical_attended_hours). A class nobody has recorded an
     outcome for keeps its hours used: the clock alone never changes a quota.
+    The booking check, the Hub's quota card and Additional Hours all read it.
     """
     existing_sessions = Session.objects.filter(student=student).exclude(CREDIT_RETURNED)
-    credits_used = 0.0
+    credits_used = historical_attended_hours(student)
     for s in existing_sessions:
         credits_used += (s.end_time - s.start_time).total_seconds() / 3600.0
     return credits_used
@@ -454,6 +466,47 @@ def handover_conflict_response_data(moving, conflict, tutor):
         "error": body["code"],
         "message": body["error"],
         "conflict": {**body["conflict"], "moving_session_id": str(moving.id)},
+    }
+
+
+# A class is only ever booked for a time still to come: its start strictly
+# later than now. Compared as instants (both timezone-aware), so the zone a
+# wall time was entered in only decides which instant it names -- a 6 PM New
+# York class is still to come while it is already past 6 PM in India. No
+# lead time beyond that, and nobody is exempt: a class whose start has passed
+# can never be started (sessions.lifecycle.start_session), so it could never
+# be completed or earn.
+START_IN_PAST = 'START_IN_PAST'
+
+
+def starts_in_future(start_time, now):
+    """Whether a class starting at ``start_time`` may still be scheduled at ``now``: strictly later."""
+    return start_time > now
+
+
+def _format_start(start_time, zone_name):
+    """"4:09 AM IST on Tue 8 Dec 2026" in ``zone_name``."""
+    start = start_time.astimezone(ZoneInfo(zone_name))
+    clock = f"{(start.hour % 12) or 12}:{start.minute:02d} {'AM' if start.hour < 12 else 'PM'}"
+    return f"{clock} {start.strftime('%Z') or zone_name} on {start:%a} {start.day} {start:%b} {start.year}"
+
+
+def start_in_past_response_data(start_time, student, zone_name=None, label=None):
+    """
+    Body of the 400 answered when a class would start at or before now
+    (START_IN_PAST). The start is shown in ``zone_name`` (the zone the mentor
+    scheduled in), falling back to the student's zone, then IST.
+    """
+    if not zone_name or not is_valid_timezone(zone_name):
+        zone_name = student.timezone if is_valid_timezone(getattr(student, 'timezone', None)) else DEFAULT_TIMEZONE
+    prefix = label or "This session"
+    return {
+        "error": (
+            f"{prefix} cannot start in the past: {_format_start(start_time, zone_name)} has already passed. "
+            f"Choose a date and time later than now."
+        ),
+        "code": START_IN_PAST,
+        "start_time": start_time.isoformat(),
     }
 
 

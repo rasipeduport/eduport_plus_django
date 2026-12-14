@@ -13,8 +13,9 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { EXAM_VIEW, PERMISSIONS, SESSION_VIEW, can, canAny } from '@/lib/access';
+import { ACTION_LABELS, STATUS_ACTIONS, studentStatus } from '@/lib/student-status';
 import { EditStudentProfileSheet } from './edit-student-profile-sheet';
-import { ChangeStatusDialog } from './change-status-dialog';
+import { StudentStatusDialog } from './student-status-dialog';
 import { ReassignStaffDialog } from './reassign-staff-dialog';
 import { StudentHistorySheet } from './student-history-sheet';
 import { PurgeStudentDialog } from './purge-student-dialog';
@@ -23,7 +24,9 @@ import { PurgeStudentDialog } from './purge-student-dialog';
  * Row actions for the admin/mentor students table: "View profile" next to the
  * menu, then the menu itself. Item order, separators and labels follow the
  * Hub's action cell; the admin-only block (reassign, history, purge) is gated
- * here and again by the API.
+ * here and again by the API. The account-status actions are the ones the
+ * student's current status allows (lib/student-status.js), for admins only;
+ * each opens a confirmation that asks for the reason.
  *
  * The profile page reuses this component for its header actions, with
  * `showProfileLink={false}` -- every action a row offers is available there
@@ -38,6 +41,8 @@ import { PurgeStudentDialog } from './purge-student-dialog';
  */
 export function ActionCell({ student, user, onChanged, showProfileLink = true }) {
   const [profileOpen, setProfileOpen] = useState(false);
+  // The status action being confirmed; kept while the dialog closes so its text does not change.
+  const [statusAction, setStatusAction] = useState(null);
   const [statusOpen, setStatusOpen] = useState(false);
   const [reassignOpen, setReassignOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -45,6 +50,8 @@ export function ActionCell({ student, user, onChanged, showProfileLink = true })
 
   // Each item follows the permission the API checks for it.
   const canChange = can(user, PERMISSIONS.changeStudentDetails);
+  const canChangeStatus = can(user, PERMISSIONS.changeStudentStatus);
+  const statusActions = canChangeStatus ? (STATUS_ACTIONS[studentStatus(student.status).value] ?? []) : [];
   const canReassign = can(user, PERMISSIONS.reassignStudentStaff);
   // The history sheet reads the student's whole activity log.
   const canSeeHistory = can(user, PERMISSIONS.viewAllActivity);
@@ -88,7 +95,17 @@ export function ActionCell({ student, user, onChanged, showProfileLink = true })
               <Link to={`/exams?student_id=${student.id}`}>Manage Exams</Link>
             </DropdownMenuItem>
           ) : null}
-          {canChange ? <DropdownMenuItem onSelect={() => setStatusOpen(true)}>Change Status</DropdownMenuItem> : null}
+          {statusActions.map((action) => (
+            <DropdownMenuItem
+              key={action}
+              onSelect={() => {
+                setStatusAction(action);
+                setStatusOpen(true);
+              }}
+            >
+              {ACTION_LABELS[action]}
+            </DropdownMenuItem>
+          ))}
           {canReassign || canSeeHistory ? (
             <>
               <DropdownMenuSeparator />
@@ -110,10 +127,16 @@ export function ActionCell({ student, user, onChanged, showProfileLink = true })
       </DropdownMenu>
 
       {canChange ? (
-        <>
-          <EditStudentProfileSheet student={student} open={profileOpen} onOpenChange={setProfileOpen} onSaved={onChanged} />
-          <ChangeStatusDialog student={student} open={statusOpen} onOpenChange={setStatusOpen} onSaved={onChanged} />
-        </>
+        <EditStudentProfileSheet student={student} open={profileOpen} onOpenChange={setProfileOpen} onSaved={onChanged} />
+      ) : null}
+      {canChangeStatus && statusAction ? (
+        <StudentStatusDialog
+          student={student}
+          action={statusAction}
+          open={statusOpen}
+          onOpenChange={setStatusOpen}
+          onSaved={onChanged}
+        />
       ) : null}
       {canReassign ? (
         <ReassignStaffDialog student={student} open={reassignOpen} onOpenChange={setReassignOpen} onSaved={onChanged} />

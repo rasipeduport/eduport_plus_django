@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { format } from 'date-fns';
-import { AlertTriangleIcon, ChevronDownIcon, ExternalLinkIcon, InfoIcon, PlusIcon, XIcon } from 'lucide-react';
+import { AlertTriangleIcon, ChevronDownIcon, PlusIcon, XIcon } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { ButtonGroup } from '@/components/ui/button-group';
@@ -10,8 +10,11 @@ import { Label } from '@/components/ui/label';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Separator } from '@/components/ui/separator';
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@/components/ui/sheet';
+import { useMinuteClock } from '@/hooks/use-minute-clock';
 import api from '@/lib/api';
 import { describeApiError } from '@/lib/api-errors';
+import { futureCalendarRange, futureSlotOptions, keepFuture, slotHasPassed, startInPastMessage } from '@/lib/future-slots';
+import { classIndexIn, invalidParts, isTimeRefusal, revealError } from '@/lib/scheduling-errors';
 import { cn, normalizeTitle } from '@/lib/utils';
 import {
   DEFAULT_TIMEZONE,
@@ -22,13 +25,10 @@ import {
   zonedWallTimeToUtc,
 } from '@/lib/timezone';
 
+import { PlanDetailsButton } from './plan-details';
 import { SchedulingError } from './scheduling-error';
 import { TimeSelect } from './time-select';
 import { TimezoneSelect } from './timezone-select';
-
-// The Hub links every booking to one shared planning folder; neither backend
-// stores a per-student plan URL. Same constant as the Hub's sheet.
-const PLAN_DRIVE_URL = 'https://drive.google.com/drive/folders/1xebuhtrury_sqyS-9rXCCmZ0bI7AdRJj';
 
 const MAX_SERIES_ITEMS = 20;
 const HOURS = Array.from({ length: 12 }, (_, i) => i + 1);
@@ -122,20 +122,45 @@ function Switch({ checked, onCheckedChange, id, disabled }) {
   );
 }
 
-function ClassRowEditor({ row, index, compact, canRemove, onChange, onRemove }) {
+/**
+ * One class's date / time / duration. Only a start strictly later than `now` may be picked, judged in `zone` -- the
+ * student's zone the times are entered in, never the device's (lib/future-slots): days before today there are
+ * disabled, and on today the hours, minutes and AM/PM already gone; a change that would still leave a past time
+ * selected clears the part that has passed. Only the clock moving on can make a picked time pass, which the row
+ * then says.
+ *
+ * `error`, an error about this class, is shown right above its date and time, and the parts it is about are marked
+ * invalid -- the missing ones, or else all of them (lib/scheduling-errors) -- pointing at it (`errorId`).
+ */
+function ClassRowEditor({ row, index, compact, canRemove, onChange, onRemove, zone, now, error, errorId }) {
   const [calendarOpen, setCalendarOpen] = useState(false);
+  const flagged = error ? invalidParts(row) : () => false;
+  const errorProps = (part) => (flagged(part) ? { 'aria-invalid': true, 'aria-describedby': errorId } : {});
+  const errorBox = error ? <SchedulingError id={errorId} error={error} /> : null;
 
-  const set = (key, value) => onChange({ ...row, [key]: value });
+  // Whatever order the parts are picked in, a part that would leave a past time selected is cleared (keepFuture).
+  const set = (key, value) => onChange(keepFuture({ ...row, [key]: value }, zone, now, MINUTE_OPTIONS));
+  const range = futureCalendarRange(zone, now);
+  const offer = futureSlotOptions(row, zone, now, { hours: HOUR_OPTIONS, minutes: MINUTE_OPTIONS });
+  // The row's own note that its time has passed gives way to an error shown for it (the same thing, said once).
+  const passed = !error && slotHasPassed(row, zone, now);
+  const passedNote = passed && (
+    <p className="text-destructive m-0 text-xs" data-testid="slot-passed">
+      {compact ? `Class ${index + 1}: this` : 'This'} time has already passed in {timezoneShortLabel(zone)}. Choose a
+      later date or time.
+    </p>
+  );
 
   if (!compact) {
     return (
-      <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-3" data-error-scope={error ? '' : undefined}>
+        {errorBox}
         <div className="flex flex-wrap items-end gap-3">
           <div className="flex flex-col gap-1.5">
             <span className="text-muted-foreground text-xs">Date</span>
             <Popover modal open={calendarOpen} onOpenChange={setCalendarOpen}>
               <PopoverTrigger asChild>
-                <Button type="button" variant="outline" className="w-48 justify-between font-normal">
+                <Button type="button" variant="outline" className="w-48 justify-between font-normal dark:aria-invalid:border-destructive" {...errorProps('date')}>
                   <span className="truncate">{row.date ? format(row.date, 'PPP') : 'Select date'}</span>
                   <ChevronDownIcon className="shrink-0" />
                 </Button>
@@ -146,6 +171,10 @@ function ClassRowEditor({ row, index, compact, canRemove, onChange, onRemove }) 
                   selected={row.date}
                   captionLayout="dropdown"
                   defaultMonth={row.date}
+                  disabled={{ before: range.first }}
+                  startMonth={range.first}
+                  today={range.first}
+                  endMonth={range.last}
                   onSelect={(date) => {
                     set('date', date);
                     setCalendarOpen(false);
@@ -162,18 +191,22 @@ function ClassRowEditor({ row, index, compact, canRemove, onChange, onRemove }) 
                 ariaLabel="Hour"
                 value={row.hour}
                 onValueChange={(v) => set('hour', v)}
-                options={HOUR_OPTIONS}
+                options={offer.hours}
                 placeholder="HH"
                 className="w-20"
+                invalid={flagged('hour')}
+                describedBy={errorId}
               />
               <span className="text-muted-foreground">:</span>
               <TimeSelect
                 ariaLabel="Minute"
                 value={row.minute}
                 onValueChange={(v) => set('minute', v)}
-                options={MINUTE_OPTIONS}
+                options={offer.minutes}
                 placeholder="MM"
                 className="w-20"
+                invalid={flagged('minute')}
+                describedBy={errorId}
               />
               <ButtonGroup className="ml-1">
                 <Button
@@ -181,6 +214,9 @@ function ClassRowEditor({ row, index, compact, canRemove, onChange, onRemove }) 
                   size="sm"
                   variant={row.meridiem === 'AM' ? 'default' : 'outline'}
                   onClick={() => set('meridiem', 'AM')}
+                  disabled={offer.amDisabled}
+                  className="dark:aria-invalid:border-destructive"
+                  {...errorProps('meridiem')}
                 >
                   AM
                 </Button>
@@ -189,6 +225,9 @@ function ClassRowEditor({ row, index, compact, canRemove, onChange, onRemove }) 
                   size="sm"
                   variant={row.meridiem === 'PM' ? 'default' : 'outline'}
                   onClick={() => set('meridiem', 'PM')}
+                  disabled={offer.pmDisabled}
+                  className="dark:aria-invalid:border-destructive"
+                  {...errorProps('meridiem')}
                 >
                   PM
                 </Button>
@@ -196,6 +235,8 @@ function ClassRowEditor({ row, index, compact, canRemove, onChange, onRemove }) 
             </div>
           </div>
         </div>
+
+        {passedNote}
 
         <div className="flex flex-col gap-2">
           <Label>Duration</Label>
@@ -218,12 +259,13 @@ function ClassRowEditor({ row, index, compact, canRemove, onChange, onRemove }) 
   }
 
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex flex-col gap-1" data-error-scope={error ? '' : undefined}>
       <span className="text-muted-foreground text-xs">Class {index + 1}</span>
+      {errorBox}
       <div className="flex flex-wrap items-center gap-1.5">
         <Popover modal open={calendarOpen} onOpenChange={setCalendarOpen}>
           <PopoverTrigger asChild>
-            <Button type="button" variant="outline" size="sm" className="h-9 w-[88px] justify-between px-2 font-normal">
+            <Button type="button" variant="outline" size="sm" className="h-9 w-[88px] justify-between px-2 font-normal dark:aria-invalid:border-destructive" {...errorProps('date')}>
               <span className="truncate">{row.date ? format(row.date, 'd MMM') : 'Date'}</span>
               <ChevronDownIcon className="size-3.5 shrink-0" />
             </Button>
@@ -234,6 +276,10 @@ function ClassRowEditor({ row, index, compact, canRemove, onChange, onRemove }) 
               selected={row.date}
               captionLayout="dropdown"
               defaultMonth={row.date}
+              disabled={{ before: range.first }}
+              startMonth={range.first}
+              today={range.first}
+              endMonth={range.last}
               onSelect={(date) => {
                 set('date', date);
                 setCalendarOpen(false);
@@ -246,17 +292,21 @@ function ClassRowEditor({ row, index, compact, canRemove, onChange, onRemove }) 
           ariaLabel="Hour"
           value={row.hour}
           onValueChange={(v) => set('hour', v)}
-          options={HOUR_OPTIONS}
+          options={offer.hours}
           placeholder="HH"
           className="w-16 px-2"
+          invalid={flagged('hour')}
+          describedBy={errorId}
         />
         <TimeSelect
           ariaLabel="Minute"
           value={row.minute}
           onValueChange={(v) => set('minute', v)}
-          options={MINUTE_OPTIONS}
+          options={offer.minutes}
           placeholder="MM"
           className="w-16 px-2"
+          invalid={flagged('minute')}
+          describedBy={errorId}
         />
         <ButtonGroup>
           <Button
@@ -264,7 +314,9 @@ function ClassRowEditor({ row, index, compact, canRemove, onChange, onRemove }) 
             size="sm"
             variant={row.meridiem === 'AM' ? 'default' : 'outline'}
             onClick={() => set('meridiem', 'AM')}
-            className="px-2"
+            disabled={offer.amDisabled}
+            className="px-2 dark:aria-invalid:border-destructive"
+            {...errorProps('meridiem')}
           >
             AM
           </Button>
@@ -273,7 +325,9 @@ function ClassRowEditor({ row, index, compact, canRemove, onChange, onRemove }) 
             size="sm"
             variant={row.meridiem === 'PM' ? 'default' : 'outline'}
             onClick={() => set('meridiem', 'PM')}
-            className="px-2"
+            disabled={offer.pmDisabled}
+            className="px-2 dark:aria-invalid:border-destructive"
+            {...errorProps('meridiem')}
           >
             PM
           </Button>
@@ -292,6 +346,7 @@ function ClassRowEditor({ row, index, compact, canRemove, onChange, onRemove }) 
           </Button>
         )}
       </div>
+      {passedNote}
     </div>
   );
 }
@@ -320,7 +375,19 @@ export function NewSessionSheet({ student, creditsUsed = 0, open, onOpenChange, 
   const [timezone, setTimezone] = useState(initialTimezone);
 
   const [isSaving, setIsSaving] = useState(false);
-  const [error, setError] = useState('');
+  // What was refused and where it is shown (lib/scheduling-errors) -- one place only: beside the title
+  // ({ at: 'title' }), above a class's date and time ({ at: 'class', index }), or, about no one field, right above
+  // Create ({ at: 'form' }), outside the scrolling part so it is always in view.
+  const [problem, setProblem] = useState(null);
+  const fail = (at, error, index = null) => setProblem({ at, error, index });
+  const classError = (index) => (problem?.at === 'class' && problem.index === index ? problem.error : null);
+  // What may still be picked moves on with the clock while the sheet is open (only a time still to come).
+  const now = useMinuteClock();
+  const sheetRef = useRef(null);
+  // Each error is brought into view as it is shown, with the focus on the field it is about.
+  useEffect(() => {
+    if (problem) revealError(sheetRef.current);
+  }, [problem]);
 
   // The page mounts one sheet and the filtered student can change while it is
   // closed, so the form re-syncs from the student each time it opens.
@@ -334,7 +401,7 @@ export function NewSessionSheet({ student, creditsUsed = 0, open, onOpenChange, 
       setIsSeries(false);
       setClasses([emptyClass()]);
       setTimezone(initialTimezone);
-      setError('');
+      setProblem(null);
     }
   }
 
@@ -357,7 +424,7 @@ export function NewSessionSheet({ student, creditsUsed = 0, open, onOpenChange, 
     setIsSeries(false);
     setClasses([emptyClass()]);
     setTimezone(initialTimezone);
-    setError('');
+    setProblem(null);
   };
 
   const handleOpenChange = (value) => {
@@ -366,12 +433,31 @@ export function NewSessionSheet({ student, creditsUsed = 0, open, onOpenChange, 
     onOpenChange(value);
   };
 
+  // An error about the classes goes once they change: the one about a class edited, or -- as the rows renumber,
+  // switch between one and a series, or move to another zone -- any of them.
+  const clearClassError = (index = null) =>
+    setProblem((prev) => (prev?.at === 'class' && (index === null || prev.index === index) ? null : prev));
+
   const updateRow = (index, next) => {
     setClasses((prev) => prev.map((c, i) => (i === index ? next : c)));
+    clearClassError(index);
   };
 
   const removeRow = (index) => {
     setClasses((prev) => prev.filter((_, i) => i !== index));
+    clearClassError();
+  };
+
+  const changeSeries = (value) => {
+    setIsSeries(value);
+    clearClassError();
+  };
+
+  // Another zone moves "today": a class whose day or time has now passed there loses that part (keepFuture).
+  const changeTimezone = (zone) => {
+    setTimezone(zone);
+    setClasses((prev) => prev.map((c) => keepFuture(c, zone, Date.now(), MINUTE_OPTIONS)));
+    clearClassError();
   };
 
   const addRow = () => {
@@ -381,18 +467,18 @@ export function NewSessionSheet({ student, creditsUsed = 0, open, onOpenChange, 
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    setError('');
+    setProblem(null);
 
     if (!studentId) {
-      setError('Missing student scope.');
+      fail('form', 'Missing student scope.');
       return;
     }
     if (!hasTutor) {
-      setError('This student has no tutor assigned. Assign a tutor before creating a session.');
+      fail('form', 'This student has no tutor assigned. Assign a tutor before creating a session.');
       return;
     }
     if (!normalizedTitle) {
-      setError('Please enter a session title.');
+      fail('title', 'Please enter a session title.');
       return;
     }
 
@@ -404,21 +490,28 @@ export function NewSessionSheet({ student, creditsUsed = 0, open, onOpenChange, 
       const label = isSeries ? `Class ${i + 1}` : 'this session';
       const wall = wallTimeFor(row);
       if (!wall) {
-        setError(`Please complete date, hour, minute, and AM/PM for ${label}.`);
+        fail('class', `Please complete date, hour, minute, and AM/PM for ${label}.`, i);
         return;
       }
       // Catches DST gaps before a round trip; the API re-checks anyway.
+      let instant;
       try {
-        zonedWallTimeToUtc(wall, timezone);
+        instant = zonedWallTimeToUtc(wall, timezone);
       } catch (err) {
-        setError(err instanceof Error ? `${label}: ${err.message}` : `${label}: invalid date and time.`);
+        fail('class', err instanceof Error ? `${label}: ${err.message}` : `${label}: invalid date and time.`, i);
+        return;
+      }
+      // Every class must start strictly later than now (the API's START_IN_PAST), judged as instants -- the
+      // student's zone decides which instant a wall time names, the device's zone never does.
+      if (instant.getTime() <= Date.now()) {
+        fail('class', startInPastMessage(isSeries ? `Class ${i + 1}` : 'This session', instant, timezone), i);
         return;
       }
       items.push({ local_date: wall.date, local_time: wall.time, duration_hours: row.duration });
     }
 
     if (overBudget) {
-      setError(`Selected ${isSeries ? 'series' : 'duration'} exceeds the remaining quota balance.`);
+      fail('form', `Selected ${isSeries ? 'series' : 'duration'} exceeds the remaining quota balance.`);
       return;
     }
 
@@ -431,9 +524,7 @@ export function NewSessionSheet({ student, creditsUsed = 0, open, onOpenChange, 
         try {
           await api.put('/api/students/', { id: studentId, timezone });
         } catch (err) {
-          setError(
-            err.response?.data?.message || err.response?.data?.error || "Failed to update the student's timezone."
-          );
+          fail('form', err.response?.data?.message || err.response?.data?.error || "Failed to update the student's timezone.");
           return;
         }
       }
@@ -448,8 +539,17 @@ export function NewSessionSheet({ student, creditsUsed = 0, open, onOpenChange, 
         });
       } catch (err) {
         // A 409 names the session that blocks the slot (tutor or student);
-        // the API's text and the conflict details are shown as they came.
-        setError(err.response ? describeApiError(err, 'Failed to create session(s).') : 'Network error. Please try again.');
+        // the API's text and the conflict details are shown as they came --
+        // above the class it is about when it is about a class's time (it has
+        // passed, or clashes: "Class 2 ..." in a series), else by Create.
+        if (!err.response) {
+          fail('form', 'Network error. Please try again.');
+          return;
+        }
+        const refused = describeApiError(err, 'Failed to create session(s).');
+        const index = isTimeRefusal(refused) ? (isSeries ? classIndexIn(refused.message) : 0) : null;
+        if (index !== null && index < effective.length) fail('class', refused, index);
+        else fail('form', refused);
         return;
       }
 
@@ -470,20 +570,11 @@ export function NewSessionSheet({ student, creditsUsed = 0, open, onOpenChange, 
 
   return (
     <Sheet open={open} onOpenChange={handleOpenChange}>
-      <SheetContent side="right" className="flex flex-col sm:max-w-md">
+      <SheetContent ref={sheetRef} side="right" className="flex flex-col sm:max-w-md">
         <SheetHeader>
           <SheetTitle>New Session</SheetTitle>
           <SheetDescription>Schedule a new 1-to-1 session for this student.</SheetDescription>
-          <a
-            href={PLAN_DRIVE_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="bg-muted/40 hover:bg-muted text-foreground mt-2 flex items-center gap-2 rounded-md border px-3 py-2 text-sm transition-colors"
-          >
-            <InfoIcon className="text-muted-foreground size-4 shrink-0" />
-            <span>View plan details in Drive</span>
-            <ExternalLinkIcon className="text-muted-foreground ml-auto size-3.5 shrink-0" />
-          </a>
+          <PlanDetailsButton studentId={studentId} />
         </SheetHeader>
 
         <form id="new-session-form" onSubmit={handleSubmit} className="flex flex-1 flex-col gap-6 overflow-y-auto px-4 py-2">
@@ -494,13 +585,19 @@ export function NewSessionSheet({ student, creditsUsed = 0, open, onOpenChange, 
             </div>
           )}
 
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-2" data-error-scope={problem?.at === 'title' ? '' : undefined}>
             <Label htmlFor="session-title">Session Title</Label>
+            {problem?.at === 'title' && <SchedulingError id="session-title-error" error={problem.error} />}
             <Input
               id="session-title"
               value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              onChange={(e) => {
+                setTitle(e.target.value);
+                setProblem((prev) => (prev?.at === 'title' ? null : prev));
+              }}
               placeholder="e.g. Real Numbers"
+              aria-invalid={problem?.at === 'title' || undefined}
+              aria-describedby={problem?.at === 'title' ? 'session-title-error' : undefined}
             />
             {normalizedTitle && (
               <p className="text-muted-foreground text-xs">
@@ -520,7 +617,7 @@ export function NewSessionSheet({ student, creditsUsed = 0, open, onOpenChange, 
               <span className="text-sm font-medium">Schedule as a series</span>
               <span className="text-muted-foreground text-xs">Book multiple recurring classes at once.</span>
             </div>
-            <Switch id="series-toggle" checked={isSeries} onCheckedChange={setIsSeries} disabled={isSaving} />
+            <Switch id="series-toggle" checked={isSeries} onCheckedChange={changeSeries} disabled={isSaving} />
           </label>
 
           <div className="flex flex-col gap-3">
@@ -528,7 +625,7 @@ export function NewSessionSheet({ student, creditsUsed = 0, open, onOpenChange, 
                 student, not to an individual booking. */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <Label>Date &amp; Time</Label>
-              <TimezoneSelect value={timezone} onValueChange={setTimezone} disabled={isSaving} className="w-56" />
+              <TimezoneSelect value={timezone} onValueChange={changeTimezone} disabled={isSaving} className="w-56" />
             </div>
             <p className="text-muted-foreground -mt-1 text-xs">
               {!studentTimezone
@@ -545,6 +642,10 @@ export function NewSessionSheet({ student, creditsUsed = 0, open, onOpenChange, 
                 canRemove={false}
                 onChange={(next) => updateRow(0, next)}
                 onRemove={() => {}}
+                zone={timezone}
+                now={now}
+                error={classError(0)}
+                errorId="class-1-error"
               />
             ) : (
               <div className="flex flex-col gap-3">
@@ -557,6 +658,10 @@ export function NewSessionSheet({ student, creditsUsed = 0, open, onOpenChange, 
                     canRemove={classes.length > 1}
                     onChange={(next) => updateRow(i, next)}
                     onRemove={() => removeRow(i)}
+                    zone={timezone}
+                    now={now}
+                    error={classError(i)}
+                    errorId={`class-${i + 1}-error`}
                   />
                 ))}
                 <Button type="button" variant="outline" onClick={addRow} disabled={reachedCap} className="w-full border-dashed">
@@ -590,8 +695,6 @@ export function NewSessionSheet({ student, creditsUsed = 0, open, onOpenChange, 
               </span>
             </div>
           )}
-
-          <SchedulingError error={error} />
         </form>
 
         <div className="mt-auto px-4 pb-3">
@@ -625,6 +728,13 @@ export function NewSessionSheet({ student, creditsUsed = 0, open, onOpenChange, 
             </div>
           )}
         </div>
+
+        {/* About no one field: right above Create, outside the scrolling form, so it is in view as it appears. */}
+        {problem?.at === 'form' && (
+          <div className="px-4 pb-3">
+            <SchedulingError error={problem.error} />
+          </div>
+        )}
 
         <SheetFooter className="border-t p-4 sm:p-4">
           <Button type="button" variant="outline" onClick={() => handleOpenChange(false)} disabled={isSaving}>

@@ -31,7 +31,6 @@ from .rendering import Requirement
 from .services import (
     BookingNotUpcoming,
     ConfirmationNotNeeded,
-    MessageBlocked,
     preview,
     request_confirmation,
 )
@@ -50,8 +49,7 @@ class ConfirmationRequestTests(CommunicationTestCase):
         self.assertEqual((message.status, message.created_by, message.scheduled_for, message.send_before),
                          (MessageStatus.PENDING, self.bde, early, booking.slot.starts_at))
         self.assertEqual(message.body, prd_text('DEMO_CONFIRMATION_REQUEST')
-                         .replace('{{demo_date}}', 'Wed, 28 Oct 2026').replace('{{demo_time}}', '7:30 PM')
-                         .replace('{{bde_name}}', 'Bde Anil'))
+                         .replace('{{demo_date}}', 'Wed, 28 Oct 2026').replace('{{demo_time}}', '7:30 PM'))
         again, created = request_confirmation(booking, actor=self.bde, now=early)
         self.assertEqual((again.pk, created), (message.pk, False))
         self.assertEqual(booking.communication_messages.filter(template__step=Step.CONFIRMATION_REQUEST).count(), 1)
@@ -80,21 +78,23 @@ class ConfirmationRequestTests(CommunicationTestCase):
                 attempt()
         self.assertFalse(Message.objects.filter(template__step=Step.CONFIRMATION_REQUEST).exists())
 
-    def test_blocked_rather_than_sent_with_a_blank_signature(self):
-        with self.assertRaises(MessageBlocked) as caught:
-            request_confirmation(self.book(owned=False), actor=self.admin, now=NOW)
-        self.assertEqual(caught.exception.missing, [Requirement.CENTRAL_CONTACT])
+    def test_an_unowned_leads_request_needs_no_central_contact(self):
+        # It carries no sender's details: it is signed by Eduport Plus alone.
+        message, _ = request_confirmation(self.book(owned=False), actor=self.admin, now=NOW)
+        self.assertEqual(message.status, MessageStatus.PENDING)
+        self.assertTrue(message.body.endswith('\n\n**Eduport Plus**'))
 
     @override_settings(COMMUNICATIONS_FALLBACK_SENDER_NAME='Eduport Plus Team', COMMUNICATIONS_FALLBACK_SENDER_PHONE='+91 80000 00000')
-    def test_an_unowned_leads_request_signs_with_the_central_contact(self):
+    def test_an_unowned_leads_request_never_carries_the_central_name(self):
         message, _ = request_confirmation(self.book(owned=False), actor=self.admin, now=NOW)
-        self.assertIn('**Eduport Plus Team**', message.body)
+        self.assertNotIn('Eduport Plus Team', message.body)
 
     def test_preview_shows_the_text_and_writes_nothing(self):
         booking = self.book()
         shown = preview(booking, Step.CONFIRMATION_REQUEST, now=NOW)
-        self.assertIn('**Bde Anil**', shown.body)
-        self.assertEqual(shown.requirements, [(Requirement.BOOKING_ACTIVE, True), (Requirement.BDE_CONTACT, True)])
+        self.assertNotIn('Bde Anil', shown.body)
+        self.assertTrue(shown.body.endswith('\n\n**Eduport Plus**'))
+        self.assertEqual(shown.requirements, [(Requirement.BOOKING_ACTIVE, True)])
         waiting = preview(booking, Step.PARENT_CONFIRMATION, now=NOW)
         self.assertIsNone(waiting.body)
         self.assertFalse(Message.objects.filter(template__step=Step.CONFIRMATION_REQUEST).exists())

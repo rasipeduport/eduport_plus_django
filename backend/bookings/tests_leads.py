@@ -15,11 +15,15 @@ from rest_framework.test import APIClient
 from activity.models import ActivityLog
 from communications.models import MessageStatus, OwnerRole, Step, TaskStatus
 from communications.rendering import Requirement, requirements
-from communications.tests_planning import CommunicationTestCase
+from communications.tests_planning import BDE_PHONE, CommunicationTestCase
 
 from . import lead_intake
+from .booking_service import record_parent_confirmation
 from .lead_status import LeadStatus, with_status
-from .models import BookingLink, BookingSlot, BookingStatus, BookingType, Lead, LeadSource, ReferralStatus, booking_model
+from .models import (
+    BookingLink, BookingSlot, BookingStatus, BookingType, Lead, LeadSource, ParentConfirmation, ReferralStatus,
+    booking_model,
+)
 from .ownership import ANY_OWNER, NotAnActiveBde, assign_owner
 from .scheduling import BOOKING_TIMEZONE
 from .tests_booking import NOW
@@ -563,33 +567,49 @@ class AssignOwnerTests(AdminLeadsTestCase):
 class OwnerChangeCommunicationTests(CommunicationTestCase):
     """A lead's bookings' open tasks and unsent messages follow its owner (communications.planner.lead_owner_changed)."""
 
-    def test_an_assigned_lead_signs_its_messages_with_its_new_bde(self):
+    def confirmed(self, booking):
+        """``booking`` taught and confirmed by its parent, as saved, and its confirmed message (the BDE's number)."""
+        record_parent_confirmation(self.ready(booking), ParentConfirmation.CONFIRMED, actor=self.admin, now=NOW)
+        booking = type(booking).objects.get(pk=booking.pk)
+        return booking, booking.communication_messages.get(template__step=Step.PARENT_CONFIRMATION)
+
+    @staticmethod
+    def open_task_owners(booking):
+        return {(task.owner_role, task.owner_id) for task in booking.communication_tasks.filter(status=TaskStatus.OPEN)}
+
+    def test_an_assigned_lead_gives_its_new_bdes_number(self):
         booking = self.book(owned=False)
+        # The acknowledgement, signed by Eduport Plus, gives no number: it never waits for a contact.
         ack = booking.communication_messages.get(template__step=Step.ACKNOWLEDGEMENT)
-        self.assertEqual(ack.status, MessageStatus.WAITING)
-        checks = requirements(booking, Step.ACKNOWLEDGEMENT, ack.template.current_version().body, NOW)
-        self.assertIn(Requirement.CENTRAL_CONTACT, [check for check, met in checks if not met])
+        self.assertEqual(ack.status, MessageStatus.PENDING)
+        booking, message = self.confirmed(booking)
+        self.assertEqual(message.status, MessageStatus.WAITING)
+        checks = requirements(booking, Step.PARENT_CONFIRMATION, message.template.current_version().body, NOW)
+        self.assertEqual([check for check, met in checks if not met], [Requirement.CENTRAL_CONTACT])
 
         assign_owner(booking.lead_id, self.bde.pk, actor=self.admin, via='admin_leads', expected_owner_id=None, now=NOW)
-        ack.refresh_from_db()
-        self.assertEqual(ack.status, MessageStatus.PENDING)
-        self.assertIn('**Bde Anil**', ack.body)
-        tasks = self.tasks(booking)
-        self.assertEqual({(task.owner_role, task.owner_id) for task in tasks.values()}, {(OwnerRole.BDE, self.bde.pk)})
+        message.refresh_from_db()
+        self.assertEqual(message.status, MessageStatus.PENDING)
+        self.assertIn(f'contact me at {BDE_PHONE}.', message.body)
+        self.assertNotIn('Bde Anil', message.body)
+        self.assertEqual(self.open_task_owners(booking), {(OwnerRole.BDE, self.bde.pk)})
 
     def test_a_reassigned_lead_moves_its_open_tasks_and_rewrites_its_unsent_messages(self):
         booking = self.book()
         done = self.tasks(booking)[Step.ACKNOWLEDGEMENT]
         type(done).objects.filter(pk=done.pk).update(status=TaskStatus.DONE, resolution='MARKED_SENT', resolved_at=NOW)
 
+        booking, message = self.confirmed(booking)
+        self.assertIn(f'contact me at {BDE_PHONE}.', message.body)
+
         assign_owner(booking.lead_id, self.other_bde.pk, actor=self.admin, via='admin_leads',
                      expected_owner_id=self.bde.pk, now=NOW)
         tasks = self.tasks(booking)
         self.assertEqual(tasks[Step.ACKNOWLEDGEMENT].owner, self.bde, 'a closed task keeps who it was for')
-        self.assertEqual({tasks[step].owner for step in tasks if step != Step.ACKNOWLEDGEMENT}, {self.other_bde})
-        ack = booking.communication_messages.get(template__step=Step.ACKNOWLEDGEMENT)
-        self.assertIn('**Bde Bina**', ack.body)
-        self.assertNotIn('Bde Anil', ack.body)
+        self.assertEqual(self.open_task_owners(booking), {(OwnerRole.BDE, self.other_bde.pk)})
+        message.refresh_from_db()
+        self.assertIn('contact me at +91 90000 00000.', message.body)
+        self.assertNotIn(BDE_PHONE, message.body)
 
 
 # ------------------------------------------------------------------ the status every lead shows

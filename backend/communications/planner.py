@@ -54,18 +54,21 @@ always read under its own row lock before it is written.
 """
 import logging
 from datetime import timedelta
+from time import monotonic
 
-from django.db import transaction
+from django.db import OperationalError, connection, transaction
 from django.db.models import F, Q
 
+from bookings.booking_service import BUSY_SQLSTATES, _locked_booking
 from bookings.models import BOOKING_MODELS, CONDUCTED, BookingStatus, DiagnosticBooking, Lead
 
-from .chain import EarlierAcknowledgement, earlier_acknowledgement, later_bookings
+from .chain import AcknowledgementScanExpired, EarlierAcknowledgement, earlier_acknowledgement, later_bookings
 from .models import (
     DELIVERY_FAILURES,
     HANDED_OVER_STATUSES,
     OUTCOME_UNKNOWN,
     UNSENT_STATUSES,
+    AttemptOutcome,
     Channel,
     CommunicationTask,
     Message,
@@ -251,7 +254,7 @@ def booking_rescheduled(old, new, now):
     plan_booking(new, now)
 
 
-def refresh_waiting(now, limit=1000):
+def refresh_waiting(now, limit=1000, *, time_budget=2):
     """
     Check again the Waiting messages of bookings still to come -- booked
     ones before their window closes, completed ones' after-activity message:
@@ -262,19 +265,26 @@ def refresh_waiting(now, limit=1000):
     first, skipping one an applying event or a sender holds (that one
     refreshes or closes it itself), so nothing being closed is written back; only a message that changed
     is saved, and one that cannot be checked is logged and skipped, never
-    stopping the rest. Returns how many became Pending.
+    stopping the rest. Stops at the elapsed-time budget and returns how many became Pending.
     """
+    deadline = monotonic() + time_budget
     ready = 0
     for model in BOOKING_MODELS:
+        if monotonic() >= deadline:
+            break
         field = 'diagnostic_booking' if model is DiagnosticBooking else 'demo_booking'
         waiting = Message.objects.filter(
             Q(send_before__isnull=True) | Q(send_before__gt=now),
             status=MessageStatus.WAITING, claimed_at__isnull=True,
             **{f'{field}__status__in': (BookingStatus.BOOKED, *CONDUCTED)},
         )
-        ids = list(waiting.order_by('send_before', 'pk').values_list('pk', flat=True)[:limit])
+        with transaction.atomic():
+            _refresh_timeouts(deadline)
+            ids = list(waiting.order_by('send_before', 'pk').values_list('pk', flat=True)[:limit])
         for start in range(0, len(ids), REFRESH_CHUNK):
-            ready += _refresh_chunk(waiting, field, ids[start:start + REFRESH_CHUNK], now)
+            if monotonic() >= deadline:
+                return ready
+            ready += _refresh_chunk(waiting, field, ids[start:start + REFRESH_CHUNK], now, deadline)
     return ready
 
 
@@ -288,40 +298,98 @@ def acknowledgement_settled(message, now):
     outcome is unknown. Their messages are locked first, so one their own
     booking's change is closing at the same moment is seen closed.
 
-    Known limitation: the chain is read, not locked as a whole, so a booking a
-    reschedule makes at the very moment this runs is not among them -- its
-    acknowledgement then waits until its step is Missed.
+    A move committed after this walk is checked by the periodic waiting refresh.
     """
+    accepted = message.status in HANDED_OVER_STATUSES
     for booking in later_bookings(message.booking):
         acks = Message.objects.select_for_update(of=('self',)).filter(
             **booking_field(booking), template__step=Step.ACKNOWLEDGEMENT, claimed_at__isnull=True,
             status__in=(MessageStatus.WAITING, MessageStatus.PENDING),
         ).select_related('template')
         for ack in acks:
-            if message.status in HANDED_OVER_STATUSES:
-                _cancel_messages(Message.objects.filter(pk=ack.pk), MessageCancelReason.NOT_NEEDED, now)
-                CommunicationTask.objects.filter(pk=ack.task_id, status=TaskStatus.OPEN).update(
-                    status=TaskStatus.DONE, resolution=TaskResolution.ALREADY_ACKNOWLEDGED,
-                    resolved_at=now, updated_at=now,
-                )
+            if accepted:
+                _suppress_acknowledgement(ack, now)
             else:
                 refresh_message(ack, booking, now)
 
 
-def release_acknowledgement(booking, now):
-    """
-    ``booking``'s acknowledgement step was closed because one for a booking it
-    replaced had been accepted -- and that one has since failed delivery: the
-    parent may never have had it. Reopen the step and give it its message
-    back (a new one, or the one cancelled as not needed), which goes as soon
-    as nothing earlier in the chain is still being sent or of unknown outcome
-    (rendering.Requirement.EARLIER_ACKNOWLEDGEMENT) -- an unknown one keeps it
-    Waiting, for someone to check. Only for a booking still to come; the
-    caller holds its lock (communications.status_updates). Returns whether it
-    released anything.
-    """
-    if booking.status != BookingStatus.BOOKED or booking.slot.starts_at <= now:
-        return False
+def _suppress_acknowledgement(message, now):
+    _cancel_messages(Message.objects.filter(pk=message.pk), MessageCancelReason.NOT_NEEDED, now)
+    CommunicationTask.objects.filter(pk=message.task_id, status=TaskStatus.OPEN).update(
+        status=TaskStatus.DONE, resolution=TaskResolution.ALREADY_ACKNOWLEDGED,
+        resolved_at=now, updated_at=now,
+    )
+
+
+def refresh_suppressed_acknowledgements(now, *, limit, time_budget):
+    """Recheck a small, rotating batch of suppressed acknowledgements after dispatch."""
+    deadline = monotonic() + time_budget
+    minute = int(now.timestamp() // 60)
+    models = tuple(BOOKING_MODELS)
+    if minute % 2:
+        models = models[::-1]
+    ready = 0
+    for model in models:
+        if monotonic() >= deadline:
+            break
+        field = 'diagnostic_booking' if model is DiagnosticBooking else 'demo_booking'
+        ready += _refresh_suppressed_acknowledgements(model, field, now, limit, deadline, minute // len(models))
+    return ready
+
+
+def _refresh_timeouts(deadline):
+    """Apply short PostgreSQL lock and statement timeouts inside a refresh transaction."""
+    if connection.vendor == 'postgresql':
+        ms = max(1, int((deadline - monotonic()) * 1000))
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT set_config('statement_timeout', %s, true), set_config('lock_timeout', %s, true)",
+                           [f'{min(250, ms)}ms', f'{min(25, ms)}ms'])
+
+
+def _refresh_suppressed_acknowledgements(model, field, now, limit, deadline, rotation):
+    bookings = model.objects.filter(
+        status=BookingStatus.BOOKED, started_at__isnull=True, slot__starts_at__gt=now,
+        rescheduled_from__isnull=False,
+    ).filter(pk__in=CommunicationTask.objects.filter(
+        step=Step.ACKNOWLEDGEMENT, status=TaskStatus.DONE, resolution=TaskResolution.ALREADY_ACKNOWLEDGED,
+    ).values(field)).order_by('pk')
+    with transaction.atomic():
+        _refresh_timeouts(deadline)
+        count = bookings.count()
+        if not count or monotonic() >= deadline:
+            return 0
+        # Advance even if the earliest bookings remain suppressed on every pass.
+        offset = (rotation * limit) % count
+        batch = list(bookings[offset:offset + limit])
+    ready = 0
+    for booking in batch:
+        if monotonic() >= deadline:
+            break
+        try:
+            with transaction.atomic():
+                _refresh_timeouts(deadline)
+                if (earlier_acknowledgement(booking, deadline=deadline) == EarlierAcknowledgement.ACCEPTED
+                        or monotonic() >= deadline):
+                    continue
+                booking = _locked_booking(booking)
+                if booking.status != BookingStatus.BOOKED or booking.started_at or booking.slot.starts_at <= now:
+                    continue
+                earlier = earlier_acknowledgement(booking, deadline=deadline)
+                if earlier != EarlierAcknowledgement.ACCEPTED and monotonic() < deadline:
+                    ready += _restore_acknowledgement(booking, now, earlier)
+        except AcknowledgementScanExpired:
+            break
+        except OperationalError as exc:
+            if getattr(exc.__cause__, 'sqlstate', None) not in BUSY_SQLSTATES | {'57014'}:
+                logger.error('Suppressed acknowledgement recovery failed for booking %s (%s).',
+                             booking.pk, type(exc).__name__)
+        except Exception as exc:
+            logger.error('Suppressed acknowledgement recovery failed for booking %s (%s).', booking.pk, type(exc).__name__)
+    return ready
+
+
+def _restore_acknowledgement(booking, now, earlier):
+    """Restore only a previously skipped acknowledgement that never went."""
     field = booking_field(booking)
     message = Message.objects.select_for_update(of=('self',)).select_related('template').filter(
         **field, template__step=Step.ACKNOWLEDGEMENT,
@@ -329,18 +397,25 @@ def release_acknowledgement(booking, now):
     task = CommunicationTask.objects.select_for_update().filter(**field, step=Step.ACKNOWLEDGEMENT).first()
     if task is None or (task.status, task.resolution) != (TaskStatus.DONE, TaskResolution.ALREADY_ACKNOWLEDGED):
         return False
+    if message is not None and (
+        message.status != MessageStatus.CANCELLED or message.cancel_reason != MessageCancelReason.NOT_NEEDED
+        or message.has_handoff_evidence or message.claimed_at or message.failure_code == OUTCOME_UNKNOWN
+        or message.status_events.exists()
+        or message.attempts.filter(outcome__in=(AttemptOutcome.ACCEPTED, AttemptOutcome.UNKNOWN)).exists()
+    ):
+        return False
     task.status, task.resolution, task.resolved_at, task.resolved_by = TaskStatus.OPEN, '', None, None
     task.save(update_fields=['status', 'resolution', 'resolved_at', 'resolved_by', 'updated_at'])
     if message is None:
-        _add_message(booking, task, now, scheduled_for=now, send_before=booking.slot.starts_at)
-    elif (message.status == MessageStatus.CANCELLED and message.cancel_reason == MessageCancelReason.NOT_NEEDED
-          and not message.provider_message_id):
-        # Never handed over -- it was closed waiting -- so it can simply wait again.
+        message = _add_message(booking, task, now, scheduled_for=now, send_before=booking.slot.starts_at,
+                               earlier_ack=earlier)
+    else:
         message.status, message.cancel_reason, message.cancelled_at = MessageStatus.WAITING, '', None
         message.scheduled_for = now
-        refresh_message(message, booking, now, save=False)
+        message.send_before = booking.slot.starts_at
+        refresh_message(message, booking, now, save=False, earlier_ack=earlier)
         message.save()
-    return True
+    return message.status == MessageStatus.PENDING
 
 
 def booking_completed(booking, now):
@@ -401,7 +476,7 @@ def close_expired(now, booking=None):
         return calls + others, expired
 
 
-def refresh_message(message, booking, now, save=True):
+def refresh_message(message, booking, now, save=True, *, earlier_ack=None):
     """
     Bring an unsent ``message`` up to date with ``booking``: Pending, with its
     text rendered from the template's current version, when it has everything
@@ -412,7 +487,7 @@ def refresh_message(message, booking, now, save=True):
         return message
     version = message.template.current_version()
     message.recipient_phone = booking.lead.phone_key
-    if is_ready(requirements(booking, message.template.step, version.body, now)):
+    if is_ready(requirements(booking, message.template.step, version.body, now, earlier_ack=earlier_ack)):
         values = booking_values(booking)
         message.status = MessageStatus.PENDING
         message.template_version = version
@@ -496,7 +571,7 @@ def _refresh_lead_messages(lead, now):
             refresh_message(message, getattr(message, field), now)
 
 
-def _add_message(booking, task, now, *, scheduled_for=None, send_before=None, created_by=None):
+def _add_message(booking, task, now, *, scheduled_for=None, send_before=None, created_by=None, earlier_ack=None):
     template = MessageTemplate.objects.get(key=template_key(booking.booking_type, task.step))
     message = Message(
         **booking_field(booking),
@@ -507,24 +582,39 @@ def _add_message(booking, task, now, *, scheduled_for=None, send_before=None, cr
         send_before=send_before,
         created_by=created_by,
     )
-    refresh_message(message, booking, now, save=False)
+    refresh_message(message, booking, now, save=False, earlier_ack=earlier_ack)
     message.save()
     return message
 
 
-def _refresh_chunk(waiting, field, ids, now):
+def _refresh_chunk(waiting, field, ids, now, deadline):
     """refresh_waiting for the messages ``ids`` among ``waiting``, in one transaction; returns how many became Pending."""
     ready = 0
     with transaction.atomic():
+        _refresh_timeouts(deadline)
         messages = waiting.select_for_update(of=('self',), skip_locked=True).filter(pk__in=ids).select_related(
             'template', f'{field}__slot', f'{field}__lead__owner_bde', f'{field}__assigned_tutor',
         ).order_by('send_before', 'pk')
         for message in messages:
+            if monotonic() >= deadline:
+                break
             try:
                 with transaction.atomic():
+                    _refresh_timeouts(deadline)
+                    booking = getattr(message, field)
+                    earlier = None
+                    if message.template.step == Step.ACKNOWLEDGEMENT and booking.rescheduled_from_id:
+                        earlier = earlier_acknowledgement(booking, deadline=deadline)
+                    if (earlier == EarlierAcknowledgement.ACCEPTED and booking.status == BookingStatus.BOOKED
+                            and booking.started_at is None and booking.slot.starts_at > now):
+                        _suppress_acknowledgement(message, now)
+                        continue
                     before = (message.status, message.body, message.variables, message.template_version_id,
                               message.recipient_phone)
-                    refresh_message(message, getattr(message, field), now, save=False)
+                    if earlier is None:
+                        refresh_message(message, booking, now, save=False)
+                    else:
+                        refresh_message(message, booking, now, save=False, earlier_ack=earlier)
                     after = (message.status, message.body, message.variables, message.template_version_id,
                              message.recipient_phone)
                     if after != before:
@@ -532,8 +622,10 @@ def _refresh_chunk(waiting, field, ids, now):
                             'status', 'template_version', 'body', 'variables', 'recipient_phone', 'updated_at',
                         ])
                         ready += message.status == MessageStatus.PENDING
-            except Exception:  # One message's trouble never stops the rest.
-                logger.exception('Waiting message %s could not be checked again.', message.pk)
+            except AcknowledgementScanExpired:
+                break
+            except Exception as exc:  # One message's trouble never stops the rest.
+                logger.error('Waiting message %s could not be checked again (%s).', message.pk, type(exc).__name__)
     return ready
 
 

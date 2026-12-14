@@ -157,7 +157,7 @@ def build_world():
     w['tutor_b'].user_permissions.add(view_team)
     w['mentor_c'].user_permissions.add(view_team)
 
-    def student(label, code, parent, mentor, tutor, status='ACTIVE'):
+    def student(label, code, parent, mentor, tutor, status='ACTIVATED'):
         return w.add(label, Student.objects.create(
             id=fixed_id(label), profile=w[parent], student_code=code, full_name=label.replace('_', ' ').title(),
             mobile_number='+910000000002', country='India', state='Kerala', school_name='Matrix School',
@@ -529,6 +529,10 @@ SCENARIOS = [
     Scenario('students.profile.a', 'get', '/api/students/{stu_a}/profile/'),
     Scenario('students.profile.b', 'get', '/api/students/{stu_b}/profile/'),
     Scenario('students.profile.c_expired', 'get', '/api/students/{stu_c}/profile/'),
+    Scenario('students.status.a', 'post', '/api/students/{stu_a}/status/',
+             {'action': 'inactivate', 'reason': 'Matrix pause', 'current_status': 'activated'}),
+    Scenario('students.status.c_restore', 'post', '/api/students/{stu_c}/status/',
+             {'action': 'restore', 'reason': 'Matrix restore', 'current_status': 'expired'}),
     Scenario('students.sync_quota.a', 'post', '/api/students/{stu_a}/sync-quota/', {}),
     Scenario('students.notes.list.a', 'get', '/api/students/{stu_a}/notes/'),
     Scenario('students.notes.list.b', 'get', '/api/students/{stu_b}/notes/'),
@@ -566,6 +570,8 @@ SCENARIOS = [
     # stu_a's mentor and the administrators are told it is too early; everyone
     # else is refused.
     Scenario('sessions.start.a', 'post', '/api/sessions/{ses_a_one}/start/'),
+    # Complete Session: the assigned tutor only, once the class has been started (ses_a_one is not).
+    Scenario('sessions.complete.a', 'post', '/api/sessions/{ses_a_one}/complete/'),
     # No-show / Not Conducted (the student's mentor and the administrators) and
     # an outcome's correction or revocation (administrators only),
     # sessions.lifecycle. ses_a_att has its homework under way and no recorded
@@ -586,6 +592,10 @@ SCENARIOS = [
     Scenario('exams.reschedule.a', 'put', '/api/exams/', _reschedule_exam),
     Scenario('exams.cancel.a', 'put', '/api/exams/', lambda w: {'id': w.id('exam_a'), 'status': 'CANCELLED', 'cancellation_reason': 'Matrix'}),
     Scenario('exams.result.a', 'post', '/api/exams/{exam_a}/result/', {'score': 8, 'max_score': 10}),
+    # Start Exam / Mark as Completed (exams.lifecycle): record_exam_result within the exam scope. exam_a is
+    # weeks away and not started, so whoever passes the gate is answered by the lifecycle (too early / not started).
+    Scenario('exams.start.a', 'post', '/api/exams/{exam_a}/start/'),
+    Scenario('exams.complete.a', 'post', '/api/exams/{exam_a}/complete/'),
     Scenario('exams.chapter_names.a', 'get', '/api/exams/chapter-names/?student_id={stu_a}'),
     Scenario('exams.file.a', 'get', '/api/exams/files/{ef_a}/'),
     Scenario('additional.list', 'get', '/api/additional-exams/'),
@@ -608,6 +618,7 @@ SCENARIOS = [
     Scenario('homework.detail.b', 'get', '/api/homework/{hw_b}/', capture=_homework),
     Scenario('homework.score.a', 'post', '/api/homework/{hw_a_sub}/score/', {'score': 8, 'max_score': 10}),
     Scenario('homework.score.b', 'post', '/api/homework/{hw_b}/score/', {'score': 8, 'max_score': 10}),
+    Scenario('homework.correct.a', 'patch', '/api/homework/{hw_a_scored}/score/', {'score': 9, 'max_score': 10}),
     Scenario('homework.submit.a', 'post', '/api/homework/{hw_a_assigned}/submit/', lambda w: {'files': [png()]}, fmt='multipart'),
     Scenario('homework.file.a_submitted', 'get', '/api/homework/files/{hwf_a_sub}/'),
     Scenario('homework.file.a_scored', 'get', '/api/homework/files/{hwf_a_scored}/'),
@@ -625,6 +636,10 @@ SCENARIOS = [
     # Reset Password (an activated account): the same audience.
     Scenario('invitations.credentials.reset', 'post', '/api/invitations/{inv_pending}/credentials/reset/',
              {'last_password_reset_at': None}),
+    # Learn login details on WhatsApp (invitations.whatsapp): preview and send, for the same audience.
+    Scenario('invitations.whatsapp.preview', 'get', '/api/invitations/{inv_pending}/whatsapp/'),
+    Scenario('invitations.whatsapp.send', 'post', '/api/invitations/{inv_pending}/whatsapp/',
+             {'resend': False, 'template_version': 1}),
     Scenario('invitations.list', 'get', '/api/invitations/'),
     Scenario('invitations.list.alias', 'get', '/api/invitations/create-student-invitation/'),
     Scenario('invitations.create.student', 'post', '/api/invitations/', lambda w: {
@@ -684,11 +699,6 @@ SCENARIOS = [
     Scenario('public.demo_invite_state', 'post', '/api/public/demo-invites/state/', {'token': 'MatrixInviteToken'}),
     Scenario('public.demo_invite_book', 'post', '/api/public/demo-invites/book/', _public_invite_booking),
 
-    # --- WhatsApp webhook (Meta's servers only, by signature; no session read) --
-    Scenario('communications.whatsapp_webhook_verify', 'get',
-             '/api/communications/webhooks/whatsapp/?hub.mode=subscribe&hub.verify_token=matrix&hub.challenge=42'),
-    Scenario('communications.whatsapp_webhook_status', 'post', '/api/communications/webhooks/whatsapp/',
-             {'object': 'whatsapp_business_account', 'entry': []}),
     # --- parent communications in the Hub (every booking's, or a BDE's own leads') --
     Scenario('communications.booking', 'get', '/api/communications/bookings/demo/{booking_a}/'),
     Scenario('communications.preview', 'get',
@@ -864,12 +874,15 @@ SCENARIOS += [
 
 
 # Student financial identity: billing contact (BDE/Admin), audited identity
-# correction, Autopay cancellation and the Stripe review queue (Admin only).
+# correction, Autopay cancellation or conversion and the Stripe review queue (Admin only).
 SCENARIOS += [
     Scenario('student_accounts.billing_contact', 'put', '/api/sales/enquiries/{lead_a}/sale/billing-contact/', {'email': 'billing@matrix.test'}),
     Scenario('student_accounts.correction', 'post', '/api/sales/accounts/{stu_a}/identity-correction/',
              {'student_name': 'Matrix Child', 'reason': 'Matrix identity correction reason.'}),
     Scenario('student_accounts.cancel_autopay', 'post', '/api/sales/autopay/{stu_a}/cancel/', {'reason': 'Matrix cancellation reason.'}),
+    Scenario('student_accounts.cancel_autopay_preview', 'get', '/api/sales/autopay/{stu_a}/cancel/'),
+    Scenario('student_accounts.convert_autopay', 'post', '/api/sales/autopay/{stu_a}/convert/', {'reason': 'Matrix conversion reason.'}),
+    Scenario('student_accounts.convert_autopay_preview', 'get', '/api/sales/autopay/{stu_a}/convert/'),
     Scenario('stripe_review.list', 'get', '/api/sales/stripe-review/'),
     Scenario('stripe_review.resolve', 'post', '/api/sales/stripe-review/{stu_a}/resolve/', {'action': 'DISMISS', 'note': 'Matrix review note.'}),
 ]
@@ -896,6 +909,9 @@ SCENARIOS += [
     Scenario('additional_purchases.amount', 'get', '/api/sales/purchases/{stu_a}/amount/?classes=1'),
     Scenario('additional_purchases.collect', 'post', '/api/sales/purchases/{stu_a}/payments/',
              {'request_id': str(fixed_id('additional_payment_request')), 'classes': '1'}),
+    # Add Payment on one EMI of an AutoPay converted to ordinary payment: the same endpoint and audience.
+    Scenario('additional_purchases.collect_emi', 'post', '/api/sales/purchases/{stu_a}/payments/',
+             {'request_id': str(fixed_id('additional_emi_payment_request')), 'installment_id': str(fixed_id('emi_a'))}),
     Scenario('additional_purchases.expire', 'post', '/api/sales/purchases/{stu_a}/payments/{stu_a}/expire/', {}),
 ]
 
@@ -907,6 +923,14 @@ SCENARIOS += [
     Scenario('student_finance.foreign', 'get', '/api/sales/students/{stu_b}/finance/'),
     Scenario('student_finance.payments', 'get', '/api/sales/students/{stu_a}/payments/'),
     Scenario('student_finance.proof', 'get', '/api/sales/purchases/{stu_a}/payments/{stu_a}/proof/'),
+]
+
+
+# A student's tuition plan PDF (the New Session drawer's "View plan details"): whoever may schedule
+# the student's sessions -- create_session, with the student in their sessions scope.
+SCENARIOS += [
+    Scenario('sessions.plan_pdf.a', 'get', '/api/sales/students/{stu_a}/plan/pdf/?disposition=inline'),
+    Scenario('sessions.plan_pdf.b', 'get', '/api/sales/students/{stu_b}/plan/pdf/?disposition=inline'),
 ]
 
 

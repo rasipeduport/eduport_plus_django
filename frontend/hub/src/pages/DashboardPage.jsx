@@ -74,6 +74,8 @@ function DashboardSkeleton() {
 export default function DashboardPage({ user }) {
   const canSeeExams = canAny(user, EXAM_VIEW);
   const canSeeInvitations = can(user, PERMISSIONS.viewInvitations);
+  // Whoever marks attendance (manage_session) also sees the classes waiting for it.
+  const canMarkAttended = can(user, PERMISSIONS.manageSession);
   const [range, pickRange, query] = useDashboardRange(ACADEMICS_DEFAULT_RANGE);
 
   // The five lists, read together; the stats, read on their own whenever the dates change,
@@ -184,9 +186,10 @@ export default function DashboardPage({ user }) {
             additionalExams: lists.additionalExams,
             stats,
             canSeeInvitations,
+            canMarkAttended,
           })
         : [],
-    [lists, stats, canSeeInvitations]
+    [lists, stats, canSeeInvitations, canMarkAttended]
   );
   const attentionTotal = attention.reduce((sum, item) => sum + item.count, 0);
 

@@ -23,7 +23,7 @@ from bookings.models import ParentConfirmation, RescheduleReason
 from bookings.scheduling import indian_today
 from bookings.tests_booking import DEMO, EVENING, MORNING, NOW, account, link, request, schedule
 
-from . import planner, sending, status_updates, tasks
+from . import planner, sending, tasks
 from .models import OUTCOME_UNKNOWN, Message, MessageCancelReason, MessageStatus, Step, TaskStatus
 from .providers.base import SendResult
 from .safety import SendBlock
@@ -35,7 +35,6 @@ JOBS = {
     'dispatch_messages': tasks.dispatch_messages,
     'recover_stuck_sends': tasks.recover_stuck_sends,
     'close_expired_communications': tasks.close_expired_communications,
-    'reconcile_status_updates': tasks.reconcile_status_updates,
 }
 
 
@@ -61,7 +60,7 @@ class DispatchTests(SenderTestCase):
 
         summary = tasks.run_dispatch(now=NOW)
         self.assertEqual((summary['outcomes'], summary['errors'], summary['stopped_early']),
-                         ({SendOutcome.QUEUED: 2}, 0, False))
+                         ({SendOutcome.SENT: 2}, 0, False))
         self.assertEqual(self.sent_ids(), {str(first.pk), str(second.pk)})
         self.assertEqual((self.fresh(later).status, self.fresh(claimed).claimed_at, self.fresh(unknown).status),
                          (MessageStatus.PENDING, NOW, MessageStatus.FAILED))
@@ -86,18 +85,18 @@ class DispatchTests(SenderTestCase):
         self.assertEqual((ack.status, ack.claimed_at, ack.updated_at, FakeProvider.outbox),
                          (MessageStatus.PENDING, None, written, []))
         # Switched on again, it goes.
-        self.assertEqual(tasks.run_dispatch(now=NOW)['outcomes'], {SendOutcome.QUEUED: 1})
+        self.assertEqual(tasks.run_dispatch(now=NOW)['outcomes'], {SendOutcome.SENT: 1})
 
     def test_invalid_settings_hold_everything_back_and_say_exactly_why(self):
         ack = self.message(self.book())
         written = ack.updated_at
         cases = (
             (dict(COMMUNICATIONS_WHATSAPP_PROVIDER='twilio'),
-             "communications.W001: Unknown WhatsApp provider 'twilio' in COMMUNICATIONS_WHATSAPP_PROVIDER."),
+             "communications.W001: Unknown WhatsApp provider in COMMUNICATIONS_WHATSAPP_PROVIDER."),
             (dict(COMMUNICATIONS_ALLOW_ALL_RECIPIENTS=False, COMMUNICATIONS_RECIPIENT_ALLOWLIST=['0501234567']),
-             "communications.W002: COMMUNICATIONS_RECIPIENT_ALLOWLIST: '0501234567' is not an international number"),
+             "communications.W002: COMMUNICATIONS_RECIPIENT_ALLOWLIST: entry 1 is not an international number"),
             (dict(COMMUNICATIONS_PROVIDER_TIMEOUT='abc'),
-             "communications.W003: COMMUNICATIONS_PROVIDER_TIMEOUT must be whole seconds from 1 to 60, not 'abc'."),
+             "communications.W003: COMMUNICATIONS_PROVIDER_TIMEOUT must be whole seconds from 1 to 60."),
         )
         for changes, problem in cases:
             with self.subTest(changes=changes), override_settings(**changes), \
@@ -115,7 +114,7 @@ class DispatchTests(SenderTestCase):
         self.assertEqual((ack.status, ack.claimed_at, ack.updated_at, FakeProvider.outbox),
                          (MessageStatus.PENDING, None, written, []))
         # Fixed, it goes.
-        self.assertEqual(tasks.run_dispatch(now=NOW)['outcomes'], {SendOutcome.QUEUED: 1})
+        self.assertEqual(tasks.run_dispatch(now=NOW)['outcomes'], {SendOutcome.SENT: 1})
 
     def test_sending_off_is_held_back_as_before_whatever_the_settings(self):
         self.message(self.book())
@@ -132,7 +131,7 @@ class DispatchTests(SenderTestCase):
                                COMMUNICATIONS_RECIPIENT_ALLOWLIST=[allowed.lead.phone_key]):
             summary = tasks.run_dispatch(now=NOW)
         # Never a BLOCKED: the message the gate would hold back is not picked up at all.
-        self.assertEqual((summary['held_back'], summary['outcomes']), ('', {SendOutcome.QUEUED: 1}))
+        self.assertEqual((summary['held_back'], summary['outcomes']), ('', {SendOutcome.SENT: 1}))
         self.assertEqual(self.sent_ids(), {str(self.message(allowed).pk)})
         self.assertEqual((self.fresh(held_back).status, self.fresh(held_back).updated_at),
                          (MessageStatus.PENDING, held_back.updated_at))
@@ -160,14 +159,45 @@ class DispatchTests(SenderTestCase):
         with mock.patch.object(planner, 'refresh_waiting', side_effect=RuntimeError('database hiccup')), \
                 self.assertLogs('communications.tasks', 'ERROR'):
             summary = tasks.run_dispatch(now=NOW)
-        self.assertEqual((summary['errors'], summary['outcomes']), (1, {SendOutcome.QUEUED: 1}))
+        self.assertEqual((summary['errors'], summary['outcomes']), (1, {SendOutcome.SENT: 1}))
+
+    def test_due_messages_send_before_a_refresh_that_overruns_the_run_budget(self):
+        ack = self.message(self.book())
+        elapsed = 0
+        def slow_refresh(_now, *, limit, time_budget):
+            nonlocal elapsed
+            self.assertLessEqual(time_budget, 2)
+            self.assertEqual(self.sent_ids(), {str(ack.pk)})
+            elapsed = 46
+            return 1
+
+        with mock.patch.object(tasks, 'time', SimpleNamespace(monotonic=lambda: elapsed)), \
+                mock.patch.object(planner, 'refresh_waiting', side_effect=slow_refresh) as refresh, \
+                mock.patch.object(planner, 'refresh_suppressed_acknowledgements') as recovery:
+            summary = tasks.run_dispatch(now=NOW)
+        self.assertEqual((summary['outcomes'], summary['refreshed']), ({SendOutcome.SENT: 1}, 1))
+        refresh.assert_called_once()
+        recovery.assert_not_called()
+
+    def test_invalid_config_values_are_redacted_from_dispatch_warnings(self):
+        private = 'SYNTHETIC_CONFIG_CREDENTIAL'
+        cases = (
+            {'COMMUNICATIONS_WHATSAPP_PROVIDER': private},
+            {'COMMUNICATIONS_WHATSAPP_PROVIDER': 'meta', 'COMMUNICATIONS_META_API_VERSION': private,
+             'COMMUNICATIONS_META_TEMPLATE_LANGUAGE': private, 'COMMUNICATIONS_META_PARAMETER_FORMAT': private,
+             'COMMUNICATIONS_PROVIDER_TIMEOUT': private},
+        )
+        for settings in cases:
+            with override_settings(**settings), self.assertLogs('communications.tasks', 'WARNING') as logs:
+                self.assertEqual(tasks.run_dispatch(now=NOW)['held_back'], SendBlock.MISCONFIGURED)
+            self.assertNotIn(private, '\n'.join(logs.output))
 
     def test_a_retry_is_dispatched_only_when_it_is_due(self):
         ack = self.message(self.book())
         FakeProvider.reset(RETRYABLE)
         tasks.run_dispatch(now=NOW)
         self.assertEqual(tasks.run_dispatch(now=NOW + timedelta(seconds=59))['outcomes'], {})
-        self.assertEqual(tasks.run_dispatch(now=NOW + timedelta(minutes=1))['outcomes'], {SendOutcome.QUEUED: 1})
+        self.assertEqual(tasks.run_dispatch(now=NOW + timedelta(minutes=1))['outcomes'], {SendOutcome.SENT: 1})
         self.assertEqual(self.fresh(ack).attempt_count, 2)
 
     def test_one_messages_trouble_never_stops_the_batch(self):
@@ -181,7 +211,7 @@ class DispatchTests(SenderTestCase):
 
         with mock.patch.object(sending, 'send_message', flaky), self.assertLogs('communications.tasks', 'ERROR'):
             summary = tasks.run_dispatch(now=NOW)
-        self.assertEqual((summary['errors'], summary['outcomes']), (1, {SendOutcome.QUEUED: 1}))
+        self.assertEqual((summary['errors'], summary['outcomes']), (1, {SendOutcome.SENT: 1}))
         self.assertEqual(self.sent_ids(), {str(second.pk)})
 
     def test_a_run_keeps_to_its_time(self):
@@ -201,7 +231,7 @@ class DispatchTests(SenderTestCase):
 
         summary = tasks.run_dispatch(now=NOW)
         self.assertEqual(summary['refreshed'], 1)
-        self.assertEqual(self.fresh(confirmed).status, MessageStatus.QUEUED)
+        self.assertEqual(self.fresh(confirmed).status, MessageStatus.SENT)
         self.assertIn('contact me at +971 50 111 2222.', next(
             outgoing.text for outgoing, _ in FakeProvider.outbox if outgoing.message_id == str(confirmed.pk)))
         # A message that did not change is not written.
@@ -211,8 +241,8 @@ class DispatchTests(SenderTestCase):
     def test_the_task_runs_on_the_real_clock(self):
         ack = self.message(self.book(day=soon(), now=timezone.now()))
         result = tasks.dispatch_messages()
-        self.assertEqual(result['outcomes'], {SendOutcome.QUEUED: 1})
-        self.assertEqual(self.fresh(ack).status, MessageStatus.QUEUED)
+        self.assertEqual(result['outcomes'], {SendOutcome.SENT: 1})
+        self.assertEqual(self.fresh(ack).status, MessageStatus.SENT)
 
 
 class RefreshWaitingTests(SenderTestCase):
@@ -235,6 +265,24 @@ class RefreshWaitingTests(SenderTestCase):
             self.assertEqual(planner.refresh_waiting(NOW), 2)
         self.assertEqual({self.fresh(message).status for message in messages}, {MessageStatus.PENDING})
 
+    def test_waiting_refresh_stops_at_its_elapsed_time_budget(self):
+        first, second = self.confirmed_waiting_on_the_bdes_number()
+        elapsed = 0
+        real = planner.refresh_message
+
+        def refresh(message, booking, now, **kwargs):
+            nonlocal elapsed
+            result = real(message, booking, now, **kwargs)
+            elapsed = 3
+            return result
+
+        with mock.patch.object(planner, 'monotonic', side_effect=lambda: elapsed), \
+                mock.patch.object(planner, 'refresh_message', side_effect=refresh) as refresh_one:
+            self.assertEqual(planner.refresh_waiting(NOW, time_budget=2), 1)
+        refresh_one.assert_called_once()
+        self.assertEqual((self.fresh(first).status, self.fresh(second).status),
+                         (MessageStatus.PENDING, MessageStatus.WAITING))
+
     def test_one_message_that_cannot_be_checked_never_stops_the_rest(self):
         bad, good = self.confirmed_waiting_on_the_bdes_number()  # the morning one comes first
         real = planner.refresh_message
@@ -248,14 +296,6 @@ class RefreshWaitingTests(SenderTestCase):
         with mock.patch.object(planner, 'refresh_message', flaky), self.assertLogs('communications.planner', 'ERROR'):
             self.assertEqual(planner.refresh_waiting(NOW), 1)
         self.assertEqual((self.fresh(bad).status, self.fresh(good).status), (MessageStatus.WAITING, MessageStatus.PENDING))
-
-
-class ReconcileTaskTests(TestCase):
-    def test_trouble_applying_kept_statuses_never_stops_the_purge(self):
-        with mock.patch.object(status_updates, 'reconcile_unmatched', side_effect=RuntimeError('database hiccup')), \
-                mock.patch.object(status_updates, 'purge_unmatched', return_value=2), \
-                self.assertLogs('communications.tasks', 'ERROR'):
-            self.assertEqual(tasks.reconcile_status_updates(), {'applied': 0, 'purged': 2})
 
 
 class RecoveryTaskTests(SenderTestCase):
@@ -331,7 +371,6 @@ class ScheduleTests(SimpleTestCase):
         'dispatch-whatsapp-messages': ('communications.tasks.dispatch_messages', set(range(60))),
         'recover-stuck-whatsapp-sends': ('communications.tasks.recover_stuck_sends', set(range(0, 60, 5))),
         'close-expired-communications': ('communications.tasks.close_expired_communications', set(range(2, 60, 5))),
-        'reconcile-whatsapp-statuses': ('communications.tasks.reconcile_status_updates', set(range(4, 60, 5))),
     }
 
     def test_each_job_is_scheduled_once_on_the_projects_timezone(self):
@@ -347,12 +386,13 @@ class ScheduleTests(SimpleTestCase):
                 # A tick no worker takes in time expires before the next one is due.
                 self.assertLess(entry['options']['expires'], 60 if minutes == set(range(60)) else 300)
         self.assertEqual(settings.CELERY_TIMEZONE, settings.TIME_ZONE)
+        self.assertFalse(any(entry['task'].endswith('reconcile_status_updates') for entry in schedule.values()))
 
     def test_the_worker_discovers_the_tasks(self):
         from config.celery import app
         app.autodiscover_tasks(force=True)
         for name in ('communications.tasks.dispatch_messages', 'communications.tasks.recover_stuck_sends',
-                     'communications.tasks.close_expired_communications', 'communications.tasks.reconcile_status_updates'):
+                     'communications.tasks.close_expired_communications'):
             with self.subTest(name=name):
                 self.assertIn(name, app.tasks)
         self.assertEqual({task.name for task in JOBS.values()}, {task for task, _minutes in self.EXPECTED.values()})
@@ -413,12 +453,12 @@ class OverlapTests(TransactionTestCase):
                 self.assertEqual(self.run_threads(hold, second_run), [True, {'skipped': True}])
         # Nothing was sent while the dispatcher's lock was held; with it free, the run goes ahead.
         self.assertEqual(FakeProvider.outbox, [])
-        self.assertEqual(tasks.dispatch_messages()['outcomes'], {SendOutcome.QUEUED: 1})
+        self.assertEqual(tasks.dispatch_messages()['outcomes'], {SendOutcome.SENT: 1})
 
     def test_two_overlapping_dispatch_runs_send_each_message_once(self):
         def slow_accept(_outgoing):
             clock.sleep(0.5)
-            return SendResult(accepted=True, status=MessageStatus.QUEUED, provider_message_id='wamid.once')
+            return SendResult(accepted=True, status=MessageStatus.SENT, provider_message_id='wamid.once')
 
         FakeProvider.reset(slow_accept, slow_accept)
         barrier = threading.Barrier(2)
@@ -431,4 +471,4 @@ class OverlapTests(TransactionTestCase):
         self.assertIn({'skipped': True}, results, results)
         self.assertEqual(len(FakeProvider.outbox), 1)
         ack = self.booking.communication_messages.get(template__step=Step.ACKNOWLEDGEMENT)
-        self.assertEqual((ack.status, ack.attempts.count()), (MessageStatus.QUEUED, 1))
+        self.assertEqual((ack.status, ack.attempts.count()), (MessageStatus.SENT, 1))

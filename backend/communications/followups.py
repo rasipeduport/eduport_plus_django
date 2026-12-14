@@ -71,7 +71,8 @@ from bookings.models import BOOKING_MODELS, BookingStatus, DemoBooking, Diagnost
 from bookings.scheduling import BOOKING_TIMEZONE, indian_today
 from reports.models import REPORT_MODELS
 
-from .models import CommunicationTask, Message, Step, TaskStatus
+from .models import CommunicationTask, Message, MessageStatus, Step, TaskStatus
+from .overview import message_state, sent_at
 from .redemo_messages import redemo_messages
 
 
@@ -278,7 +279,7 @@ def _confirmation_requests(model, bookings):
     column = _column(model)
     messages = Message.objects.filter(
         **{f'{column}__in': bookings}, template__step=Step.CONFIRMATION_REQUEST,
-    ).select_related('sent_by')
+    ).select_related('sent_by').prefetch_related('attempts')
     return {getattr(message, f'{column}_id'): message for message in messages}
 
 
@@ -350,12 +351,13 @@ def _request(message):
     if message is None:
         return None
     sender = message.sent_by
+    status, label = message_state(message)
     return {
-        'status': message.status,
-        'status_label': message.get_status_display(),
+        'status': status,
+        'status_label': label,
         'channel': message.channel,
         'channel_label': message.get_channel_display(),
-        'sent_at': _when(message.sent_at),
+        'sent_at': _when(sent_at(message)) if status == MessageStatus.SENT else None,
         'sent_by': {'id': str(sender.pk), 'full_name': sender.full_name or sender.email} if sender else None,
     }
 

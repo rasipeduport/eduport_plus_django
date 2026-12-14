@@ -251,6 +251,9 @@ class AutopayTests(QuoteTestCase, APITestCase):
             self.assertEqual(self.webhook(event).status_code, 200)
             self.assertEqual(self.webhook({**event, 'id': 'evt_same_charge_again'}).status_code, 200)
             self.assertEqual(Student.objects.get().total_class_quota, D(5))
+            from .credit_models import PaymentClassCredit
+            self.assertEqual(list(PaymentClassCredit.objects.order_by('created_at').values_list('source', 'hours')),
+                             [('ENROLLMENT', D(2)), ('AUTOPAY_INSTALLMENT', D(3))])
             with mock.patch('sales.autopay.timezone.now', return_value=agreement.installments.get(position=3).due_at + timedelta(seconds=1)):
                 autopay.collect_due()
                 self.assertEqual(len(charges), 2, 'third installment waits for the second one to be verified')

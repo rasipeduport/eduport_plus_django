@@ -67,7 +67,7 @@ class EduportPlusBackendAPITests(APITestCase):
             tutor=self.tutor,
             total_class_quota=10,
             meet_link='https://meet.google.com/abc-defg-hij',
-            status=StatusChoices.ACTIVE
+            status=StatusChoices.ACTIVATED
         )
 
         # Create some other students to test counts
@@ -84,7 +84,7 @@ class EduportPlusBackendAPITests(APITestCase):
             mentor=self.mentor,
             tutor=self.tutor,
             total_class_quota=5,
-            status=StatusChoices.ACTIVE
+            status=StatusChoices.ACTIVATED
         )
 
         # Base URLs
@@ -494,11 +494,11 @@ class RoleScopingSecurityTests(APITestCase):
 
         self.student_a = Student.objects.create(
             profile=self.user_a, student_code='EDPA', full_name='Stu A',
-            mentor=self.mentor_a, tutor=self.tutor_a, total_class_quota=10, status=StatusChoices.ACTIVE,
+            mentor=self.mentor_a, tutor=self.tutor_a, total_class_quota=10, status=StatusChoices.ACTIVATED,
         )
         self.student_b = Student.objects.create(
             profile=self.user_b, student_code='EDPB', full_name='Stu B',
-            mentor=self.mentor_b, tutor=self.tutor_b, total_class_quota=10, status=StatusChoices.ACTIVE,
+            mentor=self.mentor_b, tutor=self.tutor_b, total_class_quota=10, status=StatusChoices.ACTIVATED,
         )
         self.students_url = reverse('students:student-list')
         self.sessions_url = reverse('sessions:sessions-list-create-update')
@@ -582,7 +582,7 @@ class SessionWritePermissionAndValidationTests(APITestCase):
         self.student_user = User.objects.create_user(email='ps@eduport.com', password='x', full_name='Perm Stu', role='STUDENT')
         self.student = Student.objects.create(
             profile=self.student_user, student_code='EDPP', full_name='Perm Stu',
-            mentor=self.mentor, tutor=self.tutor, total_class_quota=10, status=StatusChoices.ACTIVE,
+            mentor=self.mentor, tutor=self.tutor, total_class_quota=10, status=StatusChoices.ACTIVATED,
         )
         start = timezone.now() + timedelta(days=1)
         self.session = Session.objects.create(
@@ -658,10 +658,14 @@ class SessionWritePermissionAndValidationTests(APITestCase):
         self.assertEqual(self.session.rating, 4)
 
     def test_mentor_mark_attended_flow_unchanged(self):
-        """The hub SPA marks attended via PUT with status + all three links (once the class has ended)."""
+        """The hub SPA marks attended via PUT with status + all three links (once its tutor completed the class)."""
         self.session.start_time = timezone.now() - timedelta(hours=2)
         self.session.end_time = self.session.start_time + timedelta(hours=1)
-        self.session.save(update_fields=['start_time', 'end_time'])
+        self.session.started_at = self.session.start_time
+        self.session.started_by = self.tutor
+        self.session.completed_at = self.session.end_time
+        self.session.completed_by = self.tutor
+        self.session.save(update_fields=['start_time', 'end_time', 'started_at', 'started_by', 'completed_at', 'completed_by'])
         self.client.force_authenticate(user=self.mentor)
         res = self.client.put(
             self.sessions_url,
@@ -771,13 +775,21 @@ class SessionLocalTimeSchedulingTests(APITestCase):
     earlier instant). The legacy UTC ``start_time`` shape still works.
     """
 
+    # The conversions below are pinned to real 2026 dates (DST changes in New
+    # York and London); a class is only booked for a time still to come
+    # (START_IN_PAST), so the clock is held before all of them.
+    NOW = datetime(2026, 3, 1, tzinfo=dt_timezone.utc)
+
     def setUp(self):
+        clock = mock.patch('django.utils.timezone.now', return_value=self.NOW)
+        clock.start()
+        self.addCleanup(clock.stop)
         self.mentor = User.objects.create_user(email='tz_mentor@eduport.com', password='x', full_name='Tz Mentor', role='MENTOR', is_staff=True)
         self.tutor = User.objects.create_user(email='tz_tutor@eduport.com', password='x', full_name='Tz Tutor', role='TUTOR', is_staff=True)
         self.student = Student.objects.create(
             profile=User.objects.create_user(email='tz_student@eduport.com', password='x', full_name='Tz Stu', role='STUDENT'),
             student_code='EDPTZ', full_name='Tz Stu', mentor=self.mentor, tutor=self.tutor,
-            total_class_quota=10, status=StatusChoices.ACTIVE,
+            total_class_quota=10, status=StatusChoices.ACTIVATED,
         )
         self.sessions_url = reverse('sessions:sessions-list-create-update')
         self.client.force_authenticate(user=self.mentor)
@@ -880,11 +892,11 @@ class SessionMeetLinkExposureTests(APITestCase):
         self.user_b = User.objects.create_user(email='ml_sb@eduport.com', password='x', full_name='Ml Stu B', role='STUDENT')
         self.student_a = Student.objects.create(
             profile=self.user_a, student_code='MLA', full_name='Ml Stu A', mentor=self.mentor_a, tutor=self.tutor_a,
-            meet_link=self.STUDENT_LINK, status=StatusChoices.ACTIVE,
+            meet_link=self.STUDENT_LINK, status=StatusChoices.ACTIVATED,
         )
         self.student_b = Student.objects.create(
             profile=self.user_b, student_code='MLB', full_name='Ml Stu B', tutor=self.tutor_b,
-            meet_link=self.STUDENT_LINK, status=StatusChoices.ACTIVE,
+            meet_link=self.STUDENT_LINK, status=StatusChoices.ACTIVATED,
         )
         now = timezone.now()
         for student, tutor in ((self.student_a, self.tutor_a), (self.student_b, self.tutor_b)):
@@ -930,7 +942,7 @@ class SessionConflictStatusTests(APITestCase):
         self.student = Student.objects.create(
             profile=User.objects.create_user(email='cs_student@eduport.com', password='x', full_name='Cs Stu', role='STUDENT'),
             student_code='EDPCS', full_name='Cs Stu', mentor=self.mentor, tutor=self.tutor,
-            total_class_quota=10, status=StatusChoices.ACTIVE,
+            total_class_quota=10, status=StatusChoices.ACTIVATED,
         )
         self.sessions_url = reverse('sessions:sessions-list-create-update')
         self.client.force_authenticate(user=self.mentor)
@@ -1024,12 +1036,12 @@ class PostSessionWorkflowTests(APITestCase):
         self.student_user = User.objects.create_user(email='ps_student@eduport.com', password='x', full_name='Ps Stu', role='STUDENT')
         self.student = Student.objects.create(
             profile=self.student_user, student_code='EDPPS1', full_name='Ps Stu',
-            mentor=self.mentor, tutor=self.tutor, total_class_quota=20, status=StatusChoices.ACTIVE,
+            mentor=self.mentor, tutor=self.tutor, total_class_quota=20, status=StatusChoices.ACTIVATED,
         )
         self.other_student = Student.objects.create(
             profile=User.objects.create_user(email='ps_student2@eduport.com', password='x', full_name='Ps Stu Two', role='STUDENT'),
             student_code='EDPPS2', full_name='Ps Stu Two',
-            mentor=self.mentor, tutor=self.other_tutor, total_class_quota=20, status=StatusChoices.ACTIVE,
+            mentor=self.mentor, tutor=self.other_tutor, total_class_quota=20, status=StatusChoices.ACTIVATED,
         )
         self.sessions_url = reverse('sessions:sessions-list-create-update')
         self.next_slot = (timezone.now() + timedelta(days=2)).replace(minute=0, second=0, microsecond=0)
@@ -1040,10 +1052,12 @@ class PostSessionWorkflowTests(APITestCase):
     # -- helpers ---------------------------------------------------------
 
     def make_session(self, status_value=SessionStatusChoices.SCHEDULED, student=None, title='Demo2', ended=False,
-                     started=False, **fields):
+                     started=False, completed=False, **fields):
         """
         One session per two-hour slot so nothing in a test overlaps by accident;
-        ``ended`` = one already over, ``started`` = one its tutor started on time.
+        ``ended`` = one already over, ``started`` = one its tutor started on time,
+        ``completed`` = one its tutor started and completed at its end (the only
+        kind that is marked attended).
         """
         student = student or self.student
         if ended:
@@ -1052,8 +1066,10 @@ class PostSessionWorkflowTests(APITestCase):
         else:
             start = self.next_slot
             self.next_slot = start + timedelta(hours=2)
-        if started:
+        if started or completed:
             fields.update(started_at=start, started_by=student.tutor)
+        if completed:
+            fields.update(completed_at=start + timedelta(hours=1), completed_by=student.tutor)
         return Session.objects.create(
             student=student, tutor=student.tutor, title=title,
             start_time=start, end_time=start + timedelta(hours=1), status=status_value, **fields,
@@ -1104,23 +1120,26 @@ class PostSessionWorkflowTests(APITestCase):
     # -- 4-7: tutor may add notes and nothing else -----------------------------
 
     def test_tutor_can_add_notes_to_authorized_session(self):
-        # After a started class: the tutor's notes then also complete it (sessions.lifecycle).
+        # After a started class: the tutor's notes are saved -- they never complete it or change its attendance
+        # (sessions.lifecycle: only Complete Session completes a class).
         session = self.make_session(ended=True, started=True)
         res = self.put(self.tutor, {"id": str(session.id), "notes_link": "  https://example.com/notes "})
         self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
+        self.assertFalse(res.data['completed'])
         session.refresh_from_db()
         self.assertEqual(session.notes_link, 'https://example.com/notes')
-        self.assertEqual(session.status, SessionStatusChoices.ATTENDED)
-        self.assertEqual(session.completed_by, self.tutor)
+        self.assertEqual(session.status, SessionStatusChoices.SCHEDULED)
+        self.assertIsNone(session.completed_at)
+        self.assertIsNone(session.completed_by)
         self.assertEqual(res.data['session']['notes_link'], 'https://example.com/notes')
-        # Same activity entry a mentor's link edit produces, plus the completion.
+        # Same activity entry a mentor's link edit produces, and nothing else.
         log = ActivityLog.objects.filter(action='session.update_links', entity_id=str(session.id)).first()
         self.assertIsNotNone(log)
         self.assertEqual(log.actor_role, 'TUTOR')
         self.assertEqual(log.changes['notes_link'], {"old": None, "new": 'https://example.com/notes'})
         self.assertEqual(
             sorted(ActivityLog.objects.filter(entity_id=str(session.id)).values_list('action', flat=True)),
-            ['session.complete', 'session.update_links'],
+            ['session.update_links'],
         )
 
     def test_tutor_can_update_existing_notes(self):
@@ -1184,7 +1203,13 @@ class PostSessionWorkflowTests(APITestCase):
     # -- 8-13: mentor adds recording/homework and marks attended ---------------
 
     def test_mentor_can_add_recording(self):
-        session = self.make_session()
+        # Resource links wait for the class's attendance (sessions.lifecycle RESOURCES_AFTER_ATTENDANCE).
+        upcoming = self.make_session()
+        res = self.put(self.mentor, {"id": str(upcoming.id), "recording_link": "https://example.com/rec"})
+        self.assertEqual((res.status_code, res.data['code']), (status.HTTP_409_CONFLICT, 'RESOURCES_AFTER_ATTENDANCE'))
+        upcoming.refresh_from_db()
+        self.assertIsNone(upcoming.recording_link)
+        session = self.make_session(SessionStatusChoices.ATTENDED, ended=True)
         res = self.put(self.mentor, {"id": str(session.id), "recording_link": "https://example.com/rec"})
         self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
         session.refresh_from_db()
@@ -1192,14 +1217,17 @@ class PostSessionWorkflowTests(APITestCase):
         self.assertTrue(ActivityLog.objects.filter(action='session.update_links', entity_id=str(session.id)).exists())
 
     def test_mentor_can_add_homework(self):
-        session = self.make_session()
+        upcoming = self.make_session()
+        res = self.put(self.mentor, {"id": str(upcoming.id), "homework_link": "https://example.com/hw"})
+        self.assertEqual((res.status_code, res.data['code']), (status.HTTP_409_CONFLICT, 'RESOURCES_AFTER_ATTENDANCE'))
+        session = self.make_session(SessionStatusChoices.ATTENDED, ended=True)
         res = self.put(self.mentor, {"id": str(session.id), "homework_link": "https://example.com/hw"})
         self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
         session.refresh_from_db()
         self.assertEqual(session.homework_link, 'https://example.com/hw')
 
     def test_mentor_can_mark_attended_with_all_content_present(self):
-        session = self.make_session(ended=True, **self.LINKS)
+        session = self.make_session(ended=True, completed=True, **self.LINKS)
         res = self.put(self.mentor, {"id": str(session.id), "status": "ATTENDED"})
         self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
         session.refresh_from_db()
@@ -1212,7 +1240,7 @@ class PostSessionWorkflowTests(APITestCase):
 
     def _mark_attended_missing(self, missing_key):
         links = {k: v for k, v in self.LINKS.items() if k != f"{missing_key}_link"}
-        session = self.make_session(ended=True, **links)
+        session = self.make_session(ended=True, completed=True, **links)
         res = self.put(self.mentor, {"id": str(session.id), "status": "ATTENDED"})
         self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
         session.refresh_from_db()
@@ -1234,7 +1262,7 @@ class PostSessionWorkflowTests(APITestCase):
         self._mark_attended_missing('homework')
 
     def test_mentor_can_mark_attended_with_nothing_present(self):
-        session = self.make_session(ended=True)
+        session = self.make_session(ended=True, completed=True)
         res = self.put(self.mentor, {"id": str(session.id), "status": "ATTENDED"})
         self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
         self.assertEqual(res.data['session']['display_status'], 'pending')
@@ -1242,7 +1270,7 @@ class PostSessionWorkflowTests(APITestCase):
 
     def test_mark_attended_can_carry_recording_and_homework(self):
         """The SPA's Mark Attended sends the mentor's two links in the same call."""
-        session = self.make_session(ended=True)
+        session = self.make_session(ended=True, completed=True)
         res = self.put(self.mentor, {
             "id": str(session.id), "status": "ATTENDED",
             "recording_link": self.LINKS['recording_link'], "homework_link": self.LINKS['homework_link'],
@@ -1288,10 +1316,11 @@ class PostSessionWorkflowTests(APITestCase):
         self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
         self.assertEqual(res.data['session']['display_status'], 'attended')
         self.assertTrue(res.data['session']['content_complete'])
-        # Attendance stays as the mentor set it; the tutor's notes add their completion.
+        # Attendance stays as the mentor set it; the tutor's notes never add a completion.
         session.refresh_from_db()
         self.assertEqual(session.status, SessionStatusChoices.ATTENDED)
-        self.assertEqual(session.completed_by, self.tutor)
+        self.assertIsNone(session.completed_at)
+        self.assertIsNone(session.completed_by)
         row = self.row(self.list_as(self.mentor), session)
         self.assertEqual(row['display_status'], 'attended')
         self.assertEqual(row['missing_content'], [])
@@ -1461,11 +1490,11 @@ class SessionContentUploadTests(APITestCase):
         self.other_student_user = User.objects.create_user(email='up_student2@eduport.com', password='x', full_name='Up Stu Two', role='STUDENT')
         self.student = Student.objects.create(
             profile=self.student_user, student_code='EDPUP1', full_name='Up Stu',
-            mentor=self.mentor, tutor=self.tutor, total_class_quota=20, status=StatusChoices.ACTIVE,
+            mentor=self.mentor, tutor=self.tutor, total_class_quota=20, status=StatusChoices.ACTIVATED,
         )
         self.other_student = Student.objects.create(
             profile=self.other_student_user, student_code='EDPUP2', full_name='Up Stu Two',
-            mentor=self.other_mentor, tutor=self.other_tutor, total_class_quota=20, status=StatusChoices.ACTIVE,
+            mentor=self.other_mentor, tutor=self.other_tutor, total_class_quota=20, status=StatusChoices.ACTIVATED,
         )
         # Started by its tutor and over: the tutor's notes complete it (there is no deadline).
         start = timezone.now() - timedelta(days=1)
@@ -1805,7 +1834,7 @@ class TutorAvailabilityTests(APITestCase):
         return Student.objects.create(
             profile=User.objects.create_user(email=f'{code.lower()}@eduport.com', password='x', full_name=name, role='STUDENT'),
             student_code=code, full_name=name, mentor=self.mentor, tutor=tutor,
-            total_class_quota=30, status=StatusChoices.ACTIVE,
+            total_class_quota=30, status=StatusChoices.ACTIVATED,
         )
 
     def existing(self, student, start, end, status_value=SessionStatusChoices.SCHEDULED, title='Existing', tutor=None):
@@ -1902,19 +1931,22 @@ class TutorAvailabilityTests(APITestCase):
         # Ended an hour ago, never marked attended: still SCHEDULED in the DB.
         now = timezone.now().replace(second=0, microsecond=0)
         self.existing(self.student1, now - timedelta(hours=2), now - timedelta(hours=1))
-        res = self.book(self.student2, now - timedelta(hours=1))   # starts exactly at its end
-        self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
-        res = self.book(self.student2, now)                        # any time after
+        # A class is only booked for a time still to come (START_IN_PAST), so the slot at its
+        # end has gone -- refused for being past, never for the ended class...
+        res = self.book(self.student2, now - timedelta(hours=1))
+        self.assertEqual((res.status_code, res.data['code']), (status.HTTP_400_BAD_REQUEST, 'START_IN_PAST'))
+        # ...which blocks nothing still to come.
+        res = self.book(self.student2, now + timedelta(minutes=1))
         self.assertEqual(res.status_code, status.HTTP_200_OK, res.data)
 
-    def test_marking_attended_before_the_end_is_refused_and_the_class_keeps_blocking(self):
-        # A class is marked attended only once its scheduled end has passed
-        # (sessions.lifecycle), so it cannot be marked early to free its slot.
+    def test_marking_attended_without_a_completion_is_refused_and_the_class_keeps_blocking(self):
+        # A class is marked attended only once its tutor has completed it
+        # (sessions.lifecycle), so it cannot be marked attended to free its slot.
         first = self.existing(self.student1, self.two, self.three)
         self.assertEqual(self.book(self.student2, self.two + timedelta(minutes=45)).status_code, status.HTTP_409_CONFLICT)
         res = self.put({"id": str(first.id), "status": "attended"})
         self.assertEqual(res.status_code, status.HTTP_409_CONFLICT, res.data)
-        self.assertEqual(res.data['code'], 'CLASS_NOT_ENDED')
+        self.assertEqual(res.data['code'], 'SESSION_NOT_COMPLETED')
         self.assertEqual(self.book(self.student2, self.two + timedelta(minutes=45)).status_code, status.HTTP_409_CONFLICT)
 
     # ------------------------------------------------------- tutor reassignment
@@ -2079,7 +2111,7 @@ class ConcurrentBookingTests(TransactionTestCase):
             self.students.append(Student.objects.create(
                 profile=User.objects.create_user(email=f'cb_s{i}@eduport.com', password='x', full_name=f'Cb Stu {i}', role='STUDENT'),
                 student_code=f'EDPCB{i}', full_name=f'Cb Stu {i}', mentor=self.mentor, tutor=self.tutor,
-                total_class_quota=10, status=StatusChoices.ACTIVE,
+                total_class_quota=10, status=StatusChoices.ACTIVATED,
             ))
         self.sessions_url = reverse('sessions:sessions-list-create-update')
         self.start = (timezone.now() + timedelta(days=5)).replace(hour=14, minute=0, second=0, microsecond=0)

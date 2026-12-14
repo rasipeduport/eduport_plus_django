@@ -110,29 +110,32 @@ export function taskState(task, booking) {
   }
 }
 
-// A message's state as a badge, in plain words (backend communications.models.MessageStatus):
-// Pending is ready to send, Queued is with WhatsApp to send, Cancelled was never sent.
 const MESSAGE_STATES = {
-  WAITING: { label: 'Waiting', variant: 'outline' },
-  PENDING: { label: 'Ready to send', variant: 'info' },
-  QUEUED: { label: 'Sending', variant: 'info' },
+  PENDING: { label: 'Pending', variant: 'info' },
   SENT: { label: 'Sent', variant: 'success' },
-  DELIVERED: { label: 'Delivered', variant: 'success' },
-  READ: { label: 'Read', variant: 'success' },
   FAILED: { label: 'Failed', variant: 'destructive' },
+  NEEDS_REVIEW: { label: 'Needs review', variant: 'warning' },
   CANCELLED: { label: 'Not sent', variant: 'outline' },
 };
 
-export function messageState(message) {
-  if (sentByHand(message)) return { label: 'Sent manually', variant: 'success' };
-  return MESSAGE_STATES[message.status] ?? { label: message.status_label || message.status, variant: 'outline' };
+export function messageStatus(message) {
+  if (message.failure_code === 'OUTCOME_UNKNOWN' || message.problem?.code === 'OUTCOME_UNKNOWN') return 'NEEDS_REVIEW';
+  if (message.status === 'WAITING') return 'PENDING';
+  if (['QUEUED', 'DELIVERED', 'READ'].includes(message.status) || message.problem?.code === 'DELIVERY_FAILED') return 'SENT';
+  return Object.hasOwn(MESSAGE_STATES, message.status) ? message.status : 'NEEDS_REVIEW';
 }
 
-/**
- * Whether a message was sent by hand from someone's own WhatsApp (backend Channel.MANUAL_WHATSAPP): what they
- * said they did -- Sent at most, never Delivered or Read, which nobody can know.
- */
+export function messageState(message) {
+  if (sentByHand(message)) return { label: 'Sent manually', variant: 'success' };
+  const status = messageStatus(message);
+  if (status === 'SENT' && message.provider === 'console') return { label: 'Simulated', variant: 'outline' };
+  return MESSAGE_STATES[status];
+}
+
 export const sentByHand = (message) => message?.channel === 'MANUAL_WHATSAPP';
+export const acceptedByMeta = (message) =>
+  message?.provider === 'meta' && message.accepted_by_meta === true && messageStatus(message) === 'SENT' && !sentByHand(message);
+export const META_ACCEPTANCE_NOTE = 'Accepted by Meta; delivery not confirmed.';
 
 /** "Sent manually by Priya at 25 Nov 2026, 10:42 AM IST" -- `who` and `when` as far as they are known. */
 function manualLine(who, when) {
@@ -149,8 +152,6 @@ export const joined = (...parts) => parts.filter(Boolean).join(' · ');
 
 // How a message step was done, in a word or two (backend communications.models.TaskResolution).
 const DONE_AS = {
-  ACCEPTED: 'Sent',
-  SENT: 'Sent',
   MARKED_SENT: 'Sent manually',
   ALREADY_ACKNOWLEDGED: 'Sent for the earlier booking',
   NOT_NEEDED: 'Not needed',
@@ -237,19 +238,13 @@ export function stepLine(task, booking) {
 
 /** A message's one line: when it reached its status, what it waits for, or why it was not sent. */
 export function messageLine(message) {
-  switch (message.status) {
-    case 'WAITING':
-      return message.waiting_for.length ? `Waiting for: ${message.waiting_for.map((item) => item.label).join(', ')}` : null;
+  switch (messageStatus(message)) {
     case 'PENDING':
-      return message.next_attempt_at ? `Trying again ${istMoment(message.next_attempt_at)}` : null;
-    case 'QUEUED':
-      return istMoment(message.queued_at);
+      if (message.next_attempt_at) return `Trying again ${istMoment(message.next_attempt_at)}`;
+      return message.waiting_for?.length ? `Waiting for: ${message.waiting_for.map((item) => item.label).join(', ')}` : null;
     case 'SENT':
-      return istMoment(message.sent_at);
-    case 'DELIVERED':
-      return istMoment(message.delivered_at);
-    case 'READ':
-      return istMoment(message.read_at);
+      return istMoment(acceptanceMoment(message));
+    case 'NEEDS_REVIEW':
     case 'FAILED':
       return istMoment(message.failed_at);
     case 'CANCELLED':
@@ -259,15 +254,19 @@ export function messageLine(message) {
   }
 }
 
+function acceptanceMoment(message) {
+  return message.queued_at ?? (message.status === 'SENT' ? message.sent_at : null);
+}
+
 // What a message has been through, in order, for its details.
-export const MESSAGE_MOMENTS = [
-  ['Sent to WhatsApp', 'queued_at'],
-  ['Sent', 'sent_at'],
-  ['Delivered', 'delivered_at'],
-  ['Read', 'read_at'],
-  ['Failed', 'failed_at'],
-  ['Not sent', 'cancelled_at'],
-];
+export function messageMoments(message) {
+  const status = messageStatus(message);
+  return [
+    [acceptedByMeta(message) ? 'Accepted by Meta' : messageState(message).label, status === 'SENT' && acceptanceMoment(message)],
+    [status === 'NEEDS_REVIEW' ? 'Flagged for review' : 'Failed', status !== 'SENT' && message.failed_at],
+    ['Not sent', message.cancelled_at],
+  ].filter(([, value]) => value).map(([label, value]) => [label, istMoment(value)]);
+}
 
 /**
  * Why a booking that is not a Re-Demo shows no plan, in a sentence (its communication's `planned` is false):
@@ -307,82 +306,27 @@ export function parentAnswerNotice(data, outcome) {
     : 'Recorded that the parent confirmed.';
 }
 
-// What a reply that carries no text is, by the kind of message the parent sent instead (backend communications.inbound).
-const REPLY_KINDS = {
-  image: 'a photo',
-  audio: 'a voice message',
-  video: 'a video',
-  document: 'a document',
-  sticker: 'a sticker',
-  location: 'a location',
-  contacts: 'a contact',
-  button: 'a button reply',
-  interactive: 'a reply',
-};
-
-// The three helpers below never throw, whatever the API sends: with no error boundary in the Hub, a reply that could
-// not be drawn would blank the whole page, not just its card. What is missing is left out, never guessed.
-
-/** What the parent wrote back (GET …/ `replies`), or -- for one with no text -- what kind of message it was. */
-export function replyText(reply) {
-  const text = typeof reply?.text === 'string' ? reply.text : '';
-  const kind = Object.hasOwn(REPLY_KINDS, reply?.message_type) ? REPLY_KINDS[reply.message_type] : 'a message';
-  return text || `Sent ${kind}.`;
-}
-
-/** The step a reply answers, by name (as the backend's `in_reply_to` = { id, step, step_label }), or null when none is given. */
-function answeredStep(answered) {
-  if (!answered || typeof answered !== 'object' || Array.isArray(answered)) return null;
-  const label = stepLabel(answered);
-  return typeof label === 'string' && label.trim() ? label.trim().toLowerCase() : null;
-}
-
-/**
- * When the parent sent it, in IST, and the message of ours it answers when they replied to one: "29 Oct 2026,
- * 3:30 PM IST · Reply to the confirmation request". A reply with no time, or whose answered message is missing
- * or incomplete, simply shows less.
- */
-export function replyLine(reply) {
-  const step = answeredStep(reply?.in_reply_to);
-  return joined(istMoment(reply?.sent_at ?? reply?.received_at), step && `Reply to the ${step}`);
-}
-
-/** The parent's replies to a booking's communication: none for an API that sends none, and nothing but objects. */
-export function parentReplies(communication) {
-  const replies = communication?.replies;
-  return Array.isArray(replies) ? replies.filter((reply) => reply !== null && typeof reply === 'object') : [];
-}
-
 /** Each step's latest message, by step (the API lists them oldest first). */
 export function latestMessages(messages) {
   return Object.fromEntries(messages.map((message) => [message.step, message]));
 }
 
-// A message step closes as soon as the provider takes its message (ACCEPTED, SENT), and the message may
-// still fail after; one sent by hand (MARKED_SENT) or no longer needed is done whatever became of it.
-const TAKEN_BY_PROVIDER = new Set(['ACCEPTED', 'SENT']);
 const SENT_AS = new Set(['ACCEPTED', 'SENT', 'MARKED_SENT']);
-const ON_ITS_WAY = new Set(['QUEUED', 'SENT', 'DELIVERED', 'READ']);
 
-/**
- * Where one message step of a booking's communication stands (the pre-activity
- * BDE reminder's is reminderState), from its task and the
- * step's latest message, for the BDE's workflow timeline: 'failed' (its
- * message failed and nothing else closed the step), 'sent' or 'completed'
- * (done), 'missed', 'cancelled', 'overdue', 'pending' (open now) or
- * 'scheduled' (open from a later moment -- after the class, say).
- */
+/** The state of a message step in the workflow timeline. */
 export function workflowState(task, message, now = Date.now()) {
-  const failed =
-    message?.status === 'FAILED' &&
-    task.status !== 'CANCELLED' &&
-    (task.status !== 'DONE' || TAKEN_BY_PROVIDER.has(task.resolution));
-  if (failed) return 'failed';
-  if (task.status === 'DONE') return SENT_AS.has(task.resolution) ? 'sent' : 'completed';
+  const status = message && messageStatus(message);
+  if (status === 'NEEDS_REVIEW') return 'needs-review';
+  if (status === 'FAILED' && (task.status !== 'DONE' || SENT_AS.has(task.resolution))
+      && task.status !== 'CANCELLED') return 'failed';
+  if (task.status === 'DONE') {
+    if (status === 'SENT') return 'sent';
+    return 'completed';
+  }
   if (task.status === 'MISSED') return 'missed';
   if (task.status === 'CANCELLED') return 'cancelled';
   if (task.overdue) return 'overdue';
-  if (message && ON_ITS_WAY.has(message.status)) return 'sent';
+  if (status === 'SENT') return 'sent';
   const later = (value) => Boolean(value) && new Date(value).getTime() > now;
   if (!task.active_from || later(task.active_from) || later(message?.scheduled_for)) return 'scheduled';
   return 'pending';

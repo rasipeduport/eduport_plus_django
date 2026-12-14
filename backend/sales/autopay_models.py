@@ -44,7 +44,8 @@ class AutopayAgreement(models.Model):
     provisioning_key_started_at = models.DateTimeField(null=True, blank=True)
     provisioning_rejection_verified = models.BooleanField(default=False)
     # Set once when future collection stops: by an administrator (on their own
-    # decision or the parent's request) or observed from Stripe.
+    # decision or the parent's request) or observed from Stripe. Status CANCELLED,
+    # or CONVERTED once an administrator converts it to ordinary payment (final).
     cancelled_at = models.DateTimeField(null=True, blank=True)
     cancelled_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
     cancellation_reason = models.TextField(blank=True)
@@ -77,6 +78,49 @@ class AutopayInstallment(models.Model):
             models.UniqueConstraint(fields=['agreement', 'due_at'], name='autopay_due_once'),
             models.CheckConstraint(condition=Q(classes__gt=0, amount__gt=0), name='autopay_positive_allocation'),
             models.CheckConstraint(condition=Q(position=0, due_at__isnull=True) | Q(position__gt=0, due_at__isnull=False), name='autopay_initial_or_dated'),
+        ]
+
+
+class AutopayChange(models.Model):
+    """An administrator's change to how an agreement collects, recorded before Stripe is asked to make it.
+
+    Both kinds stop AutoPay for good (sales.billing.cancel_agreement): CANCEL leaves the unpaid EMIs for a
+    later decision, CONVERT (Convert to Ordinary Payment) opens Add Payment for them. The row holds who
+    decided, why, at whose request, and the open Stripe invoices they confirmed for voiding -- every one.
+    Whoever finishes it -- the request itself, a retry, the background job or Stripe's own "collection
+    stopped" event -- records the administrator's decision, never an anonymous stop. ``result`` is
+    Stripe's verified outcome. The request is fixed from the start, and an APPLIED change is history
+    (sales 0026 and 0027 triggers).
+    """
+    # The request ID: sending the same request again carries on this change.
+    id = models.UUIDField(primary_key=True, editable=False)
+    agreement = models.ForeignKey(AutopayAgreement, on_delete=models.PROTECT, related_name='changes')
+    kind = models.CharField(max_length=20, choices=[('CANCEL', 'Cancel AutoPay'), ('CONVERT', 'Convert to ordinary payment')])
+    status = models.CharField(max_length=20, default='SUBMITTING',
+                              choices=[('SUBMITTING', 'Awaiting Stripe confirmation'), ('APPLIED', 'Applied')])
+    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    source = models.CharField(max_length=20, choices=[('ADMIN', 'Administrator'), ('PARENT_REQUEST', 'Parent request')])
+    reason = models.TextField()
+    # The open invoices the administrator reviewed and confirmed for voiding: every payable one at the time.
+    void_invoice_ids = models.JSONField(default=list, blank=True)
+    # The agreement and its unpaid installments as they stood when the change was requested.
+    previous_state = models.JSONField(default=dict)
+    result = models.JSONField(default=dict, blank=True)
+    message = models.CharField(max_length=255, blank=True)
+    created_at = models.DateTimeField(default=timezone.now, editable=False)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['created_at']
+        constraints = [
+            models.UniqueConstraint(fields=['agreement'], condition=Q(status='SUBMITTING'), name='autopay_one_open_change'),
+            models.UniqueConstraint(fields=['agreement'], condition=Q(kind='CANCEL', status='APPLIED'), name='autopay_cancelled_once'),
+            models.UniqueConstraint(fields=['agreement'], condition=Q(kind='CONVERT', status='APPLIED'), name='autopay_converted_once'),
+            models.CheckConstraint(condition=Q(kind__in=['CANCEL', 'CONVERT']), name='autopay_change_kind'),
+            models.CheckConstraint(condition=Q(source__in=['ADMIN', 'PARENT_REQUEST']), name='autopay_change_source'),
+            models.CheckConstraint(condition=~Q(reason=''), name='autopay_change_reason'),
+            models.CheckConstraint(condition=Q(status='SUBMITTING', completed_at__isnull=True)
+                                   | Q(status='APPLIED', completed_at__isnull=False), name='autopay_change_completion'),
         ]
 
 

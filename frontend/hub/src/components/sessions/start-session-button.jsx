@@ -4,26 +4,8 @@ import { PlayIcon } from 'lucide-react';
 import api from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { FormDialog } from '@/components/form-dialog';
-import { classMeetLink } from '@/lib/meet-rooms';
+import { classMeetLink, openMeetTab, showMeet } from '@/lib/meet-rooms';
 import { lifecycleError } from '@/lib/session-lifecycle';
-
-/**
- * A blank tab for the class's Google Meet room, opened while the tutor's
- * click still counts as one (a browser blocks a tab opened only once the API
- * has answered), cut from the Hub (no `opener`) before it loads Meet.
- */
-function openMeetTab(link) {
-  if (!link) return null;
-  const tab = window.open('', '_blank');
-  if (tab) tab.opener = null;
-  return tab;
-}
-
-function showMeet(tab, link) {
-  if (!link) tab?.close();
-  else if (tab && !tab.closed) tab.location.replace(link);
-  else window.open(link, '_blank', 'noopener,noreferrer');
-}
 
 /**
  * Start Session (POST /api/sessions/<id>/start/), for whoever may start the
@@ -31,7 +13,7 @@ function showMeet(tab, link) {
  * administrator -- shown by the Sessions table only while its window is open,
  * from 5 minutes before the class until it ends. Confirmed first: the start is
  * recorded, with who gave it, by the server's clock and cannot be undone here.
- * It never completes the class; the tutor's own notes do. Once started, the
+ * It never completes the class; the tutor's Complete Session does. Once started, the
  * class's room -- its assigned tutor's Meet link, never the student's -- opens
  * in a new tab and `onStarted` gets the session as
  * the API answers it; a refusal is shown in the dialog, and `onRefresh` reads
@@ -106,8 +88,8 @@ export function StartSessionButton({ session, asTutor = false, onStarted, onRefr
         <p className="text-muted-foreground text-sm">
           This records that you started the class now. It cannot be undone.{' '}
           {asTutor
-            ? 'After the class, submit your notes to complete it.'
-            : "Starting it does not complete it: the tutor's own notes, after the class, do."}{' '}
+            ? 'When you have finished teaching, use Complete Session.'
+            : "Starting it does not complete it: only the tutor's Complete Session does."}{' '}
           {meetLink
             ? "Google Meet opens in a new tab, in the tutor's room."
             : asTutor

@@ -40,6 +40,9 @@ def refresh_setup(agreement_id, checkout=None):
     agreement, initial = autopay.lock_installment(initial_id)
     if not agreement.initial_paid_at:
         return
+    from .billing import cancelling
+    if agreement.cancelled_at or cancelling(agreement):
+        return  # AutoPay is cancelled (or being cancelled): the saved card no longer matters.
     if agreement.collection_engine == 'STRIPE_BILLING' and (agreement.stripe_schedule_id or agreement.stripe_subscription_id):
         from .billing import refresh_current_method
         refresh_current_method(agreement)
@@ -79,12 +82,12 @@ def refresh_setup(agreement_id, checkout=None):
         agreement.card_brand = method.get('card', {}).get('brand', '')
         agreement.card_last4 = method.get('card', {}).get('last4', '')
         agreement.setup_status, agreement.setup_message = 'READY', ''
-        if agreement.status != 'CANCELLED':
+        if agreement.status not in ('CANCELLED', 'CONVERTED'):
             agreement.status = 'ACTIVE'
         agreement.ready_at = agreement.ready_at or timezone.now()
     except (stripe.StripeError, ValueError, StripeCustomer.DoesNotExist, AttributeError) as exc:
         agreement.setup_status = 'UNSUPPORTED' if agreement.setup_status == 'UNSUPPORTED' else 'INCOMPLETE'
-        if agreement.status != 'CANCELLED':
+        if agreement.status not in ('CANCELLED', 'CONVERTED'):
             agreement.status = 'SETUP_INCOMPLETE'
         agreement.setup_message = str(exc)[:255] if isinstance(exc, ValueError) else 'Stripe payment-method verification is incomplete. Admin follow-up is required.'
     agreement.save(update_fields=['consent_verified_at', 'stripe_payment_method_id', 'card_brand', 'card_last4',
@@ -144,6 +147,17 @@ def process_event(event, record):
         return
     success = (checkout and kind in ('checkout.session.completed', 'checkout.session.async_payment_succeeded') and obj.get('payment_status') == 'paid') or (not checkout and kind == 'payment_intent.succeeded' and obj.get('status') == 'succeeded')
     pi_id = obj.get('payment_intent') if checkout else obj.get('id')
+    if installment.ordinary_payments.filter(status='SUCCEEDED').exists():
+        # Paid with Add Payment once AutoPay was converted to ordinary payment: this older automatic charge never changes
+        # that EMI again. Had it succeeded after all, it is never credited: an issue on the agreement until an
+        # administrator resolves it, and refunded in Stripe.
+        if success:
+            from . import review
+            review.paid_twice('CHARGE', agreement, installment, obj, record)
+            record.outcome, record.error = 'REJECTED', 'EMI already paid by an ordinary payment; AutoPay charge not credited. Refund required.'
+        else:
+            record.outcome = 'DUPLICATE'
+        return
     if success:
         if not isinstance(pi_id, str) or not pi_id.startswith('pi_') or (not checkout and obj.get('amount_received') != int(payment.amount) * 100):
             record.outcome, record.error = 'REJECTED', 'A fully paid PaymentIntent is required.'
@@ -175,8 +189,8 @@ def process_event(event, record):
             agreement.initial_paid_at = payment.verified_at
             agreement.save(update_fields=['initial_paid_at'])
             refresh_setup(agreement.pk, obj)
-        elif not agreement.installments.exclude(status='PAID').exists():
-            agreement.status = 'COMPLETED'
+        elif not agreement.cancelled_at and not agreement.installments.exclude(status='PAID').exists():
+            agreement.status = 'COMPLETED'  # A cancelled agreement stays cancelled once paid off.
             agreement.save(update_fields=['status'])
         record.outcome = 'PROCESSED'
     elif payment.status == 'SUCCEEDED':
@@ -268,7 +282,7 @@ def _transport_result(attempt_id, status, error_code='', setup_incomplete=False)
     if status == 'FAILED':
         installment.payment.status = 'FAILED'
         installment.payment.save(update_fields=['status'])
-    if setup_incomplete:
+    if setup_incomplete and not agreement.cancelled_at:
         agreement.setup_status, agreement.status = 'INCOMPLETE', 'SETUP_INCOMPLETE'
         agreement.setup_message = 'The saved payment method needs Admin follow-up.'
         agreement.save(update_fields=['setup_status', 'status', 'setup_message'])
@@ -289,7 +303,8 @@ def parent_action(token):
         'schedule': [{'position': row.position, 'due_at': row.due_at.isoformat() if row.due_at else None,
                       'amount': plain(row.amount), 'classes': plain(row.classes)} for row in agreement.installments.all()],
         'needs_action': False}
-    if (agreement.collection_engine == 'LEGACY_PI' and installment.position > 0
+    # Once AutoPay is cancelled or converted, nothing is collected automatically: not even through this link.
+    if (agreement.collection_engine == 'LEGACY_PI' and installment.position > 0 and not agreement.cancelled_at
             and attempt.status == 'REQUIRES_CUSTOMER_ACTION' and installment.status != 'PAID'):
         if agreement.livemode != settings.STRIPE_LIVE_MODE or not autopay.configured():
             raise payments.refusal('AUTOPAY_NOT_CONFIGURED', 'This agreement’s Stripe authentication configuration needs administrative review.', 503)

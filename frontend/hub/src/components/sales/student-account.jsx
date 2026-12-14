@@ -3,7 +3,7 @@ import { IdCardIcon } from 'lucide-react';
 
 import api from '@/lib/api';
 import { salesError } from '@/lib/sales';
-import { billingContactUrl, cancelAutopayUrl, identityCorrectionUrl } from '@/lib/payments';
+import { billingContactUrl, identityCorrectionUrl } from '@/lib/payments';
 import { FormDialog } from '@/components/form-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -14,9 +14,12 @@ import { Field, WorkspaceCard } from '@/components/bookings/redemo-workspace/par
 
 const RELATIONSHIPS = [['PARENT', 'Parent'], ['MOTHER', 'Mother'], ['FATHER', 'Father'], ['GUARDIAN', 'Guardian'], ['OTHER', 'Other']];
 
-function ContactFields({ value, onChange, idPrefix }) {
+// `stacked` for narrow containers such as a dialog: three columns there leave
+// each field too little room, so labels wrap. Side by side, the inputs line up
+// on their bottom edge even when a label does wrap.
+function ContactFields({ value, onChange, idPrefix, stacked = false }) {
   const set = (key) => (event) => onChange({ ...value, [key]: event.target.value });
-  return <div className="grid gap-3 sm:grid-cols-3">
+  return <div className={stacked ? 'flex flex-col gap-3' : 'grid gap-3 sm:grid-cols-3 sm:items-end'}>
     <div className="flex flex-col gap-1.5"><Label htmlFor={`${idPrefix}-name`}>Parent / guardian name</Label><Input id={`${idPrefix}-name`} required maxLength={255} value={value.full_name ?? ''} onChange={set('full_name')} /></div>
     <div className="flex flex-col gap-1.5"><Label htmlFor={`${idPrefix}-email`}>Parent email (optional)</Label><Input id={`${idPrefix}-email`} type="email" maxLength={254} value={value.email ?? ''} onChange={set('email')} /></div>
     <div className="flex flex-col gap-1.5"><Label htmlFor={`${idPrefix}-phone`}>Parent phone</Label><Input id={`${idPrefix}-phone`} maxLength={20} value={value.phone ?? ''} onChange={set('phone')} /></div>
@@ -71,7 +74,7 @@ function EditContactDialog({ open, onOpenChange, enquiryId, contact, onChanged }
   return <FormDialog open={open} onOpenChange={onOpenChange} size="lg" title="Billing contact"
     description="Used for this child’s Stripe receipts and invoices. Shared siblings in the same family see the change too."
     onConfirm={save} confirmLabel="Save contact" pending={pending} error={error}>
-    <ContactFields idPrefix="edit-billing" value={value} onChange={setValue} />
+    <ContactFields stacked idPrefix="edit-billing" value={value} onChange={setValue} />
   </FormDialog>;
 }
 
@@ -118,31 +121,4 @@ export function StudentAccountCard({ enquiryId, account, onChanged, readOnly = f
     {editing ? <EditContactDialog open={editing} onOpenChange={setEditing} enquiryId={enquiryId} contact={{ full_name: contact.full_name, email: contact.email, phone: contact.phone }} onChanged={onChanged} /> : null}
     {correcting ? <CorrectIdentityDialog open={correcting} onOpenChange={setCorrecting} account={account} onChanged={() => onChanged()} /> : null}
   </WorkspaceCard>;
-}
-
-export function CancelAutopay({ agreement, onChanged }) {
-  const [open, setOpen] = useState(false);
-  const [reason, setReason] = useState('');
-  const [source, setSource] = useState('ADMIN');
-  const [error, setError] = useState(null);
-  const [pending, setPending] = useState(false);
-  const cancel = async () => {
-    setPending(true); setError(null);
-    try { const { data } = await api.post(cancelAutopayUrl(agreement.id), { reason, source }); onChanged(data); setOpen(false); }
-    catch (err) { setError(salesError(err, 'Could not cancel Autopay.').message); }
-    finally { setPending(false); }
-  };
-  return <>
-    <div><Button type="button" variant="outline" onClick={() => setOpen(true)}>Cancel Autopay</Button></div>
-    <FormDialog open={open} onOpenChange={setOpen} size="lg" title="Cancel Autopay" confirmVariant="destructive"
-      description="Stripe stops future installments first; if it cannot confirm, nothing changes. Paid installments, payments and classes stay as they are, and open invoices are not voided automatically."
-      onConfirm={cancel} confirmLabel="Cancel Autopay" pending={pending} error={error} confirmDisabled={reason.trim().length < 10}>
-      <div className="flex flex-col gap-3">
-        <div role="radiogroup" aria-label="Requested by" className="flex flex-wrap gap-4 text-sm">
-          {[['ADMIN', 'Administrator decision'], ['PARENT_REQUEST', 'Parent’s request']].map(([key, label]) => <label key={key} className="flex items-center gap-2"><input type="radio" name="cancel-source" className="accent-primary" checked={source === key} onChange={() => setSource(key)} />{label}</label>)}
-        </div>
-        <div className="flex flex-col gap-1.5"><Label htmlFor="cancel-reason">Reason (required)</Label><Textarea id="cancel-reason" value={reason} maxLength={2000} onChange={(event) => setReason(event.target.value)} /></div>
-      </div>
-    </FormDialog>
-  </>;
 }

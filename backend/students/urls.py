@@ -5,6 +5,7 @@ from .views import (
     StudentDetailView,
     StudentProfileView,
     StudentQuotaSyncView,
+    StudentStatusView,
     StudentNoteListView,
     StudentNoteDetailView,
 )
@@ -21,6 +22,8 @@ urlpatterns = [
     path('notes/<uuid:note_id>', StudentNoteDetailView.as_view()),
     path('<uuid:pk>/profile/', StudentProfileView.as_view(), name='student-profile'),
     path('<uuid:pk>/profile', StudentProfileView.as_view()),
+    path('<uuid:pk>/status/', StudentStatusView.as_view(), name='student-status'),
+    path('<uuid:pk>/status', StudentStatusView.as_view()),
     path('<uuid:pk>/sync-quota/', StudentQuotaSyncView.as_view(), name='student-quota-sync'),
     path('<uuid:pk>/sync-quota', StudentQuotaSyncView.as_view()),
     path('<uuid:pk>/notes/', StudentNoteListView.as_view(), name='student-notes'),

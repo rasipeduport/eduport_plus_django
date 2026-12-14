@@ -1,11 +1,5 @@
-"""
-End-to-end runs of parent WhatsApp communication (Phase 2B, step 6), through
-the entry points production uses: bookings made and moved by the booking
-service, the Celery jobs run as Celery tasks (``apply``: in process, no
-broker), and Meta's callbacks posted, signed, to the webhook. The provider is
-the test-only fake under Meta's name and the secrets are test values: nothing
-is ever sent anywhere.
-"""
+"""End-to-end booking communication with Celery tasks and a fake Meta sender."""
+from dataclasses import replace
 from datetime import timedelta
 from unittest import mock
 
@@ -17,34 +11,42 @@ from bookings.models import CancelReason, RescheduleReason
 from bookings.scheduling import indian_today
 from bookings.tests_booking import MORNING, NOW
 
-from . import sending, tasks
+from . import planner, sending, tasks
 from .models import (
+    LATE_RESULT_PREFIX,
+    NO_OUTCOME,
     OUTCOME_UNKNOWN,
+    AttemptOutcome,
     Message,
+    MessageAttempt,
     MessageCancelReason,
     MessageStatus,
+    MessageStatusEvent,
     Step,
     TaskResolution,
     TaskStatus,
-    UnmatchedStatusEvent,
 )
 from .providers import PROVIDERS
 from .providers.base import SendResult
 from .safety import SendBlock
 from .sending import SendOutcome
-from .tests_providers import CLOSED
+from .tests_planning import CommunicationTestCase
+from .tests_providers import CLOSED, FakeProvider
 from .tests_sending import RETRYABLE, SENDING
-from .tests_webhooks import FakeMeta, T1, T2, T3, WebhookTestCase, callback, status
 
 SENDING_THROUGH_META = {**SENDING, 'COMMUNICATIONS_WHATSAPP_PROVIDER': 'meta'}
 
 
 def accept(wamid):
-    return SendResult(accepted=True, status=MessageStatus.QUEUED, provider_message_id=wamid)
+    return SendResult(accepted=True, status=MessageStatus.SENT, provider_message_id=wamid)
+
+
+class FakeMeta(FakeProvider):
+    name = 'meta'
 
 
 @override_settings(**SENDING_THROUGH_META)
-class IntegrationTestCase(WebhookTestCase):
+class IntegrationTestCase(CommunicationTestCase):
     def setUp(self):
         super().setUp()
         FakeMeta.reset()
@@ -66,25 +68,23 @@ class IntegrationTestCase(WebhookTestCase):
 
 
 class HappyPathTests(IntegrationTestCase):
-    def test_a_booking_from_planning_to_read(self):
+    def test_a_booking_is_sent_on_acceptance(self):
         booking = self.live_booking()
         self.assertEqual(booking.communication_tasks.count(), 5)
         self.assertEqual(self.ack(booking).status, MessageStatus.PENDING)
         FakeMeta.reset(accept('wamid.HAPPY'))
 
-        self.assertEqual(self.dispatch()['outcomes'], {SendOutcome.QUEUED: 1})
+        self.assertEqual(self.dispatch()['outcomes'], {SendOutcome.SENT: 1})
         ack = self.ack(booking)
         self.assertEqual((ack.status, ack.task.status, ack.task.resolution),
-                         (MessageStatus.QUEUED, TaskStatus.DONE, TaskResolution.ACCEPTED))
+                         (MessageStatus.SENT, TaskStatus.DONE, TaskResolution.SENT))
         outgoing, _timeout = FakeMeta.outbox[0]
         self.assertNotIn('**', outgoing.text)
         self.assertEqual(outgoing.to, booking.lead.phone_key[1:])
 
-        self.post(callback(status('wamid.HAPPY', 'sent', T1)))
-        self.post(callback(status('wamid.HAPPY', 'delivered', T2), status('wamid.HAPPY', 'read', T3)))
-        ack = self.ack(booking)
-        self.assertEqual((ack.status, ack.task.resolution), (MessageStatus.READ, TaskResolution.SENT))
-        self.assertEqual((ack.status_events.count(), ack.attempts.count()), (3, 1))
+        self.assertEqual(ack.provider_message_id, 'wamid.HAPPY')
+        self.assertEqual(ack.sent_at, ack.attempts.get().finished_at)
+        self.assertFalse(ack.status_events.exists())
         # Nothing more to send.
         self.assertEqual(self.dispatch()['outcomes'], {})
 
@@ -106,10 +106,10 @@ class FailureTests(IntegrationTestCase):
         self.assertEqual(self.dispatch()['outcomes'], {SendOutcome.RETRYING: 1})
         retry_at = self.ack(booking).next_attempt_at
         self.assertEqual(self.dispatch()['outcomes'], {})  # not due yet
-        self.assertEqual(tasks.run_dispatch(now=retry_at)['outcomes'], {SendOutcome.QUEUED: 1})
+        self.assertEqual(tasks.run_dispatch(now=retry_at)['outcomes'], {SendOutcome.SENT: 1})
         ack = self.ack(booking)
         self.assertEqual((ack.status, ack.attempt_count, ack.task.resolution),
-                         (MessageStatus.QUEUED, 2, TaskResolution.ACCEPTED))
+                         (MessageStatus.SENT, 2, TaskResolution.SENT))
 
     def test_a_permanent_failure_stays_failed(self):
         booking = self.live_booking()
@@ -135,36 +135,222 @@ class FailureTests(IntegrationTestCase):
 
 
 class RescheduleTests(IntegrationTestCase):
-    def test_a_moved_booking_and_a_delivery_failure_afterwards(self):
+    def move(self, booking, offset=3):
+        return reschedule_booking(
+            booking, indian_today() + timedelta(days=offset), MORNING,
+            reason_code=RescheduleReason.PARENT_REQUEST, actor=self.admin, now=timezone.now(),
+        ).booking
+
+    def legacy_delivery_failure(self, booking):
+        ack = self.ack(booking)
+        Message.objects.filter(pk=ack.pk).update(
+            status=MessageStatus.FAILED, failed_at=timezone.now(), failure_code='131026',
+        )
+        self.archive(booking, MessageStatus.FAILED)
+
+    def archive(self, booking, status):
+        ack = self.ack(booking)
+        MessageStatusEvent.objects.create(message=ack, provider=ack.provider, status=status,
+                                          dedupe_key=f'{ack.pk}:{status}')
+
+    def test_meta_acceptance_suppresses_a_replacement_even_without_a_callback(self):
+        old = self.live_booking()
+        FakeMeta.reset(accept('wamid.OLD'))
+        self.dispatch()
+        new = self.move(old)
+        self.assertEqual(new.communication_tasks.get(step=Step.ACKNOWLEDGEMENT).resolution,
+                         TaskResolution.ALREADY_ACKNOWLEDGED)
+        self.assertEqual(self.dispatch()['outcomes'], {})
+        self.assertIsNone(self.ack(new))
+        self.assertEqual(len(FakeMeta.outbox), 1)
+
+    def test_a_historical_delivery_failure_before_rescheduling_allows_a_replacement(self):
         old = self.live_booking()
         FakeMeta.reset(accept('wamid.OLD'), accept('wamid.NEW'))
         self.dispatch()
-        new = reschedule_booking(old, indian_today() + timedelta(days=3), MORNING,
-                                 reason_code=RescheduleReason.PARENT_REQUEST, actor=self.admin, now=timezone.now()).booking
-        new_task = new.communication_tasks.get(step=Step.ACKNOWLEDGEMENT)
-        self.assertEqual(new_task.resolution, TaskResolution.ALREADY_ACKNOWLEDGED)
-        self.assertEqual(self.dispatch()['outcomes'], {})
+        self.legacy_delivery_failure(old)
+        new = self.move(old)
+        self.assertEqual(self.ack(new).status, MessageStatus.PENDING)
+        self.assertEqual(self.dispatch()['outcomes'], {SendOutcome.SENT: 1})
+        self.assertTrue(self.ack(old).is_delivery_failure)
+        self.assertEqual(self.ack(new).provider_message_id, 'wamid.NEW')
 
-        self.post(callback(status('wamid.OLD', 'failed', T1, errors=[{'code': 131026, 'title': 'Message undeliverable'}])))
-        self.assertTrue(Message.objects.get(provider_message_id='wamid.OLD').is_delivery_failure)
-        self.assertEqual(self.dispatch()['outcomes'], {SendOutcome.QUEUED: 1})
-        ack = self.ack(new)
-        self.assertEqual((ack.provider_message_id, ack.task.status, ack.task.resolution),
-                         ('wamid.NEW', TaskStatus.DONE, TaskResolution.ACCEPTED))
+    def test_a_previously_suppressed_replacement_is_restored_once_from_historical_evidence(self):
+        old = self.live_booking()
+        FakeMeta.reset(accept('wamid.OLD'), accept('wamid.NEW'))
+        self.dispatch()
+        new = self.move(old)
+        self.assertIsNone(self.ack(new))
+        self.legacy_delivery_failure(old)
+        recovery = self.dispatch()
+        self.assertEqual((recovery['outcomes'], recovery['refreshed']), ({}, 1))
+        self.assertEqual(self.dispatch()['outcomes'], {SendOutcome.SENT: 1})
+        self.assertEqual(self.dispatch()['outcomes'], {})
+        self.assertEqual(self.ack(new).provider_message_id, 'wamid.NEW')
         self.assertEqual(len(FakeMeta.outbox), 2)
 
-
-class WebhookTimingTests(IntegrationTestCase):
-    def test_an_early_callback_is_reconciled_when_the_send_is_recorded(self):
-        booking = self.live_booking()
-        self.post(callback(status('wamid.EARLY', 'sent', T1)))
-        self.assertEqual(UnmatchedStatusEvent.objects.count(), 1)
-        FakeMeta.reset(accept('wamid.EARLY'))
+    def test_a_suppressed_replacement_waits_if_an_earlier_outcome_is_unknown(self):
+        first = self.live_booking()
+        FakeMeta.reset(accept('wamid.OLD'))
         self.dispatch()
-        ack = self.ack(booking)
-        self.assertEqual((ack.status, ack.task.resolution), (MessageStatus.SENT, TaskResolution.SENT))
-        self.assertEqual(tasks.reconcile_status_updates.apply().get(), {'applied': 0, 'purged': 0})
-        self.assertFalse(UnmatchedStatusEvent.objects.exists())
+        second = self.move(first)
+        # A historically inconsistent chain recorded another ambiguous send.
+        first_ack = self.ack(first)
+        second_task = second.communication_tasks.get(step=Step.ACKNOWLEDGEMENT)
+        Message.objects.filter(pk=first_ack.pk).update(failed_at=timezone.now(), failure_code=OUTCOME_UNKNOWN, status=MessageStatus.FAILED)
+        self.dispatch()
+        second_task.refresh_from_db()
+        self.assertEqual(second_task.status, TaskStatus.OPEN)
+        self.assertEqual(self.ack(second).status, MessageStatus.WAITING)
+        self.assertEqual(self.dispatch()['outcomes'], {})
+        self.assertEqual(len(FakeMeta.outbox), 1)
+
+
+    def test_archived_delivery_or_read_blocks_restoration_even_after_failure(self):
+        for status in (MessageStatus.DELIVERED, MessageStatus.READ):
+            with self.subTest(receipt=status):
+                old = self.live_booking()
+                FakeMeta.reset(accept(f'wamid.{status}'))
+                sending.send_message(self.ack(old).pk)
+                new = self.move(old)
+                self.legacy_delivery_failure(old)
+                self.archive(old, status)
+                result = self.dispatch()
+                self.assertEqual((result['refreshed'], result['outcomes']), (0, {}))
+                self.assertEqual(self.ack(old).status, MessageStatus.FAILED)
+                self.assertEqual(set(self.ack(old).status_events.values_list('status', flat=True)),
+                                 {MessageStatus.FAILED, status})
+                self.assertIsNone(self.ack(new))
+                self.assertEqual(len(FakeMeta.outbox), 1)
+
+    def test_late_acceptance_settles_the_recovered_attempt_and_archived_failure_releases_replacement(self):
+        old = self.live_booking()
+        at = timezone.now()
+        ack = self.ack(old)
+        claim = sending._claim(ack.pk, at)
+        new = self.move(old)
+        self.assertEqual(sending.recover_stuck_sends(now=at + timedelta(minutes=6)), [ack.pk])
+        self.assertEqual(self.ack(new).status, MessageStatus.WAITING)
+        outcome = sending._finish(claim, accept('wamid.LATE'), None, claim.claimed_at, at, at, None)
+        self.assertEqual(outcome.outcome, SendOutcome.LATE)
+        self.assertEqual(list(ack.attempts.values_list('outcome', flat=True)),
+                         [AttemptOutcome.UNKNOWN, AttemptOutcome.ACCEPTED])
+        skipped = self.ack(new)
+        self.assertEqual((skipped.status, skipped.cancel_reason), (MessageStatus.CANCELLED, MessageCancelReason.NOT_NEEDED))
+        self.legacy_delivery_failure(old)
+        self.assertEqual(self.dispatch()['refreshed'], 1)
+        self.assertEqual((self.ack(new).pk, self.ack(new).status), (skipped.pk, MessageStatus.PENDING))
+        FakeMeta.reset(accept('wamid.REPLACEMENT'))
+        self.assertEqual(self.dispatch()['outcomes'], {SendOutcome.SENT: 1})
+        self.assertEqual(self.ack(old).provider_message_id, 'wamid.LATE')
+        self.assertEqual(len(FakeMeta.outbox), 1)
+
+    def test_late_definitive_refusal_releases_replacement_without_retrying_original(self):
+        old = self.live_booking()
+        at = timezone.now()
+        claim = sending._claim(self.ack(old).pk, at)
+        new = self.move(old)
+        sending.recover_stuck_sends(now=at + timedelta(minutes=6))
+        self.assertEqual(self.ack(new).status, MessageStatus.WAITING)
+        outcome = sending._finish(claim, RETRYABLE, None, claim.claimed_at, at, at, None)
+        self.assertEqual(outcome.outcome, SendOutcome.LATE)
+        self.assertEqual((self.ack(old).status, self.ack(old).next_attempt_at), (MessageStatus.FAILED, None))
+        self.assertEqual(self.ack(new).status, MessageStatus.PENDING)
+        FakeMeta.reset(accept('wamid.REPLACEMENT'))
+        self.assertEqual(self.dispatch()['outcomes'], {SendOutcome.SENT: 1})
+        self.assertEqual(len(FakeMeta.outbox), 1)
+
+    def test_a_late_result_for_a_different_claim_does_not_settle_the_recovery(self):
+        for result in (RETRYABLE, accept('wamid.UNRELATED')):
+            with self.subTest(accepted=result.accepted):
+                old = self.live_booking()
+                at = timezone.now()
+                ack = self.ack(old)
+                claim = sending._claim(ack.pk, at)
+                new = self.move(old)
+                sending.recover_stuck_sends(now=at + timedelta(minutes=6))
+                other = replace(claim, claimed_at=at - timedelta(minutes=1))
+                self.assertEqual(sending._finish(other, result, None, other.claimed_at, at, at, None).outcome,
+                                 SendOutcome.LATE)
+                late = ack.attempts.get(number=2)
+                self.assertFalse(late.error_message.startswith(LATE_RESULT_PREFIX))
+                self.assertEqual(self.ack(old).failure_code, OUTCOME_UNKNOWN)
+                self.assertEqual(self.ack(new).status, MessageStatus.WAITING)
+                self.assertEqual(self.dispatch()['outcomes'], {})
+                self.assertEqual(self.ack(new).status, MessageStatus.WAITING)
+        self.assertEqual(FakeMeta.outbox, [])
+
+    def test_a_legacy_late_marker_does_not_make_a_different_claim_match(self):
+        old = self.live_booking()
+        at = timezone.now()
+        ack = self.ack(old)
+        sending._claim(ack.pk, at)
+        new = self.move(old)
+        sending.recover_stuck_sends(now=at + timedelta(minutes=6))
+        MessageAttempt.objects.create(
+            message=ack, number=2, provider='meta', channel='WHATSAPP', started_at=at - timedelta(minutes=1),
+            finished_at=at, outcome=AttemptOutcome.FAILED, error_code='131000', error_message=LATE_RESULT_PREFIX,
+        )
+        self.assertEqual(self.dispatch()['outcomes'], {})
+        self.assertEqual(self.ack(new).status, MessageStatus.WAITING)
+        self.assertEqual(FakeMeta.outbox, [])
+
+    def test_a_matched_refusal_does_not_release_an_overlapping_unresolved_claim(self):
+        old = self.live_booking()
+        at = timezone.now()
+        ack = self.ack(old)
+        claim = sending._claim(ack.pk, at)
+        MessageAttempt.objects.create(
+            message=ack, number=1, provider='meta', channel='WHATSAPP', started_at=at - timedelta(minutes=1),
+            finished_at=at, outcome=AttemptOutcome.UNKNOWN, error_code=NO_OUTCOME,
+        )
+        new = self.move(old)
+        sending.recover_stuck_sends(now=at + timedelta(minutes=6))
+        outcome = sending._finish(claim, RETRYABLE, None, at + timedelta(milliseconds=30), at, at, None)
+        self.assertEqual(outcome.outcome, SendOutcome.LATE)
+        late = ack.attempts.get(number=3)
+        self.assertTrue(late.error_message.startswith(LATE_RESULT_PREFIX))
+        self.assertEqual(late.started_at, ack.attempts.get(number=2).started_at)
+        self.assertEqual(self.dispatch()['outcomes'], {})
+        self.assertEqual(self.ack(new).status, MessageStatus.WAITING)
+        self.assertEqual(FakeMeta.outbox, [])
+
+    def test_timestamp_only_evidence_blocks_an_ancestor_and_a_restored_message(self):
+        old = self.live_booking()
+        ack = self.ack(old)
+        at = timezone.now()
+        Message.objects.filter(pk=ack.pk).update(
+            status=MessageStatus.CANCELLED, cancel_reason=MessageCancelReason.EXPIRED, cancelled_at=at, sent_at=at,
+        )
+        new = self.move(old)
+        self.assertEqual(self.ack(new).status, MessageStatus.WAITING)
+        self.assertEqual(self.dispatch()['outcomes'], {})
+        replacement = self.ack(new)
+        Message.objects.filter(pk=ack.pk).update(sent_at=None)
+        Message.objects.filter(pk=replacement.pk).update(
+            status=MessageStatus.CANCELLED, cancel_reason=MessageCancelReason.NOT_NEEDED, cancelled_at=at, queued_at=at,
+        )
+        new.communication_tasks.filter(step=Step.ACKNOWLEDGEMENT).update(
+            status=TaskStatus.DONE, resolution=TaskResolution.ALREADY_ACKNOWLEDGED, resolved_at=at,
+        )
+        self.assertEqual(self.dispatch()['outcomes'], {})
+        self.assertEqual(self.ack(new).status, MessageStatus.CANCELLED)
+        self.assertEqual(FakeMeta.outbox, [])
+
+    def test_recovery_counts_accepted_chains_towards_its_limit_and_rotates(self):
+        now = timezone.now()
+        for index in range(3):
+            old = self.live_booking()
+            FakeMeta.reset(accept(f'wamid.BATCH{index}'))
+            sending.send_message(self.ack(old).pk)
+            self.move(old)
+        with mock.patch.object(planner, 'earlier_acknowledgement', wraps=planner.earlier_acknowledgement) as check:
+            for minute in range(3):
+                self.assertEqual(planner.refresh_suppressed_acknowledgements(
+                    now + timedelta(minutes=minute * 2), limit=1, time_budget=2,
+                ), 0)
+            self.assertEqual(len(check.call_args_list), 3)
+            self.assertEqual(len({call.args[0].pk for call in check.call_args_list}), 3)
 
 
 class CancellationTests(IntegrationTestCase):
@@ -182,7 +368,7 @@ class CancellationTests(IntegrationTestCase):
         self.dispatch()
         took, closed = self.ack(accepted), self.ack(refused)
         # Sent is the truth once the provider took it; its step stays as the cancellation closed it.
-        self.assertEqual((took.status, took.task.status), (MessageStatus.QUEUED, TaskStatus.CANCELLED))
+        self.assertEqual((took.status, took.task.status), (MessageStatus.SENT, TaskStatus.CANCELLED))
         self.assertEqual((closed.status, closed.cancel_reason), (MessageStatus.CANCELLED, MessageCancelReason.BOOKING_CANCELLED))
 
 

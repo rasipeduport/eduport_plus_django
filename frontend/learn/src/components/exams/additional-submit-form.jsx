@@ -107,10 +107,11 @@ export function AdditionalSubmitForm({ examId, onSubmitted, submitUrl, successLa
 
       {!confirming ? (
         <div className="flex flex-col gap-2 sm:flex-row">
-          <Button variant="outline" size="md" icon={preparing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Camera className="h-4 w-4" />} onClick={() => inputRef.current?.click()} disabled={preparing || files.length >= EXAM_MAX_FILES} className="flex-1">
+          {/* flex-1 only side by side (sm+): in the phone column its 0% basis collapses the buttons to their text height. */}
+          <Button variant="outline" size="md" icon={preparing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Camera className="h-4 w-4" />} onClick={() => inputRef.current?.click()} disabled={preparing || files.length >= EXAM_MAX_FILES} className="min-h-11 sm:flex-1">
             {files.length === 0 ? 'Add photos or PDF' : 'Add more'}
           </Button>
-          <Button variant="primary" size="md" disabled={files.length === 0 || preparing} onClick={() => setConfirming(true)} className="flex-1">
+          <Button variant="primary" size="md" disabled={files.length === 0 || preparing} onClick={() => setConfirming(true)} className="min-h-11 sm:flex-1">
             Submit answer sheet
           </Button>
         </div>

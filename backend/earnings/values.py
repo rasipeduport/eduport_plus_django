@@ -15,7 +15,11 @@ from django.utils import timezone
 INDIA = ZoneInfo('Asia/Kolkata')
 PAISA = Decimal('0.01')
 MAX_AMOUNT = Decimal('9999999999.99')
-MAX_RATE = Decimal('99999999.99')
+# A rate newly set (earnings.rates) is at most this much a unit; a rate already in effect above it stays as it is.
+# Apart from MAX_ADJUSTMENT on purpose: the two limits only happen to be equal.
+MAX_RATE = Decimal('10000.00')
+# One adjustment adds or deducts at most this much (earnings.corrections); a reversal is never capped.
+MAX_ADJUSTMENT = Decimal('10000.00')
 REASON_MAX_LENGTH = 500
 NOTES_MAX_LENGTH = 1000
 REFERENCE_MAX_LENGTH = 100
