@@ -1,30 +1,51 @@
-# Eduport PRODUCTION -- Dokploy Compose stack (branch: main).
-# Services: db, redis, backend (gunicorn), worker, beat.
+# Eduport PRODUCTION -- Docker Compose stack (branch: main).
+# Services: redis, backend (gunicorn), worker, beat.
+#
+# Runs on any Docker host. PostgreSQL is a separate database (a managed
+# service, another server, or one on this host) that the stack reaches at
+# DB_HOST:DB_PORT. Nothing here depends on a particular hosting platform.
 #
 # docker-compose.yml is the local developer stack and docker-compose.dev.yml
 # the DEV stack; this file shares no database, Redis or volume with either.
-# Hub and Learn are separate Dokploy applications.
+# Hub and Learn are separate frontend applications.
 # WhiteNoise serves static files and uploads go through an authenticated view,
-# so no reverse proxy belongs in this stack.
+# so no extra web server belongs in this stack.
 #
-# Environment comes from Dokploy's Environment tab, which Dokploy writes to
-# .env beside this file. `env_file: .env` hands all of it to Django, and the
-# values pinned in x-django-env override it (`environment:` always wins over
-# `env_file:`), so nothing typed in Dokploy can point this stack at another
-# database or Redis, switch the Stripe mode, or drop Secure cookies.
+# Environment comes from a `.env` file beside this file (or your platform's
+# environment settings, if it writes that `.env` for you). `env_file: .env`
+# hands all of it to Django, and the values pinned in x-django-env override it
+# (`environment:` always wins over `env_file:`), so nothing in `.env` can point
+# this stack at another Redis, switch the Stripe mode, or drop Secure cookies.
+# The database is the one exception: DB_HOST and the DB_* credentials must be
+# the production database's, never DEV's.
 # See backend/.env.prod.example.
 #
-# Dokploy: Domains -> service `backend`, port 8000, HTTPS on. Turn on
-# Advanced -> Isolated Deployments, and leave Randomize off -- it renames the
-# `default` network every service below relies on.
+# Deploy (Docker Compose v2), from a shell that exports none of the variables
+# in .env -- Compose prefers a shell variable over `.env`:
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# A reverse proxy in front must terminate HTTPS for the API hostname, SET
+# X-Forwarded-Proto and APPEND X-Forwarded-For, and forward to the backend:
+#   - proxy on the host (nginx, Caddy): 127.0.0.1:${BACKEND_PORT:-8000}
+#   - proxy in Docker: eduplus-prod-backend:8000 on the network
+#     `eduplus-prod-proxy`, which this stack creates. Declare it `external`
+#     in the proxy's compose file and start this stack first. Attach nothing
+#     but the proxy to it: whatever reaches port 8000 can forge those headers.
+#
+# IMPORTANT:
+#   DB_HOST must be reachable from inside the containers. If the database runs
+#   in Docker on this same server, either publish its port (firewalled from the
+#   internet) and use the server's private IP, or attach this stack to the
+#   database's Docker network. Use PostgreSQL 14 or newer (16 matches the
+#   other stacks).
 
 x-django-env: &django-env
   DEBUG: "False"
   SECRET_KEY: ${SECRET_KEY:?production-only key, 50+ chars}
-  # Must include `localhost` for the backend healthcheck: under DEBUG=False any
-  # other Host is a 400, which would leave worker and beat waiting forever for
-  # a healthy backend.
-  ALLOWED_HOSTS: ${ALLOWED_HOSTS:?comma-separated hostnames, must include localhost}
+  # `localhost` is always appended for the backend healthcheck: under
+  # DEBUG=False any other Host is a 400, which would leave worker and beat
+  # waiting forever for a healthy backend.
+  ALLOWED_HOSTS: ${ALLOWED_HOSTS:?comma-separated API hostnames},localhost
   CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:?https origins of the production Hub and Learn}
   CSRF_TRUSTED_ORIGINS: ${CSRF_TRUSTED_ORIGINS:?https origins of the production Hub and Learn}
   HUB_URL: ${HUB_URL:?https URL of the production Hub}
@@ -32,22 +53,27 @@ x-django-env: &django-env
   # Enrolment, payment collection and credential resets answer 503 without it.
   LEARN_INVITATION_KEYS: ${LEARN_INVITATION_KEYS:?production-only Fernet key}
 
-  # This stack's own Postgres and Redis, under hostnames no other stack uses,
-  # so a lookup can never land on another stack's `db` or `redis`.
+  # External PostgreSQL. Compose cannot depend on it, so the wait is
+  # entrypoint.sh's: up to 60s for DB_HOST:DB_PORT before migrating, else the
+  # backend exits and is restarted, and worker and beat keep waiting.
   # entrypoint.sh migrates on every boot against exactly this database.
-  DB_HOST: eduplus-prod-db
-  DB_PORT: "5432"
+  DB_HOST: ${DB_HOST:?production PostgreSQL hostname or IP, never the DEV one}
+  DB_PORT: ${DB_PORT:-5432}
   DB_NAME: ${DB_NAME:?production database name}
   DB_USER: ${DB_USER:?production database user}
   DB_PASSWORD: ${DB_PASSWORD:?production database password}
+
+  # This stack's own Redis, under a hostname no other stack uses, so a lookup
+  # can never land on another stack's `redis`.
   CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:?production Redis password, URL-safe}@eduplus-prod-redis:6379/0
   MEDIA_ROOT: /app/media
 
-  # HTTPS only: Traefik terminates TLS and sets X-Forwarded-Proto itself.
+  # HTTPS only: the reverse proxy terminates TLS and must set X-Forwarded-Proto.
   SESSION_COOKIE_SECURE: "True"
   CSRF_COOKIE_SECURE: "True"
   TRUST_PROXY_SSL_HEADER: "True"
-  # Traefik appends X-Forwarded-For. 2 if a CDN proxy also sits in front.
+  # Number of proxies that append X-Forwarded-For: 1 for the reverse proxy
+  # alone, 2 if a CDN proxy also sits in front.
   NUM_PROXIES: ${NUM_PROXIES:-1}
 
   # Live Stripe only. Keys come from STRIPE_LIVE_* so DEV's STRIPE_TEST_* can
@@ -60,9 +86,9 @@ x-django-env: &django-env
 
 # No source bind mount: the image already contains the code, and mounting the
 # repo over /app would hide /app/staticfiles and break its uid-1000 ownership.
-# Every service names `default` explicitly: Dokploy appends its own network to
-# a service's list, but a service with no list would lose `default` -- and the
-# eduplus-prod-* hostnames with it.
+# Every service names `default` explicitly, so a platform that appends its own
+# network to a service still keeps `default` -- and the eduplus-prod-redis
+# hostname with it.
 x-backend: &backend
   build:
     context: ./backend
@@ -73,25 +99,6 @@ x-backend: &backend
   restart: unless-stopped
 
 services:
-  db:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_DB: ${DB_NAME:?production database name}
-      POSTGRES_USER: ${DB_USER:?production database user}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:?production database password}
-    volumes:
-      - pgdata_prod:/var/lib/postgresql/data
-    networks:
-      default:
-        aliases:
-          - eduplus-prod-db
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-    restart: unless-stopped
-
   # Celery broker only. Password-protected, so a client from another stack
   # is refused even if it could reach this host.
   redis:
@@ -116,8 +123,14 @@ services:
   backend:
     <<: *backend
     # Replaces only the image's gunicorn line; its entrypoint (check, wait for
-    # Postgres, migrate, collectstatic) still runs. --forwarded-allow-ips is
-    # needed because Traefik is not 127.0.0.1.
+    # Postgres, migrate, collectstatic) still runs.
+    #
+    # --forwarded-allow-ips trusts loopback only, i.e. no proxy. Django reads
+    # X-Forwarded-Proto itself (SECURE_PROXY_SSL_HEADER) and DRF reads
+    # X-Forwarded-For (NUM_PROXIES), so nothing needs gunicorn to trust a
+    # proxy. With `*`, any container that reaches port 8000 could set
+    # SCRIPT_NAME / PATH_INFO through request headers. gunicorn 23 takes exact
+    # IPs only (no CIDR ranges).
     command:
       - gunicorn
       - config.wsgi:application
@@ -127,13 +140,26 @@ services:
       - --access-logfile=-
       # The request path only, never its query string: Meta's webhook check carries the verify token there.
       - '--access-logformat=%(h)s %(l)s %(u)s %(t)s "%(m)s %(U)s %(H)s" %(s)s %(b)s "%(f)s" "%(a)s"'
-      - --forwarded-allow-ips=*
+      - --forwarded-allow-ips=127.0.0.1,::1
     expose:
       - "8000"
+    # Bound to 127.0.0.1 only, so the API is never served on a public port
+    # without the reverse proxy (and its HTTPS) in front.
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+    # `default` reaches Redis; `proxy` is only for a reverse proxy running in
+    # Docker. Worker and beat stay off `proxy`.
+    networks:
+      default:
+      proxy:
+        aliases:
+          - eduplus-prod-backend
     volumes:
       - media_prod:/app/media
+    # Requests enqueue Celery tasks (AutoPay provisioning, demo-conversion
+    # checks), so the broker must be up before the backend takes traffic.
     depends_on:
-      db:
+      redis:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://localhost:8000/admin/login/ >/dev/null || exit 1"]
@@ -141,8 +167,8 @@ services:
       timeout: 5s
       retries: 10
       start_period: 40s
-    # Routing is owned by Dokploy's Domains UI. Do not add Traefik labels
-    # here -- two sources would define the same router twice.
+    # No proxy-specific labels here: configure the domain and HTTPS in the
+    # reverse proxy in front.
 
   # entrypoint: [] -- migrations and collectstatic are the backend's job alone.
   worker:
@@ -155,15 +181,21 @@ services:
       - worker
       - --loglevel=info
       - --concurrency=${CELERY_CONCURRENCY:-2}
+    # Tasks are acknowledged when they start, so one killed mid-run is lost.
+    # Give running tasks time to finish on a redeploy (Docker's default is 10s).
+    stop_grace_period: 60s
     depends_on:
       redis:
         condition: service_healthy
       backend:
         condition: service_healthy
 
-  # Exactly one beat -- a second would double every scheduled job. Do not scale.
+  # Exactly one beat -- a second would double every scheduled job (parent
+  # messages, payment jobs). The fixed container_name makes Docker refuse a
+  # second one: `--scale beat=2`, or a second copy of this stack on the host.
   beat:
     <<: *backend
+    container_name: eduplus-prod-beat
     entrypoint: []
     command:
       - celery
@@ -179,7 +211,18 @@ services:
       backend:
         condition: service_healthy
 
+networks:
+  default:
+  # Fixed name, so a reverse proxy in Docker can join it as `external`.
+  proxy:
+    name: eduplus-prod-proxy
+
+# Fixed names, independent of the Compose project name (normally the checkout
+# folder's name): redeploying from another folder or with another -p keeps the
+# same data. Survives `up`, `down` and container recreation; only
+# `down -v` or `docker volume rm` deletes it -- never run those on production.
 volumes:
-  pgdata_prod:
   media_prod:
+    name: eduplus-prod-media
   redis_prod:
+    name: eduplus-prod-redis-data
