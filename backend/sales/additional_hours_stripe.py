@@ -74,7 +74,7 @@ def _audit(action, allocation, actor, request=None, changes=None, **context):
 def _request(checkout_id, allocation, account, amount):
     """The Checkout request, frozen once: AED, card only, on the student's own Customer, named for these hours."""
     from .checkout import PAYMENT_METHOD_TYPES, WALLET_OPTIONS, account_metadata
-    from .customers import PRODUCTS
+    from .customers import product_for
     meta = {METADATA_KEY: str(checkout_id), 'additional_hours_id': str(allocation.pk), 'additional_hours_ref': allocation.reference}
     meta.update(account_metadata(account))
     refs = f'{account.reference} · {allocation.student.student_code}'
@@ -86,7 +86,7 @@ def _request(checkout_id, allocation, account, amount):
     return copy.deepcopy({
         'mode': 'payment', 'client_reference_id': str(checkout_id),
         'allowed_payment_method_types': list(PAYMENT_METHOD_TYPES), 'wallet_options': WALLET_OPTIONS,
-        'line_items': [{'price_data': {'currency': 'aed', 'unit_amount': int(amount) * 100, 'product': PRODUCTS['TUITION'][0]},
+        'line_items': [{'price_data': {'currency': 'aed', 'unit_amount': int(amount) * 100, 'product': product_for('TUITION')},
                         'quantity': 1}],
         'metadata': meta, 'payment_intent_data': {'metadata': meta, 'description': description[:1000]},
         'custom_text': {'submit': {'message': message[:1200]}},
@@ -193,7 +193,8 @@ def fulfill(checkout_id):
         gateway = client()
         account_id = StudentAccount.objects.values_list('pk', flat=True).get(student_id=checkout.allocation.student_id)
         customer_id = customer_for(account_id, gateway, checkout.livemode)
-        ensure_product(gateway, 'TUITION')
+        product = checkout.request['line_items'][0]['price_data']['product']
+        ensure_product(gateway, 'TUITION', product_id=product)
         matches = [data(row) for row in gateway.v1.checkout.sessions.list({'customer': customer_id, 'limit': 100}).auto_paging_iter()
                    if (data(row).get('metadata') or {}).get(METADATA_KEY) == str(checkout.pk)]
         if len(matches) > 1:
