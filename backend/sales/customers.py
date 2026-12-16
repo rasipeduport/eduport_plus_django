@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 # Reusable catalogue products; student and sale references live in metadata.
 PRODUCTS = {'TUITION': ('eduport_plus_tuition', 'Eduport Plus tuition'),
             'TOKEN': ('eduport_plus_token', 'Eduport Plus admission token')}
+LIVE_PRODUCT_ID = 'prod_TcrgLvF1WVHUYL'
 _STRIPE_ACCOUNTS = {}
 
 
@@ -192,17 +193,35 @@ def _create_or_recover(row, gateway):
     return remote['id']
 
 
-def ensure_product(gateway, purpose):
-    """The reusable catalogue product for this purpose, created once if missing."""
-    product_id, name = PRODUCTS[purpose]
+def product_for(purpose):
+    """Select the Product for a new request."""
+    legacy_id, _ = PRODUCTS[purpose]
+    return LIVE_PRODUCT_ID if settings.STRIPE_LIVE_MODE else legacy_id
+
+
+def ensure_product(gateway, purpose, *, product_id=None):
+    """Check the Product for a new or frozen request. Only test mode can create it."""
+    legacy_id, name = PRODUCTS[purpose]
+    if product_id is None:
+        product_id = product_for(purpose)
+    live = settings.STRIPE_LIVE_MODE
+    shared = live and product_id == LIVE_PRODUCT_ID
+    if not shared and product_id != legacy_id:
+        raise ValueError(f'Stripe product {product_id} is not configured for this payment and environment.')
     try:
         product = data(gateway.v1.products.retrieve(product_id))
     except stripe.InvalidRequestError as exc:
-        if exc.code != 'resource_missing':
+        if live or exc.code != 'resource_missing':
             raise
         product = data(gateway.v1.products.create({'id': product_id, 'name': name, 'metadata': {'eduport_product': purpose}},
                                                   options={'idempotency_key': f'eduport-product-{product_id}'}))
-    if (product.get('metadata') or {}).get('eduport_product') != purpose or product.get('active') is False:
+    marker = (product.get('metadata') or {}).get('eduport_product')
+    if shared:
+        # The shared catalogue Product may predate the app's purpose marker.
+        if (product.get('id') != product_id or product.get('active') is not True or product.get('livemode') is not True
+                or product.get('deleted') or marker not in (None, 'TUITION')):
+            raise ValueError(f'Stripe product {product_id} does not match the active live Eduport catalogue Product.')
+    elif marker != purpose or product.get('active') is False:
         raise ValueError(f'Stripe product {product_id} is archived or not an Eduport product. Review it in the Dashboard.')
     return product_id
 

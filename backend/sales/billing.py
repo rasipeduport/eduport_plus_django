@@ -428,18 +428,21 @@ def provision(agreement_id, reconcile_only=False, recover=False):
                 or method.get('customer') != mapping.customer_id or bool(method.get('livemode')) != agreement.livemode
                 or method.get('type') != 'card' or method.get('card', {}).get('country') == 'IN'):
             raise ValueError('The saved card must be reusable for this Customer and environment; India-specific recurring mandates need a separate supported setup flow.')
-        from .customers import ensure_product
-        product_id = ensure_product(gateway, 'TUITION')
+        from .customers import ensure_product, product_for
+        product_id = agreement.stripe_product_id
+        # Frozen requests already identify their Product. Keep the sandbox catalogue's first-use behavior.
+        if not (product_id or agreement.billing_request) or (not agreement.livemode and product_id == product_for('TUITION')):
+            product_id = ensure_product(gateway, 'TUITION', product_id=product_id or None)
         with transaction.atomic():
             agreement = AutopayAgreement.objects.select_for_update().select_related('purchase__sale').get(pk=agreement.pk)
             if agreement.provisioning_generation != attempt_generation or agreement.stripe_schedule_id:
                 return  # A newer recovery or verified adoption already owns this origin.
             if agreement.cancelled_at or cancelling(agreement):
                 return  # Cancelled meanwhile: nothing may start collecting.
-            agreement.stripe_product_id = product_id
             if not agreement.billing_request:
+                agreement.stripe_product_id = agreement.stripe_product_id or product_id
                 agreement.billing_request = schedule_request(agreement, rows)
-            agreement.save(update_fields=['stripe_product_id', 'billing_request'])
+                agreement.save(update_fields=['stripe_product_id', 'billing_request'])
         key = f'eduport-billing-schedule-{agreement.pk}'
         if agreement.provisioning_generation:
             key += f'-recovery-{agreement.provisioning_generation}'

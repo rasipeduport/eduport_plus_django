@@ -65,7 +65,7 @@ def prepare(payment, agreement=None, attempt_id=None):
         return existing
     sale = payment.sale
     account = sale.account
-    from .customers import PRODUCTS, prepared_mapping
+    from .customers import prepared_mapping, product_for
     from .student_accounts import billing_guardian
     # Django's parent email is on the Customer when known: Checkout then prefills
     # it and does not let it be edited. Without one, Checkout asks for it and the
@@ -85,7 +85,7 @@ def prepare(payment, agreement=None, attempt_id=None):
         # default ("never"), so nothing typed at Checkout can rename the student.
         'allowed_payment_method_types': list(PAYMENT_METHOD_TYPES), 'wallet_options': WALLET_OPTIONS,
         'line_items': [{'price_data': {'currency': 'aed', 'unit_amount': int(payment.amount) * 100,
-                                       'product': PRODUCTS['TOKEN' if payment.purpose == 'TOKEN' else 'TUITION'][0]}, 'quantity': 1}],
+                                       'product': product_for(payment.purpose)}, 'quantity': 1}],
         'metadata': meta, 'payment_intent_data': {'metadata': meta, 'description': description},
         'custom_text': {'submit': {'message': message}},
         'success_url': f'{settings.HUB_URL.rstrip("/")}/payment-return?result=submitted',
@@ -211,12 +211,13 @@ def fulfill(operation_id):
         raise payments.refusal('CHECKOUT_REVIEW_REQUIRED', operation.message, 409)
     try:
         gateway = client()
-        from .customers import PRODUCTS, customer_for, ensure_product
+        from .customers import customer_for, ensure_product
         customer_id = customer_for(operation.payment.sale.account_id, gateway, operation.livemode)
         _bind_customer(operation, customer_id)
-        product = operation.request['line_items'][0]['price_data'].get('product')
+        price_data = operation.request['line_items'][0]['price_data']
+        product = price_data.get('product')
         if product:
-            ensure_product(gateway, next(purpose for purpose, (pid, _name) in PRODUCTS.items() if pid == product))
+            ensure_product(gateway, operation.payment.purpose, product_id=product)
         matches = [data(row) for row in gateway.v1.checkout.sessions.list(
             {'customer': customer_id, 'limit': 100}).auto_paging_iter()
             if data(row).get('metadata', {}).get('checkout_operation_id') == str(operation.pk)]
@@ -233,6 +234,8 @@ def fulfill(operation_id):
                 raise ValueError('This payment is closed. No new Checkout may be created.')
             if operation.started_at and operation.started_at < timezone.now() - timedelta(hours=23):
                 raise ValueError('Checkout creation is unconfirmed beyond its safe idempotency window. No fresh Session was created.')
+            if operation.livemode and 'product_data' in price_data:
+                raise ValueError('The historical Checkout request could create a live Product. Review it before collecting again.')
             operation.started_at = operation.started_at or timezone.now()
             operation.status = 'SUBMITTING'
             operation.save(update_fields=['started_at', 'status'])
