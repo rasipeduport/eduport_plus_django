@@ -8,6 +8,7 @@ import { LEAD_BDES_URL } from '@/lib/leads';
 import { QUOTES_URL, QUOTE_STATUSES, enquiryLabel, formatAmount, quotePlanLabel, salesError } from '@/lib/sales';
 import { formatDate } from '@/lib/utils';
 import { useListParams } from '@/hooks/use-list-params';
+import { useIsTablet } from '@/hooks/use-mobile';
 import { Button } from '@/components/ui/button';
 import { TableSkeleton } from '@/components/table-skeleton';
 import { EmptyState, Page, PageHeader } from '@/components/page/page';
@@ -30,6 +31,7 @@ const valid = (options, value) => (options.some((option) => option.value === val
 export default function QuotesPage({ user }) {
   const manager = can(user, PERMISSIONS.manageSalesQuotes);
   const { searchParams, update, clear } = useListParams();
+  const tablet = useIsTablet();
   const [data, setData] = useState(null);
   const [failure, setFailure] = useState(null);
   const [pending, setPending] = useState(false);
@@ -134,12 +136,53 @@ export default function QuotesPage({ user }) {
     },
   ];
 
+  // A tablet's table, a BDE's: the same facts, two to a column, so none is off the screen.
+  const tabletColumns = [
+    {
+      key: 'reference',
+      header: 'Quote · Date',
+      className: 'whitespace-nowrap',
+      cell: (row) => (
+        <>
+          {columns[0].cell(row)}
+          <p className="text-muted-foreground text-xs">{formatDate(row.created_at)}</p>
+        </>
+      ),
+    },
+    {
+      key: 'plan',
+      header: 'Plan · Enquiry',
+      className: 'whitespace-normal',
+      cell: (row) => (
+        <>
+          <span className="block">{row.syllabus.title}</span>
+          <span className="text-muted-foreground block text-xs">{quotePlanLabel(row)}</span>
+          {row.lead ? <span className="text-muted-foreground block text-xs">For {enquiryLabel(row.lead)}</span> : null}
+        </>
+      ),
+    },
+    {
+      key: 'payable',
+      header: 'Payable · Status',
+      className: 'whitespace-nowrap',
+      cell: (row) => (
+        <div className="flex flex-col items-start gap-1">
+          <span className="font-semibold tabular-nums">{formatAmount(row.payable_amount, row.currency)}</span>
+          <QuoteStatusBadge status={row.status} />
+        </div>
+      ),
+    },
+    columns.at(-1),
+  ];
+  const compact = tablet && !manager;
+
+  // On a BDE's phone the whole card opens the quote, through its reference.
   const renderCard = (row) => (
-    <article className="bg-card flex h-full flex-col gap-3 rounded-xl border p-4">
+    <article className="bg-card relative flex h-full flex-col gap-3 rounded-xl border p-4 bde:max-md:gap-1.5 bde:max-md:p-3">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h2 className="font-medium tabular-nums">
-            <Link to={open(row)} className="hover:underline">
+            <Link to={open(row)} className="hover:underline bde:max-md:after:absolute bde:max-md:after:inset-0 bde:max-md:after:rounded-xl">
               {row.reference}
             </Link>
           </h2>
@@ -154,9 +197,9 @@ export default function QuotesPage({ user }) {
         <p className="text-muted-foreground text-xs">{quotePlanLabel(row)}</p>
         {row.lead ? <p className="text-muted-foreground mt-1 text-xs">For {enquiryLabel(row.lead)}</p> : null}
       </div>
-      <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-sm">
+      <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-sm bde:max-md:border-t-0 bde:max-md:pt-0">
         <span className="font-semibold tabular-nums">{formatAmount(row.payable_amount, row.currency)}</span>
-        <Button variant="outline" size="sm" asChild>
+        <Button variant="outline" size="sm" className="bde:max-md:hidden" asChild>
           <Link to={open(row)} aria-label={`Open quote ${row.reference}`}>
             Open
           </Link>
@@ -182,10 +225,10 @@ export default function QuotesPage({ user }) {
         body = (
           <ResponsiveList
             label="Quotes"
-            columns={columns}
+            columns={compact ? tabletColumns : columns}
             rows={rows}
             pending={pending}
-            minTableWidth={manager ? 980 : 860}
+            minTableWidth={compact ? 600 : manager ? 980 : 860}
             renderCard={renderCard}
           />
         );
@@ -284,6 +327,7 @@ export default function QuotesPage({ user }) {
     <Page>
       <PageHeader
         title={manager ? 'Quotes' : 'My Quotes'}
+        titleInAppBar={!manager}
         description={
           manager
             ? 'Every quote the BDEs have issued, kept exactly as the parent was told. Open one for its PDF, or to cancel it.'

@@ -98,7 +98,7 @@ export default function PlansPage({ onSelect, enquiry }) {
     }
     content = (
       <div className="flex flex-col gap-4">
-        <CatalogueFilters filters={filters} onChange={update} onClear={clear} selecting={Boolean(onSelect)} />
+        <CatalogueFilters filters={filters} onChange={update} onClear={clear} selecting={Boolean(onSelect)} sheet={!onSelect} />
         {list}
       </div>
     );
@@ -119,6 +119,8 @@ export default function PlansPage({ onSelect, enquiry }) {
             ? `Choose the syllabus for ${enquiry.student_name}. Its published revision determines the available plans and chapters.`
             : 'Browse published syllabuses and share their PDFs. To create a student quote, open My Enquiries → Plan Choosing.'
         }
+        // Inside an enquiry this is a step's heading, not the page's, and stays.
+        titleInAppBar={!onSelect}
       />
       {content}
     </Frame>

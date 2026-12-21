@@ -57,6 +57,19 @@ function DashboardSkeleton() {
   );
 }
 
+// The four numbers two by two on a phone -- the icon beside its label, the figure and its hint across the tile --
+// and in one row of upright tiles on a tablet.
+const PHONE_TILES = [
+  'max-md:grid-cols-2 max-md:gap-2',
+  'max-md:[&>a]:grid max-md:[&>a]:grid-cols-[auto_minmax(0,1fr)] max-md:[&>a]:content-start max-md:[&>a]:items-center',
+  'max-md:[&>a]:gap-x-2 max-md:[&>a]:gap-y-0 max-md:[&>a]:p-2.5',
+  'max-md:[&>a>span]:size-7 max-md:[&>a>div]:contents max-md:[&>a>div>div>svg]:hidden max-md:[&>a>div>p]:col-span-2',
+];
+const TABLET_TILES = [
+  'md:max-lg:grid-cols-4 md:max-lg:gap-2.5',
+  'md:max-lg:[&>a]:flex-col md:max-lg:[&>a]:gap-2 md:max-lg:[&>a]:p-3 md:max-lg:[&>a>span]:size-8 md:max-lg:[&>a>div]:w-full',
+];
+
 function countHint(count, noun, none) {
   return count > 0 ? `${count} ${noun}` : none;
 }
@@ -68,7 +81,7 @@ function KpiTiles({ data }) {
   const next = upcoming?.rows?.[0];
 
   return (
-    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+    <div className={cn('grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4', PHONE_TILES, TABLET_TILES)}>
       <Tile
         icon={Users}
         tone="default"
@@ -212,14 +225,15 @@ function RecentEnquiries({ rows, className }) {
             <li key={enquiry.id} className="py-2.5 first:pt-0 last:pb-0">
               <Link
                 to={enquiryPath(enquiry)}
-                className="hover:bg-muted/40 -mx-2 flex items-center gap-3 rounded-md px-2 py-1 transition-colors"
+                // Below the desktop width the status sits beside the name and the line under them runs the full width, so neither is cut short.
+                className="hover:bg-muted/40 -mx-2 flex items-center gap-3 rounded-md px-2 py-1 transition-colors max-lg:grid max-lg:grid-cols-[auto_minmax(0,1fr)_auto] max-lg:gap-y-0 max-lg:[&>*:last-child]:col-start-3 max-lg:[&>*:last-child]:row-start-1"
               >
-                <Avatar className="size-8 rounded-full" aria-hidden="true">
+                <Avatar className="size-8 rounded-full max-lg:row-span-2" aria-hidden="true">
                   <AvatarFallback className="rounded-full text-xs">{getInitials(enquiry.student_name, null)}</AvatarFallback>
                 </Avatar>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium">{enquiry.student_name}</p>
-                  <p className="text-muted-foreground truncate text-xs">
+                <div className="min-w-0 flex-1 max-lg:contents">
+                  <p className="truncate text-sm font-medium max-lg:col-start-2 max-lg:row-start-1 max-lg:whitespace-normal">{enquiry.student_name}</p>
+                  <p className="text-muted-foreground truncate text-xs max-lg:col-span-2 max-lg:col-start-2 max-lg:row-start-2 max-lg:whitespace-normal">
                     {[enquiry.grade, enquiry.parent_name, enquiry.source_label].filter(Boolean).join(' · ')}
                   </p>
                 </div>
@@ -303,7 +317,7 @@ function UpcomingCard({ booking, showStudentTime }) {
             </span>
           </p>
         ) : null}
-        <p className="text-muted-foreground truncate text-xs">Parent: {booking.enquiry.parent_name}</p>
+        <p className="text-muted-foreground truncate text-xs max-md:whitespace-normal">Parent: {booking.enquiry.parent_name}</p>
       </div>
       <BookingTypeBadge type={booking.booking_type} />
     </article>
@@ -317,7 +331,13 @@ function UpcomingBookings({ upcoming }) {
   const showStudentTime = showsStudentTime(rows, (booking) => booking.starts_at, (booking) => booking.student_timezone);
 
   return (
-    <Panel icon={CalendarClock} title="Upcoming Bookings" subtitle={subtitle}>
+    <Panel
+      icon={CalendarClock}
+      title="Upcoming Bookings"
+      subtitle={subtitle}
+      // The whole table fits a tablet with its cells set a little closer.
+      className="md:max-lg:[&_td]:px-2.5 md:max-lg:[&_th]:px-2.5"
+    >
       {rows.length === 0 ? (
         <PanelEmpty
           icon={CalendarOff}
@@ -397,7 +417,7 @@ export default function BdeDashboardPage({ user }) {
     content = (
       <>
         <KpiTiles data={data} />
-        <div className="grid min-w-0 gap-4 xl:grid-cols-5 xl:items-start">
+        <div className="grid min-w-0 gap-4 md:max-lg:grid-cols-2 md:max-lg:items-start xl:grid-cols-5 xl:items-start">
           <TodaysAgenda agenda={data.agenda} followUps={followUps} className="xl:col-span-3" />
           <RecentEnquiries rows={data.recent_enquiries ?? []} className="xl:col-span-2" />
         </div>
@@ -411,7 +431,8 @@ export default function BdeDashboardPage({ user }) {
       <DashboardHeader user={user} subtitle="Your enquiries and their bookings at a glance." />
 
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="flex flex-wrap gap-2">
+        {/* On a phone the Total Enquiries tile just below opens the same list. */}
+        <div className="flex flex-wrap gap-2 max-md:hidden">
           <Button variant="outline" asChild>
             <Link to="/enquiries">
               <Inbox />

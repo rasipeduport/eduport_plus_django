@@ -38,6 +38,13 @@ const BackToQuotes = ({ manager }) => (
   </Button>
 );
 
+/** A BDE's phone has no breadcrumb: a state that offers no other way back carries this one. */
+const PhoneBackToQuotes = ({ manager }) => (
+  <div className="hidden bde:max-md:block">
+    <BackToQuotes manager={manager} />
+  </div>
+);
+
 /** Where the enquiry a quote answers opens for `user`: their own enquiry, or the lead for whoever sees every lead. */
 function enquiryPath(user, lead) {
   if (canOpenPage(user, '/enquiries')) return `/enquiries/${lead.id}`;
@@ -91,6 +98,7 @@ export default function QuotePage({ user }) {
   if (failure?.status === 403) {
     return (
       <Page>
+        <PhoneBackToQuotes manager={manager} />
         <AccessDeniedState title="You don't have access to quotes." message={failure.message} />
       </Page>
     );
@@ -110,6 +118,7 @@ export default function QuotePage({ user }) {
   if (failure && !quote) {
     return (
       <Page>
+        <PhoneBackToQuotes manager={manager} />
         <ErrorState message={failure.message} onRetry={reload} pending={loading} />
       </Page>
     );

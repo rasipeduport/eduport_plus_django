@@ -8,19 +8,36 @@ import { cn } from '@/lib/utils';
 
 /** A page's frame under the Hub's fixed header: centred, padded, its sections evenly spaced. */
 export function Page({ className, children }) {
-  return <div className={cn('container mx-auto flex flex-col gap-6 px-4 pt-20 pb-12 sm:px-6', className)}>{children}</div>;
+  return (
+    <div
+      className={cn(
+        'container mx-auto flex flex-col gap-6 px-4 pt-20 pb-12 sm:px-6',
+        'bde:max-md:gap-3 bde:max-md:px-3 bde:max-md:pt-17 bde:max-md:pb-8 bde:md:max-lg:gap-4 bde:md:max-lg:px-5',
+        className
+      )}
+    >
+      {children}
+    </div>
+  );
 }
 
 /**
  * The page's title and what it is for, with its main actions on the right
- * (below it on a phone); `actionsClassName` adds to the actions' row.
+ * (below it on a phone); `actionsClassName` adds to the actions' row. With
+ * `titleInAppBar`, a BDE's phone -- whose app bar already names the page --
+ * keeps the heading for screen readers only and leaves the description out.
  */
-export function PageHeader({ title, description, actions, className, actionsClassName }) {
+export function PageHeader({ title, description, actions, className, actionsClassName, titleInAppBar = false }) {
+  const inAppBar = titleInAppBar && 'bde:max-md:contents';
   return (
-    <div className={cn('flex flex-wrap items-start justify-between gap-x-6 gap-y-3', className)}>
-      <div className="min-w-0 max-w-3xl">
-        <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
-        {description ? <p className="text-muted-foreground mt-1 text-sm">{description}</p> : null}
+    <div className={cn('flex flex-wrap items-start justify-between gap-x-6 gap-y-3', inAppBar, className)}>
+      <div className={cn('min-w-0 max-w-3xl', inAppBar)}>
+        <h1 className={cn('text-2xl font-semibold tracking-tight', titleInAppBar ? 'bde:max-md:sr-only' : 'bde:max-md:text-xl')}>
+          {title}
+        </h1>
+        {description ? (
+          <p className={cn('text-muted-foreground mt-1 text-sm', titleInAppBar && 'bde:max-md:hidden')}>{description}</p>
+        ) : null}
       </div>
       {actions ? <div className={cn('flex flex-wrap items-start gap-2 sm:justify-end', actionsClassName)}>{actions}</div> : null}
     </div>

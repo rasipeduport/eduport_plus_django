@@ -69,7 +69,8 @@ export function ResponsiveList({
         <ul
           aria-label={label}
           aria-busy={pending || undefined}
-          className={cn('grid gap-3 sm:grid-cols-2', pending && 'opacity-60')}
+          // On a BDE's phone the one column gives way to the screen: a long name or status cannot widen the page.
+          className={cn('grid gap-3 sm:grid-cols-2 bde:max-sm:grid-cols-1', pending && 'opacity-60')}
         >
           {rows.map((row) => (
             <li

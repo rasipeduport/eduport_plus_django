@@ -90,6 +90,14 @@ export function useSharedFollowUpSummary(summary, enabled = true) {
 }
 
 /**
+ * The count as the sidebar holds it, read by whoever else shows it (the BDE's
+ * phone app bar): it starts no read and clears nothing.
+ */
+export function useFollowUpsCount() {
+  return useSyncExternalStore(subscribe, snapshot);
+}
+
+/**
  * The Due today count of the signed-in BDE's follow-ups, or null while it is
  * not known. Reads nothing unless `enabled` (whoever may open the Follow-ups
  * page); the count goes with the sidebar, so the next account starts afresh.

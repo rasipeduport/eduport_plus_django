@@ -44,6 +44,13 @@ const BackToPlans = () => (
   </Button>
 );
 
+/** A BDE's phone has no breadcrumb: a state that offers no other way back carries this one. */
+const PhoneBackToPlans = () => (
+  <div className="hidden bde:max-md:block">
+    <BackToPlans />
+  </div>
+);
+
 /** A published syllabus to browse and share. Student quotes start in an enquiry. */
 export default function PlanPage() {
   const { syllabusId } = useParams();
@@ -87,6 +94,7 @@ export default function PlanPage() {
   if (failure?.status === 403) {
     return (
       <Page>
+        <PhoneBackToPlans />
         <AccessDeniedState title="You don't have access to plans and pricing." message={failure.message} />
       </Page>
     );
@@ -106,6 +114,7 @@ export default function PlanPage() {
   if (failure && !detail) {
     return (
       <Page>
+        <PhoneBackToPlans />
         <ErrorState message={failure.message} onRetry={reload} pending={loading} />
       </Page>
     );
@@ -156,7 +165,7 @@ export default function PlanPage() {
       {gone ? <ErrorState message="This plan is no longer on sale." /> : null}
       {pdf.error && !stale && !gone ? <ErrorState message={pdf.error} /> : null}
 
-      <SyllabusActions syllabus={detail} disabled={!pricing} />
+      <SyllabusActions syllabus={detail} disabled={!pricing} tiles />
 
       <WorkspaceCard icon={FileTextIcon} title="Plan">
         <Fields>
