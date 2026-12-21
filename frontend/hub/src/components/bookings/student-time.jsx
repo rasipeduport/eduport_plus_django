@@ -47,7 +47,7 @@ export function StudentTimezone({ zone, onChange }) {
     <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
       <span className={zone ? undefined : 'text-muted-foreground'}>{savedTimezoneLabel(zone)}</span>
       {onChange ? (
-        <Button variant="link" size="sm" className="h-auto p-0" onClick={onChange} aria-label="Change student timezone">
+        <Button variant="link" size="sm" className="bde:max-lg:relative bde:max-lg:after:absolute bde:max-lg:after:-inset-2.5 h-auto p-0" onClick={onChange} aria-label="Change student timezone">
           Change
         </Button>
       ) : null}

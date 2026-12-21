@@ -8,11 +8,11 @@ import { cn } from '@/lib/utils';
  */
 export function WorkspaceCard({ icon: Icon, title, action, className, children }) {
   return (
-    <Card className={cn('min-w-0 gap-3 px-5 py-5', className)}>
+    <Card className={cn('bde:max-md:px-3 min-w-0 gap-3 px-5 py-5', className)}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="flex min-w-0 items-center gap-2.5 text-base font-semibold">
           {Icon ? <Icon className="text-muted-foreground size-5 shrink-0" aria-hidden="true" /> : null}
-          <span className="truncate">{title}</span>
+          <span className="bde:max-md:whitespace-normal truncate">{title}</span>
         </h2>
         {action}
       </div>

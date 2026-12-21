@@ -195,6 +195,8 @@ export default function EnquiriesPage({ user }) {
         description="Every enquiry that is yours: from your booking links, assigned to you, or added by you earlier. Search, filter and open one to take action."
         // The BDE's own booking links, to share with any parent.
         actions={canShareLinks ? <ShareLinkButtons /> : null}
+        actionsClassName="bde:max-md:w-full"
+        titleInAppBar
       />
 
       {content}

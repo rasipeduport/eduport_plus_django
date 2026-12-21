@@ -108,6 +108,7 @@ export default function BdeActivityPage() {
       <PageHeader
         title="Activity"
         description="What has happened to your enquiries' bookings, newest first, in Indian time (IST)."
+        titleInAppBar
       />
       {content}
     </Page>

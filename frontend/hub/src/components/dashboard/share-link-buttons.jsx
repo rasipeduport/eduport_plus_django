@@ -13,6 +13,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Skeleton } from '@/components/ui/skeleton';
+import { cn } from '@/lib/utils';
 
 // The BDE's own permanent links (DEVT-5934): issued on the first request and
 // the same on every request after, so sharing never makes a new token.
@@ -104,6 +105,16 @@ export function ShareLinkMenuItems({ url, message, recipient = null, onCopy }) {
   );
 }
 
+/** A link's name; "Link" is left out on a BDE's phone, where "Diagnostic Link" does not fit beside "Demo Link". */
+function LinkLabel({ label }) {
+  if (label !== LINK_COPY.DIAGNOSTIC.label) return label;
+  return (
+    <span className="truncate">
+      Diagnostic<span className="bde:max-md:hidden"> Link</span>
+    </span>
+  );
+}
+
 /**
  * One link: the main button copies it; the arrow's menu copies, shares on
  * WhatsApp or previews it. With a `recipient` the WhatsApp chat is that
@@ -113,10 +124,16 @@ function ShareLinkButton({ link, copied, onCopy, recipient }) {
   const copy = linkCopy(link);
 
   return (
-    <ButtonGroup>
-      <Button type="button" className={copy.button} onClick={() => onCopy(link)} aria-label={`Copy ${copy.label}`}>
+    // On a BDE's phone the two links share the width, each with its menu beside it.
+    <ButtonGroup className="bde:max-md:w-full">
+      <Button
+        type="button"
+        className={cn(copy.button, 'bde:max-md:min-w-0 bde:max-md:flex-1 bde:max-md:gap-1.5 bde:max-md:px-2 bde:max-[360px]:[&_svg]:hidden')}
+        onClick={() => onCopy(link)}
+        aria-label={`Copy ${copy.label}`}
+      >
         {copied ? <CheckIcon /> : <CopyIcon />}
-        {copied ? 'Copied' : copy.label}
+        {copied ? 'Copied' : <LinkLabel label={copy.label} />}
       </Button>
       <ButtonGroupSeparator className="bg-white/25" />
       <DropdownMenu>
@@ -212,8 +229,8 @@ export function ShareLinkButtons({ recipient = null }) {
   const copiedLink = links.find((link) => link.booking_type === copied);
 
   return (
-    <div className="flex min-w-0 flex-col gap-1.5 sm:items-end">
-      <div className="flex flex-wrap gap-2">
+    <div className="flex min-w-0 flex-col gap-1.5 sm:items-end bde:max-md:w-full bde:max-md:items-stretch">
+      <div className="flex flex-wrap gap-2 bde:max-md:grid bde:max-md:grid-cols-2">
         {links.map((link) => (
           <ShareLinkButton
             key={link.booking_type}
