@@ -18,6 +18,21 @@ import { Pagination } from '@/components/page/pagination';
 import { AccessDeniedState, ErrorState } from '@/components/page/states';
 
 const PAGE_SIZE = 25;
+// On a phone the due tabs are four equal segments, each count over its name, so all four show at once.
+const DUE_LIST = 'max-md:bg-muted max-md:grid max-md:grid-cols-4 max-md:overflow-visible max-md:rounded-lg max-md:border-b-0 max-md:p-1';
+const DUE_TAB =
+  'max-md:data-[state=active]:bg-background max-md:min-w-0 max-md:flex-col max-md:justify-center max-md:gap-0 max-md:rounded-md max-md:border-b-0 max-md:px-0.5 max-md:text-xs max-md:data-[state=active]:shadow-sm';
+const DUE_COUNT = 'max-md:text-foreground max-md:order-first max-md:text-base max-md:font-semibold';
+
+/** A due tab's name; a phone's segment says it shorter ("All", "Today"). */
+function DueName({ value, label }) {
+  if (value !== 'today') return label;
+  return (
+    <span className="max-md:inline-block max-md:first-letter:uppercase">
+      <span className="max-md:hidden">Due </span>today
+    </span>
+  );
+}
 // The due tabs' value for every open follow-up (no `due` in the URL).
 const ALL = 'all';
 const DUE_VALUES = new Set(FOLLOW_UP_DUE.map((option) => option.value));
@@ -161,15 +176,17 @@ export default function FollowUpsPage() {
     content = (
       <div className="flex flex-col gap-4">
         <Tabs value={due || ALL} onValueChange={(value) => update({ due: value === ALL ? null : value })}>
-          <TabsList aria-label="Follow-ups by when they are due">
-            <TabsTrigger value={ALL}>
-              All open
-              <TabsCount value={summary?.total} />
+          <TabsList aria-label="Follow-ups by when they are due" className={DUE_LIST}>
+            <TabsTrigger value={ALL} className={DUE_TAB}>
+              <span>
+                All<span className="max-md:hidden"> open</span>
+              </span>
+              <TabsCount value={summary?.total} className={DUE_COUNT} />
             </TabsTrigger>
             {FOLLOW_UP_DUE.map((option) => (
-              <TabsTrigger key={option.value} value={option.value}>
-                {option.label}
-                <TabsCount value={summary?.[option.value]} />
+              <TabsTrigger key={option.value} value={option.value} className={DUE_TAB}>
+                <DueName value={option.value} label={option.label} />
+                <TabsCount value={summary?.[option.value]} className={DUE_COUNT} />
               </TabsTrigger>
             ))}
           </TabsList>
@@ -198,6 +215,7 @@ export default function FollowUpsPage() {
       <PageHeader
         title="Follow-ups"
         description="Reminders for what needs your attention now, soonest first, in Indian time (IST). Each leaves once it is done or its time is up."
+        titleInAppBar
       />
       {content}
     </Page>

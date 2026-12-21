@@ -4,6 +4,7 @@ import { useLocation } from 'react-router-dom';
 import { AppSidebar } from '@/components/app-sidebar';
 import AppHeader from '@/components/app-header';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
+import { isBde } from '@/lib/access';
 import { REFRESH_ATTRIBUTE_VALUE, refreshedAt } from '@/lib/design';
 import { getInitials } from '@/lib/utils';
 
@@ -70,10 +71,28 @@ function useDesign(refreshed) {
   }, [refreshed]);
 }
 
+/**
+ * Mark the page while a BDE is signed in: their phone and tablet layouts
+ * (index.css `bde:`) follow <html data-workspace="bde">, dialogs and sheets
+ * portalled to <body> included. No other role is marked, so none changes.
+ */
+function useBdeWorkspace(bde) {
+  useLayoutEffect(() => {
+    if (!bde) return undefined;
+    const root = document.documentElement;
+    root.dataset.workspace = 'bde';
+    return () => {
+      delete root.dataset.workspace;
+    };
+  }, [bde]);
+}
+
 // Protected layout: collapsible sidebar + breadcrumb header.
 export default function SidebarLayout({ user, logout, children }) {
   const { pathname } = useLocation();
   useDesign(refreshedAt(user, pathname));
+  const bde = isBde(user);
+  useBdeWorkspace(bde);
 
   const userData = {
     name: user?.full_name ?? '',
@@ -111,7 +130,7 @@ export default function SidebarLayout({ user, logout, children }) {
     <SidebarProvider defaultOpen={defaultSidebarOpen()}>
       <AppSidebar user={userData} logout={logout} />
       <SidebarInset className="min-w-0">
-        <AppHeader />
+        <AppHeader bde={bde} user={userData} />
         {isPorted ? children : <div className="legacy-ui px-4 pt-22 pb-6 sm:px-6">{children}</div>}
       </SidebarInset>
     </SidebarProvider>

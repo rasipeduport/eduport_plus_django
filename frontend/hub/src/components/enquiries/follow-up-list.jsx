@@ -21,6 +21,7 @@ import { istMoment, istParts, joined, parentAnswerNotice, requestSentNotice } fr
 import { phoneLinks, slotLabel, whatsAppUrl } from '@/lib/enquiries';
 import { FOLLOW_UP_STATE_VARIANTS, followUpPath, followUpTask } from '@/lib/follow-ups';
 import { useClockTick } from '@/hooks/use-clock-tick';
+import { useIsMobile, useIsTablet } from '@/hooks/use-mobile';
 
 const TYPE_ICONS = {
   NEW_ENQUIRY_CALL: UserPlusIcon,
@@ -83,6 +84,32 @@ function Due({ value }) {
   );
 }
 
+/** Calling and messaging the parent: offered on every reminder whose phone number can be dialled. */
+function ContactButtons({ followUp, variant = 'ghost', className = 'size-8' }) {
+  const { enquiry } = followUp;
+  const links = phoneLinks(enquiry.phone_dial_code, enquiry.phone_number);
+  if (!links) return null;
+  const who = enquiry.parent_name;
+  const prefilled =
+    followUp.type === 'REDEMO_CONFIRMATION' ? followUp.parent_messages?.confirmation_request?.text ?? null : null;
+  const whatsapp = prefilled ? whatsAppUrl(enquiry.phone_dial_code, enquiry.phone_number, prefilled) : links.whatsapp;
+  const whatsappLabel = prefilled ? `WhatsApp ${who} the Re-Demo date and time` : `WhatsApp ${who}`;
+  return (
+    <>
+      <Button variant={variant} size="icon" className={className} asChild>
+        <a href={links.tel} aria-label={`Call ${who}`} title={`Call ${who}`}>
+          <PhoneIcon className="size-4" />
+        </a>
+      </Button>
+      <Button variant={variant} size="icon" className={className} asChild>
+        <a href={whatsapp} target="_blank" rel="noopener noreferrer" aria-label={whatsappLabel} title={whatsappLabel}>
+          <MessageCircleIcon className="size-4" />
+        </a>
+      </Button>
+    </>
+  );
+}
+
 /**
  * What the BDE does on a reminder -- each action offered only when the API
  * says the caller may take it, or the page where it is done: the enquiry, or
@@ -93,14 +120,8 @@ function Due({ value }) {
  * with the confirmation request's own wording filled in for it (the API's
  * `parent_messages`), its time on the student's clock, for the BDE to send.
  */
-function Actions({ followUp, from, inEnquiry, onAct, className }) {
+function Actions({ followUp, from, inEnquiry, onAct, className, phone = false }) {
   const { actions, enquiry } = followUp;
-  const links = phoneLinks(enquiry.phone_dial_code, enquiry.phone_number);
-  const who = enquiry.parent_name;
-  const prefilled =
-    followUp.type === 'REDEMO_CONFIRMATION' ? followUp.parent_messages?.confirmation_request?.text ?? null : null;
-  const whatsapp = prefilled ? whatsAppUrl(enquiry.phone_dial_code, enquiry.phone_number, prefilled) : links?.whatsapp;
-  const whatsappLabel = prefilled ? `WhatsApp ${who} the Re-Demo date and time` : `WhatsApp ${who}`;
   const whose = `${enquiry.student_name}’s ${followUp.type_label.toLowerCase()}`;
   const report = followUp.type === 'TUTOR_REPORT';
   const act = (kind) => () => onAct(kind, followUp);
@@ -166,25 +187,26 @@ function Actions({ followUp, from, inEnquiry, onAct, className }) {
   const openable = Boolean(followUp.booking) && !report;
   const openLabel = `Open the communication for ${whose}`;
 
+  // A phone's card puts the call and WhatsApp buttons beside the parent's name, and spells out what the arrow opens.
+  if (phone) {
+    if (openable) {
+      buttons.push(
+        <Button key="communication" size="sm" variant="outline" asChild>
+          <Link to={followUpPath(followUp)} state={from ? { from } : undefined} aria-label={openLabel}>
+            Communication
+            <ChevronRightIcon />
+          </Link>
+        </Button>
+      );
+    }
+    return buttons.length ? <div className="mt-auto flex flex-wrap gap-2 [&>*]:flex-1">{buttons}</div> : null;
+  }
+
   return (
     <div className={className ?? 'flex flex-wrap items-center justify-end gap-2'}>
       {buttons}
       <div className="ml-auto flex items-center gap-1">
-        {links ? (
-          <>
-            <Button variant="ghost" size="icon" className="size-8" asChild>
-              <a href={links.tel} aria-label={`Call ${who}`} title={`Call ${who}`}>
-                <PhoneIcon className="size-4" />
-              </a>
-            </Button>
-            <Button variant="ghost" size="icon" className="size-8" asChild>
-              <a href={whatsapp} target="_blank" rel="noopener noreferrer" aria-label={whatsappLabel}
-                title={whatsappLabel}>
-                <MessageCircleIcon className="size-4" />
-              </a>
-            </Button>
-          </>
-        ) : null}
+        <ContactButtons followUp={followUp} />
         {openable ? (
           <Button variant="ghost" size="icon" className="size-8" asChild>
             <Link to={followUpPath(followUp)} state={from ? { from } : undefined} aria-label={openLabel} title={openLabel}>
@@ -214,6 +236,8 @@ function Actions({ followUp, from, inEnquiry, onAct, className }) {
 export function FollowUpList({ rows, pending, inEnquiry = false, from = null, onChanged, onRefused, empty = null }) {
   // Its time labels move with the clock while the page stays open.
   useClockTick();
+  const isMobile = useIsMobile();
+  const tablet = useIsTablet();
   // The dialog open now, and the follow-up it is for -- kept while it closes.
   const [dialog, setDialog] = useState({ kind: null, followUp: null });
   const onAct = (kind, followUp) => setDialog({ kind, followUp });
@@ -256,6 +280,63 @@ export function FollowUpList({ rows, pending, inEnquiry = false, from = null, on
     },
   ];
 
+  // A tablet's table: what and when, whom and which booking, then what to do about it.
+  const tabletColumns = [
+    {
+      key: 'follow-up',
+      header: 'Follow-up · Due (IST)',
+      className: 'whitespace-normal',
+      cell: (followUp) => (
+        <div className="flex flex-col gap-1">
+          <FollowUpName followUp={followUp} />
+          <span className="text-muted-foreground text-xs">Due {istMoment(followUp.due_at)}</span>
+        </div>
+      ),
+    },
+    {
+      key: 'booking',
+      header: inEnquiry ? 'Booking' : 'Student · Booking',
+      className: 'whitespace-normal',
+      cell: (followUp) => (
+        <div className="flex flex-col gap-1">
+          {inEnquiry ? null : (
+            <div>
+              <p className="font-medium">{followUp.enquiry.student_name}</p>
+              <p className="text-muted-foreground text-xs">
+                {joined(followUp.enquiry.parent_name, followUp.enquiry.phone)}
+              </p>
+            </div>
+          )}
+          <FollowUpBooking booking={followUp.booking} />
+        </div>
+      ),
+    },
+    columns.at(-1),
+  ];
+
+  const renderPhoneCard = (followUp) => (
+    <article className="bg-card flex h-full flex-col gap-2 rounded-xl border p-3">
+      <FollowUpName followUp={followUp} />
+      <div className="flex items-center gap-2">
+        <p className="min-w-0 flex-1 text-sm">
+          {inEnquiry ? null : (
+            <>
+              <span className="font-medium">{followUp.enquiry.student_name}</span>
+              <span className="text-muted-foreground"> · {followUp.enquiry.parent_name}</span>
+              <span className="text-muted-foreground block text-xs tabular-nums">{followUp.enquiry.phone}</span>
+            </>
+          )}
+        </p>
+        <ContactButtons followUp={followUp} variant="outline" className="size-11" />
+      </div>
+      <div className="flex flex-wrap items-end justify-between gap-2">
+        <FollowUpBooking booking={followUp.booking} />
+        <p className="text-xs font-medium">Due {istMoment(followUp.due_at)}</p>
+      </div>
+      <Actions followUp={followUp} from={from} inEnquiry={inEnquiry} onAct={onAct} phone />
+    </article>
+  );
+
   const renderCard = (followUp) => (
     <article className="bg-card flex h-full flex-col gap-3 rounded-xl border p-4">
       <FollowUpName followUp={followUp} />
@@ -286,12 +367,12 @@ export function FollowUpList({ rows, pending, inEnquiry = false, from = null, on
       ) : (
         <ResponsiveList
           label="Follow-ups"
-          columns={columns}
+          columns={tablet ? tabletColumns : columns}
           rows={rows}
           rowKey={rowKey}
           pending={pending}
-          minTableWidth={inEnquiry ? 820 : 1080}
-          renderCard={renderCard}
+          minTableWidth={tablet ? 600 : inEnquiry ? 820 : 1080}
+          renderCard={isMobile ? renderPhoneCard : renderCard}
         />
       )}
       <ConfirmationRequestDialog

@@ -4,7 +4,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 export function ChapterTable({ revision }) {
   const bridge = revision.structure === 'BRIDGE_COURSE';
   return (
-    <div className="overflow-x-auto">
+    // On a BDE's phone the columns close up and their headings wrap, so the classes stay on screen.
+    <div className="overflow-x-auto bde:max-md:[&_td]:px-2 bde:max-md:[&_th]:w-auto bde:max-md:[&_th]:px-2 bde:max-md:[&_th]:whitespace-normal bde:max-[360px]:[&_td]:px-1 bde:max-[360px]:[&_th]:px-1 bde:max-[360px]:[&_table]:text-xs">
       <Table>
         <TableHeader>
           <TableRow>

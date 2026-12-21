@@ -31,6 +31,23 @@ import { EnquiryPlanChoosing } from '@/components/enquiries/workspace/enquiry-pl
 import { EnquirySalesPayment } from '@/components/enquiries/workspace/enquiry-sales-payment';
 import { HistoryTimeline } from '@/components/history/history-timeline';
 
+// On a phone the eight sections are a grid of buttons, four to a row, so every one is on screen; on a tablet
+// they sit closer so the one row holds them all.
+const SECTION_LIST =
+  'max-md:grid max-md:grid-cols-4 max-md:gap-1.5 max-md:overflow-visible max-md:border-b-0 md:max-lg:gap-0';
+const SECTION_TAB = [
+  'group',
+  'max-md:bg-card max-md:data-[state=active]:bg-foreground max-md:data-[state=active]:text-background',
+  'max-md:min-w-0 max-md:justify-center max-md:gap-1 max-md:rounded-md max-md:px-0.5 max-md:text-xs',
+  'max-md:border max-md:border-border max-md:data-[state=active]:border-foreground',
+  'md:max-lg:px-1.5 md:max-lg:text-[13px]',
+].join(' ');
+
+/** Words of a section's name a phone leaves out. */
+function PhoneHidden({ children }) {
+  return <span className="max-md:hidden">{children}</span>;
+}
+
 function EnquirySkeleton() {
   return (
     <div className="flex flex-col gap-5" aria-busy="true">
@@ -126,10 +143,26 @@ export default function EnquiryPage({ user }) {
   const tabs = [
     { key: 'overview', label: 'Overview' },
     { key: 'bookings', label: 'Bookings', count: enquiry?.bookings?.length },
-    ...(canSeeReports ? [{ key: 'feedback', label: 'Tutor Feedback' }] : []),
+    ...(canSeeReports
+      ? [{ key: 'feedback', label: 'Tutor Feedback', shortened: <span><PhoneHidden>Tutor </PhoneHidden>Feedback</span> }]
+      : []),
     ...(canSeeCommunication ? [{ key: 'follow-ups', label: 'Follow-ups' }] : []),
-    ...(canChoosePlan ? [{ key: 'plan-choosing', label: 'Plan Choosing' }] : []),
-    { key: 'sales', label: 'Sales & Payment' },
+    ...(canChoosePlan
+      ? [
+          {
+            key: 'plan-choosing',
+            label: 'Plan Choosing',
+            // "Plans" on a phone; the s is drawn, so the tab's words stay "Plan Choosing".
+            shortened: (
+              <span>
+                <span className="max-md:after:content-['s']">Plan</span>
+                <PhoneHidden> Choosing</PhoneHidden>
+              </span>
+            ),
+          },
+        ]
+      : []),
+    { key: 'sales', label: 'Sales & Payment', shortened: <span><PhoneHidden>Sales &amp; </PhoneHidden>Payment</span> },
     { key: 'notes', label: 'Notes' },
     { key: 'history', label: 'History' },
   ];
@@ -253,12 +286,12 @@ export default function EnquiryPage({ user }) {
       <>
         {refreshFailure ? <ErrorState message={refreshFailure.message} onRetry={retryRefresh} pending={retryingRefresh} /> : null}
         <EnquiryHeader enquiry={enquiry} canShareLinks={canShareLinks} />
-        <Tabs value={tab} onValueChange={setTab}>
-          <TabsList>
+        <Tabs value={tab} onValueChange={setTab} className="max-md:gap-3">
+          <TabsList className={SECTION_LIST}>
             {tabs.map((entry) => (
-              <TabsTrigger key={entry.key} value={entry.key}>
-                {entry.label}
-                <TabsCount value={entry.count} />
+              <TabsTrigger key={entry.key} value={entry.key} className={SECTION_TAB}>
+                {entry.shortened ?? entry.label}
+                <TabsCount value={entry.count} className="max-md:group-data-[state=active]:text-background" />
               </TabsTrigger>
             ))}
           </TabsList>
