@@ -16,27 +16,30 @@ import { getInitials } from '@/lib/utils';
 export function EnquiryHeader({ enquiry, canShareLinks }) {
   const links = phoneLinks(enquiry.phone_dial_code, enquiry.phone_number);
   return (
-    <div className="flex flex-wrap items-start justify-between gap-4">
-      <div className="flex min-w-0 items-center gap-4">
-        <Avatar className="size-14 rounded-full" aria-hidden="true">
-          <AvatarFallback className="size-14 rounded-full text-lg">{getInitials(enquiry.student_name, null)}</AvatarFallback>
+    <div className="flex flex-wrap items-start justify-between gap-4 max-md:gap-3">
+      <div className="flex min-w-0 items-center gap-4 max-md:items-start max-md:gap-3">
+        <Avatar className="size-14 rounded-full max-md:size-11" aria-hidden="true">
+          <AvatarFallback className="size-14 rounded-full text-lg max-md:size-11 max-md:text-base">{getInitials(enquiry.student_name, null)}</AvatarFallback>
         </Avatar>
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="truncate text-2xl font-semibold tracking-tight">{enquiry.student_name}</h1>
+            <h1 className="truncate text-2xl font-semibold tracking-tight max-md:text-xl">{enquiry.student_name}</h1>
             <EnquiryStatusBadge enquiry={enquiry} />
           </div>
-          <p className="text-muted-foreground mt-1 flex flex-wrap gap-x-3 gap-y-1 text-sm">
+          <p className="text-muted-foreground mt-1 flex flex-wrap gap-x-3 gap-y-1 text-sm max-md:mt-0.5 max-md:gap-y-0">
             {enquiry.grade ? <span>{enquiry.grade}</span> : null}
             <span>Parent: {enquiry.parent_name}</span>
             <span className="tabular-nums">{enquiry.phone}</span>
-            <span>Original enquiry source: {enquiry.source_label}</span>
+            {/* A phone says it shorter: "Source: ...". */}
+            <span className="max-md:inline-block max-md:first-letter:uppercase">
+              <span className="max-md:hidden">Original enquiry </span>source: {enquiry.source_label}
+            </span>
           </p>
         </div>
       </div>
-      <div className="flex flex-col gap-2 sm:items-end">
+      <div className="flex flex-col gap-2 sm:items-end max-md:w-full max-md:items-stretch md:max-lg:w-full md:max-lg:flex-row md:max-lg:flex-wrap md:max-lg:items-center">
         {links ? (
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-2 max-md:grid max-md:grid-cols-2">
             <Button asChild>
               <a href={links.tel}>
                 <PhoneIcon />

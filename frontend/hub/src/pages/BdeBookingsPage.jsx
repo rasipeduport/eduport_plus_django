@@ -9,6 +9,7 @@ import { BOOKING_STATUSES, DEFAULT_WHEN, DEMO_ONLY_STATUSES, bdeBookingsUrl } fr
 import { enquiryBookingPath, enquiryError, slotLabel, slotParts } from '@/lib/enquiries';
 import { showsStudentTime } from '@/lib/timezone';
 import { useListParams } from '@/hooks/use-list-params';
+import { useIsTablet } from '@/hooks/use-mobile';
 import { useLiveRefresh } from '@/hooks/use-live-refresh';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -72,6 +73,7 @@ export default function BdeBookingsPage({ user, type }) {
   const statuses = STATUSES[type];
   const location = useLocation();
   const canSeeConfirmation = can(user, PERMISSIONS.viewOwnLeadCommunications);
+  const tablet = useIsTablet();
   const { searchParams, update, clear } = useListParams();
   const [data, setData] = useState(null);
   const [failure, setFailure] = useState(null);
@@ -178,47 +180,108 @@ export default function BdeBookingsPage({ user, type }) {
     },
   ];
 
-  const renderCard = (booking) => (
-    <article className="bg-card hover:bg-muted/40 relative flex h-full flex-col gap-3 rounded-xl border p-4 transition-colors has-[a:focus-visible]:ring-[3px] has-[a:focus-visible]:ring-ring/50">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="truncate font-medium">
-            <Link {...opening(booking)} className="outline-none after:absolute after:inset-0 after:rounded-xl">
-              {booking.enquiry.student_name}
-            </Link>
-          </h2>
-          <p className="text-muted-foreground truncate text-sm">
+  // A tablet's table: the same facts, two to a column, so none is off the screen.
+  const tabletColumns = [
+    {
+      key: 'when',
+      header: 'When',
+      className: 'whitespace-normal',
+      cell: (booking) => {
+        const at = slotParts(booking.date, booking.time);
+        return (
+          <>
+            <p className="font-medium">{at.day}</p>
+            <p className="text-muted-foreground text-xs">{at.time} IST</p>
+            {showStudentTime ? (
+              <p className="text-muted-foreground text-xs">
+                Student: <StudentTimeCell startsAt={booking.starts_at} timezone={booking.student_timezone} />
+              </p>
+            ) : null}
+          </>
+        );
+      },
+    },
+    {
+      key: 'student',
+      header: 'Student · Parent',
+      className: 'whitespace-normal',
+      cell: (booking) => (
+        <>
+          <p className="font-medium">{booking.enquiry.student_name}</p>
+          <p className="text-muted-foreground text-xs">
             {[booking.enquiry.grade, booking.enquiry.parent_name].filter(Boolean).join(' · ')}
           </p>
-        </div>
-        <State booking={booking} />
-      </div>
-      <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
-        <div className="col-span-2 min-w-0">
-          <p className="text-muted-foreground text-xs">Date & Time</p>
-          <p className="truncate">{slotLabel(booking)}</p>
-        </div>
-        {showStudentTime ? (
-          <div className="col-span-2 min-w-0">
-            <p className="text-muted-foreground text-xs">Student Time</p>
-            <p className="truncate">
-              <StudentTimeCell startsAt={booking.starts_at} timezone={booking.student_timezone} />
+        </>
+      ),
+    },
+    { key: 'tutor', header: 'Tutor', className: 'whitespace-normal', cell: (booking) => <Tutor booking={booking} /> },
+    {
+      key: 'status',
+      header: canSeeConfirmation ? 'Status · Confirmation' : 'Status',
+      className: 'whitespace-normal',
+      cell: (booking) => (
+        <span className="flex flex-col items-start gap-1">
+          <State booking={booking} />
+          {canSeeConfirmation ? (
+            <ParentConfirmationBadge status={booking.parent_confirmation} booked={booking.status === 'BOOKED'} />
+          ) : null}
+        </span>
+      ),
+    },
+    columns.at(-1),
+  ];
+
+  // On a phone the date and time stand in a column of their own down the card's left; the rest reads beside it.
+  const renderCard = (booking) => {
+    const at = slotParts(booking.date, booking.time);
+    return (
+      <article className="bg-card hover:bg-muted/40 relative flex h-full flex-col gap-3 rounded-xl border p-4 transition-colors has-[a:focus-visible]:ring-[3px] has-[a:focus-visible]:ring-ring/50 max-md:grid max-md:grid-cols-[5.25rem_minmax(0,1fr)] max-md:content-start max-md:gap-x-3 max-md:gap-y-1 max-md:p-3">
+        <div className="flex items-start justify-between gap-3 max-md:col-start-2 max-md:flex-wrap max-md:gap-x-2 max-md:gap-y-1">
+          <div className="min-w-0">
+            <h2 className="truncate font-medium">
+              <Link {...opening(booking)} className="outline-none after:absolute after:inset-0 after:rounded-xl">
+                {booking.enquiry.student_name}
+              </Link>
+            </h2>
+            <p className="text-muted-foreground truncate text-sm">
+              {[booking.enquiry.grade, booking.enquiry.parent_name].filter(Boolean).join(' · ')}
             </p>
           </div>
-        ) : null}
-        <div className="min-w-0">
-          <p className="text-muted-foreground text-xs">Tutor</p>
-          <Tutor booking={booking} />
+          <State booking={booking} />
         </div>
-        {canSeeConfirmation ? (
-          <div className="min-w-0">
-            <p className="text-muted-foreground text-xs">Confirmation</p>
-            <ParentConfirmationBadge status={booking.parent_confirmation} booked={booking.status === 'BOOKED'} />
+        <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm max-md:contents">
+          <div className="col-span-2 min-w-0 max-md:col-span-1 max-md:col-start-1 max-md:row-span-4 max-md:row-start-1 max-md:border-r max-md:pr-2">
+            <p className="text-muted-foreground text-xs max-md:sr-only">Date & Time</p>
+            {/* Reads as one slot label; on a phone the day, time and zone stack. */}
+            <p className="truncate max-md:overflow-visible max-md:whitespace-normal">
+              <span className="max-md:text-muted-foreground max-md:block max-md:text-xs">{at.day}</span>
+              <span className="max-md:sr-only"> · </span>
+              <span className="max-md:block max-md:text-[15px] max-md:font-semibold">{at.time}</span>
+              <span className="max-md:text-muted-foreground max-md:block max-md:text-xs"> IST</span>
+            </p>
           </div>
-        ) : null}
-      </div>
-    </article>
-  );
+          {showStudentTime ? (
+            <div className="col-span-2 min-w-0 max-md:col-span-1 max-md:col-start-2 max-md:flex max-md:flex-wrap max-md:gap-x-1 max-md:text-sm">
+              <p className="text-muted-foreground text-xs max-md:text-sm max-md:after:content-[':']">Student Time</p>
+              <p className="truncate">
+                <StudentTimeCell startsAt={booking.starts_at} timezone={booking.student_timezone} />
+              </p>
+            </div>
+          ) : null}
+          <div className="min-w-0 max-md:col-start-2 max-md:flex max-md:flex-wrap max-md:gap-x-1 max-md:text-sm">
+            <p className="text-muted-foreground text-xs max-md:text-sm max-md:after:content-[':']">Tutor</p>
+            <Tutor booking={booking} />
+          </div>
+          {canSeeConfirmation ? (
+            <div className="min-w-0 max-md:col-start-2 max-md:mt-0.5">
+              <p className="text-muted-foreground text-xs max-md:sr-only">Confirmation</p>
+              <ParentConfirmationBadge status={booking.parent_confirmation} booked={booking.status === 'BOOKED'} />
+            </div>
+          ) : null}
+        </div>
+      </article>
+    );
+  };
 
   let content;
   if (failure?.status === 403) {
@@ -243,10 +306,10 @@ export default function BdeBookingsPage({ user, type }) {
           {rows.length ? (
             <ResponsiveList
               label={title}
-              columns={columns}
+              columns={tablet ? tabletColumns : columns}
               rows={rows}
               pending={pending}
-              minTableWidth={980}
+              minTableWidth={tablet ? 600 : 980}
               renderCard={renderCard}
             />
           ) : total > 0 ? (
@@ -309,7 +372,7 @@ export default function BdeBookingsPage({ user, type }) {
 
   return (
     <Page>
-      <PageHeader title={title} description={description} />
+      <PageHeader title={title} description={description} titleInAppBar />
       {content}
     </Page>
   );

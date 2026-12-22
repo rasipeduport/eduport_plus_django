@@ -7,10 +7,13 @@ import { istMoment } from '@/lib/communications';
 import { bookingTypeLabel, formatDay, slotLabel } from '@/lib/enquiries';
 import { cn } from '@/lib/utils';
 
-function Field({ label, children }) {
+// On a phone a panel's facts sit two to a row, each name over its value; a long one (`wide`) takes the row.
+const FACTS = 'divide-y max-md:grid max-md:grid-cols-2 max-md:gap-x-3 max-md:gap-y-2.5 max-md:divide-y-0';
+
+function Field({ label, children, wide = false }) {
   return (
-    <div className="grid grid-cols-[8rem_1fr] gap-3 py-2 text-sm first:pt-0 last:pb-0">
-      <dt className="text-muted-foreground">{label}</dt>
+    <div className={cn('grid grid-cols-[8rem_1fr] gap-3 py-2 text-sm first:pt-0 last:pb-0 max-md:block max-md:min-w-0 max-md:py-0', wide && 'max-md:col-span-2')}>
+      <dt className="text-muted-foreground max-md:text-xs">{label}</dt>
       <dd className="min-w-0 font-medium break-words">{children || <span className="text-muted-foreground">—</span>}</dd>
     </div>
   );
@@ -126,36 +129,40 @@ function Journey({ enquiry, className }) {
 export function EnquiryOverview({ enquiry, onShowBooking, onChangeTimezone }) {
   const next = enquiry.next_booking;
   return (
-    <div className="grid min-w-0 gap-4 lg:grid-cols-3">
+    <div className="grid min-w-0 gap-4 max-md:gap-3 md:max-lg:grid-cols-2 lg:grid-cols-3">
       <Panel icon={UserRoundIcon} title="Parent">
-        <dl className="divide-y">
+        <dl className={FACTS}>
           <Field label="Name">{enquiry.parent_name}</Field>
           <Field label="Phone">
             <span className="tabular-nums">{enquiry.phone}</span>
           </Field>
-          <Field label="Email">{enquiry.parent_email}</Field>
-          <Field label="Country">{enquiry.country}</Field>
-          <Field label="Student timezone">
+          <Field label="Email" wide>{enquiry.parent_email}</Field>
+          <Field label="Country" wide>{enquiry.country}</Field>
+          <Field label="Student timezone" wide>
             <StudentTimezone zone={enquiry.student_timezone} onChange={onChangeTimezone} />
           </Field>
         </dl>
       </Panel>
       <Panel icon={GraduationCapIcon} title="Student">
-        <dl className="divide-y">
+        <dl className={FACTS}>
           <Field label="Name">{enquiry.student_name}</Field>
           <Field label="Class">{enquiry.grade}</Field>
-          <Field label="School">{enquiry.school_name}</Field>
-          <Field label="Syllabus">{enquiry.syllabus}</Field>
+          <Field label="School" wide>{enquiry.school_name}</Field>
+          <Field label="Syllabus" wide>{enquiry.syllabus}</Field>
         </dl>
       </Panel>
       <Panel icon={ClipboardListIcon} title="Enquiry">
-        <dl className="divide-y">
+        <dl className={FACTS}>
           <Field label="Original enquiry source">{enquiry.source_label}</Field>
           <Field label="Status">{enquiry.status_label}</Field>
-          <Field label="Next booking">
+          <Field label="Next booking" wide>
             {next ? (
               <span className="flex flex-col items-start">
-                <button type="button" className="text-link text-left font-medium hover:underline" onClick={() => onShowBooking(next)}>
+                <button
+                  type="button"
+                  className="text-link bde:max-lg:relative bde:max-lg:after:absolute bde:max-lg:after:inset-x-0 bde:max-lg:after:-inset-y-2.5 text-left font-medium hover:underline"
+                  onClick={() => onShowBooking(next)}
+                >
                   {slotLabel(next)}
                 </button>
                 {/* The next booking is this enquiry's: its student's zone is the enquiry's own. */}
@@ -167,7 +174,7 @@ export function EnquiryOverview({ enquiry, onShowBooking, onChangeTimezone }) {
           <Field label="First received">{formatDay(enquiry.created_at)}</Field>
         </dl>
       </Panel>
-      <Journey enquiry={enquiry} className="lg:col-span-3" />
+      <Journey enquiry={enquiry} className="md:max-lg:col-span-2 lg:col-span-3" />
     </div>
   );
 }

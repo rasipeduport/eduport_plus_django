@@ -21,8 +21,8 @@ export function Panel({ icon: Icon, title, subtitle, action, actionTo, className
             </span>
           ) : null}
           <div className="min-w-0">
-            <CardTitle className="truncate text-sm">{title}</CardTitle>
-            {subtitle ? <p className="text-muted-foreground mt-0.5 truncate text-xs">{subtitle}</p> : null}
+            <CardTitle className="bde:max-md:whitespace-normal truncate text-sm">{title}</CardTitle>
+            {subtitle ? <p className="text-muted-foreground bde:max-md:whitespace-normal mt-0.5 truncate text-xs">{subtitle}</p> : null}
           </div>
         </div>
         {action || actionTo ? (

@@ -11,11 +11,17 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from '@/components/ui/breadcrumb';
+import { BdeMobileHeader } from '@/components/bde-mobile-header';
+import { useIsMobile } from '@/hooks/use-mobile';
 import { getBreadcrumbs } from '@/lib/breadcrumbs';
 
-export default function AppHeader() {
+export default function AppHeader({ bde = false, user }) {
   const { pathname } = useLocation();
   const items = getBreadcrumbs(pathname);
+  const isMobile = useIsMobile();
+
+  // A BDE's phone shows its own app bar; every other role, and every wider screen, the breadcrumb.
+  if (bde && isMobile) return <BdeMobileHeader user={user} />;
 
   return (
     <header className="bg-background fixed z-50 flex h-16 w-full shrink-0 items-center gap-2 transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-12">
