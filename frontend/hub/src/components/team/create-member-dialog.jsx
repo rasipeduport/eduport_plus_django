@@ -7,7 +7,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import api from '@/lib/api';
 import { EMAIL_RE } from '@/lib/utils';
 import { passwordPolicyError } from '@/lib/password-policy';
-import { TEAM_URL, assignableRoles, roleLabel, teamError } from '@/lib/team';
+import { TEAM_ROLES, TEAM_URL, roleLabel, teamError } from '@/lib/team';
 import { TemporaryPasswordFields } from './temporary-password-fields';
 
 const FORM_ID = 'create-team-member';
@@ -20,7 +20,6 @@ const FIELD_FOR_CODE = {
   USERNAME_TAKEN: 'username',
   EMAIL_IN_USE: 'email',
   INVALID_ROLE: 'role',
-  SUPERUSER_REQUIRED: 'role',
   PASSWORD_POLICY: 'temporary_password',
 };
 
@@ -30,11 +29,10 @@ function FieldError({ message }) {
 
 /**
  * Creates a staff account holding a temporary password the administrator
- * types. The Admin role is offered to superusers only, the one rule the API
- * applies to it; every other refusal comes back from the API.
+ * types. Every staff role, Admin included, is offered; each refusal comes back
+ * from the API.
  */
-export function CreateMemberDialog({ viewer, open, onOpenChange, onCreated }) {
-  const roles = assignableRoles(viewer);
+export function CreateMemberDialog({ open, onOpenChange, onCreated }) {
   const [form, setForm] = useState(EMPTY);
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
@@ -178,7 +176,7 @@ export function CreateMemberDialog({ viewer, open, onOpenChange, onCreated }) {
                 <SelectValue placeholder="Choose a role" />
               </SelectTrigger>
               <SelectContent>
-                {roles.map((role) => (
+                {TEAM_ROLES.map((role) => (
                   <SelectItem key={role.value} value={role.value}>
                     {role.label}
                   </SelectItem>

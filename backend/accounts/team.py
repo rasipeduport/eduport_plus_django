@@ -12,7 +12,8 @@ The rules, enforced here whatever the client sends:
 * Nobody changes their own account here; a password is changed through
   /api/auth/change-password/.
 * Admin-role, superuser and Django-admin (is_staff) accounts are managed by
-  superusers only, and only a superuser gives anyone the ADMIN role.
+  superusers only. Any team manager may give someone the ADMIN role, by
+  creating the account or by changing the role of a non-admin account.
 * The last active admin cannot be deactivated or demoted.
 * Each endpoint accepts a fixed set of fields, so is_superuser, is_staff,
   groups and arbitrary permissions can never be set through it. Unknown fields
@@ -122,11 +123,6 @@ def check_may_change(actor, account):
         account.role == RoleChoices.ADMIN or account.is_superuser or account.is_staff
     ):
         raise _forbidden('SUPERUSER_REQUIRED', 'Only a superuser can change an administrator account.')
-
-
-def check_may_assign_role(actor, role):
-    if role == RoleChoices.ADMIN and not actor.is_superuser:
-        raise _forbidden('SUPERUSER_REQUIRED', 'Only a superuser can give someone the Admin role.')
 
 
 def is_last_active_admin(account):
@@ -475,7 +471,6 @@ class TeamListView(TeamView):
             required=('username', 'email', 'full_name', 'role', 'temporary_password'),
         )
         role = clean_role(data['role'])
-        check_may_assign_role(request.user, role)
         temporary_password = data['temporary_password']
 
         with transaction.atomic():
@@ -553,7 +548,6 @@ class TeamMemberView(TeamView):
             if 'role' in data:
                 role = clean_role(data['role'])
                 if role != account.role:
-                    check_may_assign_role(request.user, role)
                     check_not_last_admin(account)
                     # Students point at their mentor and tutor by account, so
                     # a role change waits for the same handover as deactivation.
