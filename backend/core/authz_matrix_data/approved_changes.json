@@ -48650,6 +48650,42 @@
     "status": 400
    }
   },
+  "team.create.admin @ admin": {
+   "decision": "Admins add admins (2026-12-22): any team manager (accounts.manage_team) may give someone the Admin role, by creating the account or by changing a non-admin account's role, as a superuser already could. Before, POST /api/team/ with role ADMIN answered 403 SUPERUSER_REQUIRED to an Admin-role caller. Existing admin, superuser and Django-admin (is_staff) accounts stay managed by superusers only, the new account holds no is_staff or is_superuser, and the last active admin is still kept.",
+   "note": "team.create.admin as an Admin-role caller: 403 SUPERUSER_REQUIRED becomes 201 with the new staff account's Team member payload (the same answer a superuser gets). No other caller's result changes.",
+   "result": {
+    "fields": [
+     "created_at",
+     "deactivated_at",
+     "deactivation_reason",
+     "email",
+     "full_name",
+     "has_password",
+     "id",
+     "invited_by",
+     "invited_by.email",
+     "invited_by.full_name",
+     "invited_by.id",
+     "is_active",
+     "is_superuser",
+     "last_login",
+     "locked_until",
+     "mentor_meet_link",
+     "mobile_number",
+     "must_change_password",
+     "permissions",
+     "role",
+     "tutor_code",
+     "tutor_meet_link",
+     "username"
+    ],
+    "records": [
+     "admin",
+     "new"
+    ],
+    "status": 201
+   }
+  },
   "team.create.admin @ su_mentor": {
    "decision": "BDE-to-PDF workflow Phase 1 (tutor permanent Google Meet link, scope approved 2026-11-03): one permanent Google Meet link per tutor (profiles.tutor_meet_link), created and changed only by team managers -- the Admin role, and superusers under D1 -- through PUT /api/team/<id>/meet-link/ (accounts.manage_team); each booking keeps its own copy (tutor_meet_link), shown to the Admin, the owner BDE and the tutor. Meet link ownership (2026-11-15): a normal session joins the Meet room of the tutor it is assigned to (tutor_meet_link, from accounts.User.tutor_meet_link) and a chapter exam the room of the mentor it is assigned to (mentor_meet_link, from accounts.User.mentor_meet_link). The student's own link is no longer nested in session, exam, additional-exam or homework payloads (students.meet_link stays on the student record). Team member payloads for team managers carry mentor_meet_link. Fields only: no status or record changes. Tutor IDs (accounts.0033/0034, 2026-11-27): every tutor holds a permanent, read-only Tutor ID (tutor_code, EPT0001...). Team member payloads (team managers and view_team holders) and the caller's own /me and sign-in answer carry it; null for an account that was never a tutor.",
    "note": "With Phase 1 a team manager's view of a staff account also carries tutor_meet_link: the tutor's permanent Google Meet link, null for every other role and for a tutor without one. Directory readers (accounts.view_team) are shown nothing new. Field added only: the same status, records and every earlier field.",

@@ -14,7 +14,6 @@ import {
   HANDOVER_ROLES,
   MEET_LINK_EXAMPLE,
   TEAM_ROLES,
-  assignableRoles,
   editsMeetLink,
   isActiveMember,
   isLocked,
@@ -119,7 +118,7 @@ function AccountSummary({ member }) {
  * is shown at the field it concerns. `restriction` (the viewer's own account,
  * or an account beyond their reach) makes the whole form read-only.
  */
-export function MemberDetailsForm({ member, viewer, catalogue, restriction, onSaved, onRetryCatalogue }) {
+export function MemberDetailsForm({ member, catalogue, restriction, onSaved, onRetryCatalogue }) {
   const readOnly = Boolean(restriction);
   // The member as the API last returned it to this form: what edits are
   // measured against.
@@ -137,7 +136,6 @@ export function MemberDetailsForm({ member, viewer, catalogue, restriction, onSa
 
   const plan = planMemberSave(baseline, values);
   const dirty = Boolean(plan.details || plan.meetLink || plan.permissions || plan.password || picked.length);
-  const roleOptions = readOnly ? TEAM_ROLES : assignableRoles(viewer);
   const name = member.full_name || member.username;
 
   const setField = (field) => (event) => setValues((current) => ({ ...current, [field]: event.target.value }));
@@ -382,7 +380,7 @@ export function MemberDetailsForm({ member, viewer, catalogue, restriction, onSa
               <SelectValue placeholder="Choose a role" />
             </SelectTrigger>
             <SelectContent>
-              {roleOptions.map((option) => (
+              {TEAM_ROLES.map((option) => (
                 <SelectItem key={option.value} value={option.value}>
                   {option.label}
                 </SelectItem>
