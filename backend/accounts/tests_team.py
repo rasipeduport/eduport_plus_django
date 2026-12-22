@@ -289,15 +289,27 @@ class TeamCreateTests(TeamTestCase):
         self.assertTrue(response.json()['details'])
         self.assertNotIn('"short"', response.content.decode())
 
-    def test_only_superusers_create_admins(self):
-        refused = self.client.post(TEAM_URL, self.create_payload(role='ADMIN'), format='json')
-        self.assert_refused(refused, status.HTTP_403_FORBIDDEN, 'SUPERUSER_REQUIRED')
+    def test_admins_and_superusers_create_admins(self):
+        for actor in (self.admin, self.root):
+            with self.subTest(actor=actor.username):
+                created = self.as_user(actor).post(TEAM_URL, self.create_payload(role='admin'), format='json')
+                self.assertEqual(created.status_code, status.HTTP_201_CREATED)
+                account = User.objects.get(username='new.mentor')
+                self.assertEqual(account.role, 'ADMIN')
+                self.assertEqual(account.invited_by_id, actor.pk)
+                # The Admin role never carries Django-admin or superuser rights with it.
+                self.assertFalse(account.is_staff or account.is_superuser)
+                self.assertTrue(account.must_change_password)
+                self.assertEqual(ActivityLog.objects.filter(action='staff.create').latest('created_at').context['role'], 'ADMIN')
+                account.delete()
+
+    def test_only_team_managers_create_admins(self):
+        reader = self.make('reader', 'MENTOR')
+        reader.user_permissions.add(view_team_permission())
+        for caller in (self.as_user(self.mentor), self.as_user(User.objects.get(pk=reader.pk))):
+            refused = caller.post(TEAM_URL, self.create_payload(role='ADMIN'), format='json')
+            self.assertEqual(refused.status_code, status.HTTP_403_FORBIDDEN)
         self.assertFalse(User.objects.filter(username='new.mentor').exists())
-        created = self.as_user(self.root).post(TEAM_URL, self.create_payload(role='admin'), format='json')
-        self.assertEqual(created.status_code, status.HTTP_201_CREATED)
-        account = User.objects.get(username='new.mentor')
-        self.assertEqual(account.role, 'ADMIN')
-        self.assertFalse(account.is_staff or account.is_superuser)
 
 
 class TeamUpdateTests(TeamTestCase):
@@ -466,17 +478,24 @@ class TeamUpdateTests(TeamTestCase):
         self.mentor.refresh_from_db()
         self.assertEqual(self.mentor.role, 'MENTOR')
 
-    def test_only_superusers_promote_demote_or_edit_admins(self):
+    def test_an_admin_promotes_staff_to_admin_but_not_demote_or_edit_admins(self):
+        promoted = self.client.patch(member_url(self.mentor), {'role': 'ADMIN'}, format='json')
+        self.assertEqual(promoted.status_code, status.HTTP_200_OK)
+        self.mentor.refresh_from_db()
+        self.assertEqual(self.mentor.role, 'ADMIN')
+        self.assertFalse(self.mentor.is_staff or self.mentor.is_superuser)
+        row = ActivityLog.objects.get(action='user.role_change')
+        self.assertEqual(row.changes, {'role': {'old': 'MENTOR', 'new': 'ADMIN'}})
+        # An existing admin is still beyond a plain admin's reach, the one just promoted included.
         for account, body in (
-            (self.mentor, {'role': 'ADMIN'}),
             (self.other_admin, {'role': 'MENTOR'}),
             (self.other_admin, {'full_name': 'Renamed'}),
+            (self.mentor, {'role': 'TUTOR'}),
         ):
             with self.subTest(account=account.username, body=body):
                 response = self.client.patch(member_url(account), body, format='json')
                 self.assert_refused(response, status.HTTP_403_FORBIDDEN, 'SUPERUSER_REQUIRED')
         root = self.as_user(self.root)
-        self.assertEqual(root.patch(member_url(self.mentor), {'role': 'ADMIN'}, format='json').status_code, 200)
         self.assertEqual(root.patch(member_url(self.other_admin), {'role': 'MENTOR'}, format='json').status_code, 200)
 
     def test_the_last_active_admin_is_kept(self):
