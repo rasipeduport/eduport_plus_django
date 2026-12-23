@@ -49,7 +49,7 @@ def current_quote(actor, lead, request=None, optional=False):
         if optional:
             return None
         raise refusal('QUOTE_REQUIRED', 'Choose a plan and issue a quote first.')
-    if quote.created_by_id != actor.pk and not has_app_permission(actor, quotes.MANAGE_QUOTES, request):
+    if not quotes.may_act_on(actor, quote.created_by, lead, request):
         raise refusal('PLAN_OWNER_CHANGED', 'An administrator must review the previous owner’s quote.', 409)
     if quote.currency != 'AED':
         raise refusal('AED_REQUIRED', 'This workflow accepts AED quotes only.')
@@ -325,7 +325,7 @@ def preview_collection(actor, enquiry_id, data, request=None):
     if sale.kind == SaleKind.TOKEN and not paid['token']:
         raise refusal('TOKEN_UNPAID', 'Confirm the token payment before collecting reservation tuition.')
     mode = data['collection_mode']
-    if quote.created_by_id != actor.pk and not has_app_permission(actor, quotes.MANAGE_QUOTES, request):
+    if not quotes.may_act_on(actor, quote.created_by, lead, request):
         raise refusal('PLAN_OWNER_CHANGED', 'An administrator must review the previous owner’s quote.', 409)
     if purchase and purchase.collection_mode != mode:
         raise refusal('COLLECTION_MODE_LOCKED', 'Use the collection mode already pinned to this purchase.', 409)
@@ -404,7 +404,7 @@ def sale_data(actor, enquiry_id, request=None):
         quote = purchase.quote
     if quote and quote.currency != 'AED':
         raise refusal('AED_REQUIRED', 'This workflow accepts AED quotes only.')
-    if quote and quote.created_by_id != actor.pk and not has_app_permission(actor, quotes.MANAGE_QUOTES, request):
+    if quote and not quotes.may_act_on(actor, quote.created_by, lead, request):
         raise refusal('PLAN_OWNER_CHANGED', 'An administrator must review the previous owner’s quote.', 409)
     paid = received(sale) if sale else {'amount': ZERO, 'classes': ZERO, 'token': ZERO}
     amount = purchase.amount if purchase else whole(quote.payable_amount) if quote and quote.status == 'ISSUED' else None
