@@ -212,7 +212,7 @@ function BookingActions({ booking, actions, className }) {
   return (
     <div className={cn('flex flex-wrap items-center justify-end gap-2', className)}>
       {onOpenCommunication ? (
-        <Button variant="ghost" size="sm" onClick={() => onOpenCommunication(booking)} aria-label={`Communication for the ${what}`}>
+        <Button variant="outline" size="sm" onClick={() => onOpenCommunication(booking)} aria-label={`Communication for the ${what}`}>
           Communication
         </Button>
       ) : null}
@@ -344,8 +344,8 @@ function BookingCard({ booking, actions, showStudentTime }) {
       <BookingActions
         booking={booking}
         actions={actions}
-        // On a phone the actions share the card's width, Communication drawn as a button like the rest.
-        className="mt-auto flex-wrap justify-start max-md:[&>*]:flex-auto max-md:[&>[data-variant=ghost]]:border max-md:[&>[data-variant=ghost]]:shadow-xs"
+        // On a phone the actions share the card's width.
+        className="mt-auto flex-wrap justify-start max-md:[&>*]:flex-auto"
       />
     </article>
   );
