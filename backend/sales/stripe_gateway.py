@@ -264,9 +264,9 @@ def expire_checkout(actor, payment_id, request=None):
     payment = Payment.objects.select_related('sale').filter(pk=payment_id).first()
     if payment is None or not payment.sale.enquiry_id:
         raise refusal('NOT_FOUND', 'No such payment.', 404)
-    accessible_lead(actor, payment.sale.enquiry_id, request, lock=True)
-    from accounts.authz import has_app_permission
-    if payment.recorded_by_id != actor.pk and not has_app_permission(actor, 'accounts.manage_sales_quotes', request):
+    lead = accessible_lead(actor, payment.sale.enquiry_id, request, lock=True)
+    from .quotes import may_act_on
+    if not may_act_on(actor, payment.recorded_by, lead, request):
         raise refusal('PLAN_OWNER_CHANGED', 'An administrator must review the previous owner’s payment link.', 409)
     payment = Payment.objects.select_for_update().select_related('sale').get(pk=payment.pk)
     return expire_locked(actor, payment, request)

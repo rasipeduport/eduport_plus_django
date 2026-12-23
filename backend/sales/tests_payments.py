@@ -317,6 +317,40 @@ class InitialPaymentTests(QuoteTestCase, APITestCase):
         self.assertEqual(self.client.get(f'/api/students/{student.pk}/profile/').status_code, 200)
         self.assertEqual(self.client.get(self.url()).status_code, 403)
 
+    def admin_sold_lead(self):
+        """An enquiry of the BDE's whose plan an administrator chose and whose New Sale the administrator started."""
+        self.counter += 1
+        self.lead = lead_of(self.bde, f'Admin Sold {self.counter}', f'508900{self.counter:03d}')
+        quotes.create_quote(self.admin, {'collection_mode': 'PARTIAL', 'syllabus': self.bridge.pk, 'revision': 1,
+                                         'plan_type': 'BRIDGE_COURSE', 'lead': self.lead.pk})
+        admin = APIClient(); admin.force_authenticate(self.admin)
+        self.assertEqual(admin.post(self.url(), {'kind': 'NEW'}, format='json').status_code, 201)
+        return admin
+
+    def test_an_administrator_s_sale_is_the_owner_bde_s_to_carry_on(self):
+        # The administrator's quote and sale on the BDE's enquiry: the BDE reads and collects on them as on their own.
+        self.admin_sold_lead()
+        state = self.client.get(self.url())
+        self.assertEqual(state.status_code, 200, state.content)
+        self.assertEqual(state.json()['totals']['purchased_classes'], '10')
+        response = self.collect()
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(Student.objects.get().total_class_quota, D(6))
+        # The administrator's own payment link and receipt are the BDE's too; another BDE still sees nothing.
+        admin = self.admin_sold_lead()
+        gateway, _ = self.stripe_transport()
+        with mock.patch('sales.stripe_gateway.client', return_value=gateway):
+            response = admin.post(self.url('payments/'), self.payload(method='STRIPE'), format='multipart')
+            self.assertEqual(response.status_code, 201, response.content)
+            link = Payment.objects.get(sale__enquiry=self.lead)
+            self.assertEqual(self.client.post(f'/api/sales/payments/{link.pk}/expire/').status_code, 200)
+        link.refresh_from_db(); self.assertEqual(link.status, 'EXPIRED')
+        result = admin.post(self.url('payments/'), self.payload(), format='multipart').json()
+        self.assertEqual(self.client.get(result['payment']['proof_url']).status_code, 200)
+        other = APIClient(); other.force_authenticate(self.other_bde)
+        self.assertEqual(other.get(self.url()).status_code, 404)
+        self.assertEqual(other.get(result['payment']['proof_url']).status_code, 404)
+
     def test_sheet_sync_cannot_overwrite_paid_quota(self):
         self.start(); self.collect()
         student = Student.objects.get()

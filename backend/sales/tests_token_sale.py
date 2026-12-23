@@ -151,14 +151,19 @@ class TokenSaleWorkflowTests(QuoteTestCase, APITestCase):
         self.assertEqual(response.status_code, 201, response.content)
         sale = Sale.objects.get()
         self.assertEqual((sale.original_bde, sale.created_by, sale.original_quote.created_by), (self.bde, self.admin, self.admin))
-        # The BDE cannot collect against the administrator's quote: their reminder says an administrator reviews it.
+        # The administrator's reservation is the BDE's to carry on: no review flagged, its sale and plan theirs to read,
+        # and its tuition plan theirs to choose again.
         [item] = self.reminders()
-        self.assertEqual((item.reservation['admin_review'], item.reservation['admin_review_reason']), (True, 'PLAN_OWNER'))
-        self.assertEqual(self.client.get(self.url()).json()['error'], 'PLAN_OWNER_CHANGED')
-        # Cancelled, the administrator's quote still blocks the BDE's Sales & Payment: still flagged.
-        quotes.cancel_quote(self.admin, sale.original_quote_id, 'Chosen again by the BDE.')
-        self.assertEqual(self.client.get(self.url()).json()['error'], 'PLAN_OWNER_CHANGED')
-        self.assertEqual(self.reminders()[0].reservation['admin_review_reason'], 'PLAN_OWNER')
+        self.assertEqual((item.reservation['admin_review'], item.reservation['admin_review_reason']), (False, None))
+        self.assertEqual(self.client.get(self.url()).status_code, 200)
+        self.assertEqual(self.client.get(f'/api/sales/enquiries/{self.lead.pk}/plan/').status_code, 200)
+        response = self.token_sale(replaces=str(sale.original_quote_id))
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(quotes.latest_quote(self.lead).created_by, self.bde)
+        self.assertEqual(self.reminders()[0].reservation['admin_review'], False)
+        # Cancelled, the administrator's quote does not block the BDE's Sales & Payment either.
+        quotes.cancel_quote(self.admin, quotes.latest_quote(self.lead).pk, 'Chosen again.')
+        self.assertEqual(self.client.get(self.url()).status_code, 200)
         # An enquiry nobody owns has no BDE to attribute the sale to.
         self.lead = lead_of(self.bde, 'Unowned', '509448001')
         Lead.objects.filter(pk=self.lead.pk).update(owner_bde=None, owner_assigned_at=None)
