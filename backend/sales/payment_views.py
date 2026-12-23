@@ -6,7 +6,6 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from accounts.authz import has_app_permission
 from core.permissions import HasAppPermission
 from . import payments, quotes, token_sales
 from .payment_models import COLLECTION_METHOD_CHOICES, CollectionMode, Payment, PaymentMethod, Sale, SaleKind
@@ -179,8 +178,8 @@ class PaymentProofView(APIView):
         if payment is None or not payment.proof:
             return Response({'error': 'NOT_FOUND'}, status=404)
         try:
-            payments.accessible_lead(request.user, payment.sale.enquiry_id, request)
-            if payment.recorded_by_id != request.user.pk and not has_app_permission(request.user, 'accounts.manage_sales_quotes', request):
+            lead = payments.accessible_lead(request.user, payment.sale.enquiry_id, request)
+            if not quotes.may_act_on(request.user, payment.recorded_by, lead, request):
                 return Response({'error': 'NOT_FOUND'}, status=404)
             handle = payment.proof.open('rb')
         except SalesError as exc:

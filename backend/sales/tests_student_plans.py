@@ -168,6 +168,32 @@ class StudentPlanTests(QuoteTestCase, APITestCase):
         self.client.force_authenticate(None)
         self.assertEqual(self.client.get(self.url).status_code, 403)
 
+    def test_an_administrator_s_quote_is_the_owner_bde_s_plan_too(self):
+        # Chosen by an administrator on the BDE's enquiry: the BDE sees it, its PDF and its history, and may replace it.
+        self.client.force_authenticate(self.admin)
+        first = self.create().json()
+        self.client.force_authenticate(self.bde)
+        plan = self.client.get(self.url)
+        self.assertEqual(plan.status_code, 200, plan.content)
+        self.assertEqual((plan.json()['current']['id'], [row['id'] for row in plan.json()['history']]), (first['id'], [first['id']]))
+        for suffix in ('', 'pdf/'):
+            self.assertEqual(self.client.get(f'{QUOTES}{first["id"]}/{suffix}').status_code, 200)
+        self.assertEqual([row['id'] for row in self.client.get(QUOTES).json()['results']], [first['id']])
+        replaced = self.create(replaces=first['id'])
+        self.assertEqual(replaced.status_code, 201, replaced.content)
+        # Another BDE sees none of it; reassigned, the administrator's quotes follow the enquiry to its new owner.
+        self.client.force_authenticate(self.other_bde)
+        self.assertEqual(self.client.get(f'{QUOTES}{first["id"]}/').status_code, 404)
+        self.assertEqual(self.client.get(QUOTES).json()['results'], [])
+        Lead.objects.filter(pk=self.lead.pk).update(owner_bde=self.other_bde)
+        self.client.force_authenticate(self.bde)
+        self.assertEqual(self.client.get(f'{QUOTES}{first["id"]}/').status_code, 404)
+        self.client.force_authenticate(self.other_bde)
+        self.assertEqual(self.client.get(f'{QUOTES}{first["id"]}/').status_code, 200)
+        # The BDE's own replacement is still a previous owner's: the new owner waits for an administrator.
+        response = self.client.get(self.url)
+        self.assertEqual((response.status_code, response.json()['error']), (409, 'PLAN_OWNER_CHANGED'))
+
     def test_reassignment_revokes_old_owner_access_and_requires_admin_review(self):
         first = self.create().json()
         Lead.objects.filter(pk=self.lead.pk).update(owner_bde=self.other_bde)

@@ -7,7 +7,8 @@ confirmation, a payment link, the payment, Sales Punching).
     issue            saves a snapshot as the next quote, its number taken under a table lock
     create_quote     quote_snapshot, issue and the activity log: the API's way in
     cancel_quote     an administrator withdraws an issued quote
-    visible_quotes   the quotes a caller may see: their own, or every one with manage_sales_quotes
+    visible_quotes   the quotes a caller may see: their own and an administrator's on their enquiries, or every one with manage_sales_quotes
+    may_act_on       whether a caller may act on a quote or payment link another issued
     quote_data, quote_row       a quote as the API answers it
     quote_pdf_parts             what its PDF draws -- its own figures, never priced again
 
@@ -29,6 +30,7 @@ from django.db.models import OuterRef, Q, Subquery
 from django.utils import timezone, formats
 
 from accounts.authz import has_app_permission
+from accounts.models import RoleChoices
 from activity.utils import log_activity
 from bookings.models import Lead
 
@@ -190,7 +192,7 @@ def create_quote(actor, data, request=None, reserving=False):
     previous = latest_quote(lead) if lead else None
     if lead and lead.plan_changes_locked_at:
         raise SalesError('PLAN_LOCKED', 'This enquiry is locked against plan changes. Contact an administrator.')
-    if previous and previous.status == QuoteStatus.ISSUED and previous.created_by_id != actor.pk and not has_app_permission(actor, MANAGE_QUOTES, request):
+    if previous and previous.status == QuoteStatus.ISSUED and not may_act_on(actor, previous.created_by, lead, request):
         raise SalesError('PLAN_OWNER_CHANGED', 'An earlier owner issued this enquiry’s current quote. Ask an administrator to cancel it before choosing a replacement.')
     expected = str(data.get('replaces') or '')
     if expected != (str(previous.pk) if previous else ''):
@@ -257,14 +259,39 @@ def cancel_quote(actor, quote_id, reason, request=None):
     return quote
 
 
+def issued_by_admin(user):
+    """Whether ``user`` issues as an administrator (or a superuser): on an enquiry's behalf, so its owner BDE carries it on."""
+    return user is not None and (user.is_superuser or user.role == RoleChoices.ADMIN)
+
+
+ADMIN_ISSUED = Q(created_by__is_superuser=True) | Q(created_by__role=RoleChoices.ADMIN)
+
+
+def may_act_on(actor, author, lead, request=None):
+    """
+    Whether ``actor`` may see or act on what ``author`` issued for ``lead`` -- a quote, a payment link:
+    an administrator on any; anyone on their own; and the BDE who owns ``lead`` now on an administrator's,
+    who works on the enquiry's behalf. A previous owner BDE's still waits for an administrator's review.
+    """
+    if has_app_permission(actor, MANAGE_QUOTES, request):
+        return True
+    if author is not None and author.pk == actor.pk:
+        return True
+    return lead is not None and lead.owner_bde_id == actor.pk and issued_by_admin(author)
+
+
 def visible_quotes(user, request=None):
-    """The quotes ``user`` may see: every one with manage_sales_quotes, else only their own."""
+    """
+    The quotes ``user`` may see: every one with manage_sales_quotes; else their own -- standalone, or on an
+    enquiry they own -- and an administrator's on an enquiry they own (may_act_on).
+    """
     quotes = Quote.objects.select_related('created_by', 'cancelled_by', 'lead', 'revision', 'pricing_version').annotate(
         latest_for_lead=Subquery(Quote.objects.filter(lead_id=OuterRef('lead_id')).order_by('-number').values('pk')[:1]),
     )
     if has_app_permission(user, MANAGE_QUOTES, request):
         return quotes
-    return quotes.filter(Q(lead__isnull=True) | Q(lead__owner_bde=user), created_by=user)
+    own = Q(created_by=user) & (Q(lead__isnull=True) | Q(lead__owner_bde=user))
+    return quotes.filter(own | (Q(lead__owner_bde=user) & ADMIN_ISSUED))
 
 
 def latest_quote(lead):
