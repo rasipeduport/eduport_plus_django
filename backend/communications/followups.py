@@ -179,11 +179,11 @@ def _token_reservations(user, now, enquiry=None):
     # tuition verified (sales.payments.succeed): no reminder jobs or duplicate records, and nothing clears
     # or hides it before. Due three days before the balance deadline, overdue after it, and still listed.
     # It stays with the enquiry's current BDE, flagged for an administrator when the enquiry was reassigned
-    # or its plan issued by someone else: only an administrator collects against another's quote
-    # (sales.payments.current_quote).
+    # or its plan issued by another BDE: an administrator's quote is the BDE's to collect against too
+    # (sales.quotes.may_act_on).
     from sales.payment_models import Purchase, Sale
     from sales.payments import deadline_state, received, reservation_deadline, token_state
-    from sales.quotes import _collection_amount, latest_quote
+    from sales.quotes import _collection_amount, issued_by_admin, latest_quote
     from sales.pricing import plain
     reservations = Sale.objects.filter(kind='TOKEN', student__isnull=True, enquiry__owner_bde=user).select_related('enquiry')
     if enquiry:
@@ -200,7 +200,8 @@ def _token_reservations(user, now, enquiry=None):
         # The quote Sales & Payment checks (sales.payments.sale_data): the pinned one, else the latest, even cancelled.
         owner_quote = purchase.quote if purchase else quote
         review = ('REASSIGNED' if sale.original_bde_id != user.pk
-                  else 'PLAN_OWNER' if owner_quote is not None and owner_quote.created_by_id != user.pk else None)
+                  else 'PLAN_OWNER' if owner_quote is not None and owner_quote.created_by_id != user.pk
+                  and not issued_by_admin(owner_quote.created_by) else None)
         deadline = reservation_deadline(sale)
         due = datetime.combine(deadline - timedelta(days=3), time(hour=9), tzinfo=BOOKING_TIMEZONE)
         items.append(Item(FollowUpType.TOKEN_TUITION, sale.pk, sale.enquiry, due,

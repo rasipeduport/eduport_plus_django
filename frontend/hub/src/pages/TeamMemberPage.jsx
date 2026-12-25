@@ -223,7 +223,6 @@ export default function TeamMemberPage({ user }) {
             <MemberDetailsForm
               key={shown.id}
               member={shown}
-              viewer={user}
               catalogue={catalogue}
               restriction={restriction}
               onSaved={handleSaved}

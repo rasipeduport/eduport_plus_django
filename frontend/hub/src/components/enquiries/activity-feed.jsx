@@ -46,7 +46,7 @@ export function ActivityFeed({ rows, inEnquiry = false, from = null }) {
           <h2 className="text-muted-foreground text-xs font-medium tracking-wide uppercase">{day.label}</h2>
           <ol className="bg-card divide-y rounded-xl border">
             {day.rows.map((row) => (
-              <li key={row.id} className="flex items-start gap-3 px-4 py-3">
+              <li key={row.id} className="relative flex items-start gap-3 px-4 py-3 bde:max-md:px-3">
                 <span
                   aria-hidden="true"
                   className={cn(
@@ -68,7 +68,8 @@ export function ActivityFeed({ rows, inEnquiry = false, from = null }) {
                       <Link
                         to={enquiryBookingPath(row.enquiry.id, row.booking.id)}
                         state={from ? { from } : undefined}
-                        className="text-link font-medium hover:underline"
+                        // On a BDE’s phone or tablet the whole row opens it.
+                        className="text-link font-medium hover:underline bde:max-lg:after:absolute bde:max-lg:after:inset-0"
                       >
                         {row.enquiry.student_name}
                       </Link>

@@ -227,7 +227,7 @@ export function RecordPaymentDialog({ tutor, outstanding, open, onOpenChange, on
               />
               <button
                 type="button"
-                className="text-link self-start text-xs underline-offset-4 hover:underline"
+                className="text-link justify-self-start text-left text-xs underline-offset-4 hover:underline"
                 onClick={() => setForm((value) => ({ ...value, amount: owed.toFixed(2).replace(/\.00$/, '') }))}
               >
                 Pay the full outstanding balance ({formatInr(owed)})

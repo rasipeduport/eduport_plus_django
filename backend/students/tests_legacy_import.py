@@ -24,6 +24,7 @@ from activity.models import ActivityLog
 from invitations.models import Invitation
 from sales import additional_hours
 from sales.account_models import Guardian, StudentAccount, StudentGuardian
+from sales.allocation_models import AdditionalHoursAllocation
 from sales.credit_models import PaymentClassCredit
 from sales.models import Quote
 from sales.payment_models import Payment, Purchase, Sale, StripeCustomer
@@ -200,7 +201,7 @@ class LegacyImportTests(QuoteTestCase, APITestCase):
         staff('rahina2', 'MENTOR', 'Rahina')  # A second mentor of that name: ambiguous.
         records = [
             {**COHORT[0], 'country': 'Atlantis'},
-            {**COHORT[1], 'mobile': '971500000051'},
+            {**COHORT[1], 'mobile': '441234567051'},
             {**COHORT[2], 'paid_classes': '43.25', 'tutor': 'Nobody'},
             {**COHORT[3], 'joined_date': (timezone.localdate() + timedelta(days=1)).isoformat(), 'notes': 'x'},
             {**COHORT[3]},
@@ -209,7 +210,8 @@ class LegacyImportTests(QuoteTestCase, APITestCase):
             run(records, self.admin)
         text = '\n'.join(refused.exception.problems)
         for expected in ('EDP00016: country "Atlantis" is not one this import knows',
-                         'EDP00051: mobile must start with the country code +968',
+                         'EDP00051: mobile must start with the country code +968, or with the code of another country this '
+                         'import knows (+91, +965, +966, +968, +971, +973, +974).',
                          'EDP00077: paid_classes must be zero or more, in whole or half hours',
                          'EDP00077: no active tutor is named "Nobody"',
                          'Record 4: unknown fields notes', 'EDP00101: joined_date is in the future',
@@ -226,6 +228,80 @@ class LegacyImportTests(QuoteTestCase, APITestCase):
         self.assertIn('EDP00016: mobile must be text', refused.exception.problems[0])
         self.command([{**COHORT[0], 'mobile': 971500000016}], '--apply')  # A whole number is fine.
         self.assertEqual(self.student('EDP00016').mobile_number, '+971500000016')
+
+    def test_a_mobile_of_another_known_country_is_accepted_and_one_of_no_known_country_is_not(self):
+        # A parent's number from another Gulf country: the student's country still decides the zone.
+        self.command([{**COHORT[1], 'mobile': '971500000051'}], '--apply')
+        student = self.student('EDP00051')
+        self.assertEqual((student.mobile_number, student.country, student.timezone), ('+971500000051', 'Oman', 'Asia/Muscat'))
+        with self.assertRaises(ImportRefused) as refused:
+            run([{**COHORT[2], 'mobile': '441234567890'}], self.admin)
+        self.assertEqual(refused.exception.problems, [
+            'EDP00077: mobile must start with the country code +973, or with the code of another country this import knows '
+            '(+91, +965, +966, +968, +971, +973, +974).'])
+
+    def test_a_student_without_a_named_tutor_or_mentor_is_created_unassigned(self):
+        bare = {key: value for key, value in COHORT[2].items() if key not in ('tutor', 'mentor')}
+        records = [{**COHORT[0], 'tutor': None},                       # mentor only
+                   {**COHORT[1], 'mentor': ''},                        # tutor only (a blank name is no name)
+                   bare,                                               # neither key at all
+                   {**COHORT[3], 'tutor': '  ', 'mentor': None}]       # blanks
+        out = self.command(records, '--apply')
+        self.assertIn('4 student(s) created, 0 already imported.', out)
+        self.assertIn('mentor Rahina, tutor unassigned', out)
+        self.assertIn('mentor unassigned, tutor Abhiram', out)
+        self.assertIn('mentor unassigned, tutor unassigned', out)
+        self.assertEqual([(self.student(code).mentor, self.student(code).tutor) for code in ('EDP00016', 'EDP00051', 'EDP00077', 'EDP00101')],
+                         [(self.mentor, None), (None, self.tutors['Abhiram']), (None, None), (None, None)])
+        # Only what was named is recorded: the reassign entries follow the assignment, and none is invented.
+        actions = lambda code: sorted(ActivityLog.objects.filter(entity_id=str(self.student(code).pk)).values_list('action', flat=True))
+        self.assertEqual(actions('EDP00016'), ['student.opening_balance_recorded', 'student.reassign_mentor'])
+        self.assertEqual(actions('EDP00051'), ['student.opening_balance_recorded', 'student.reassign_tutor'])
+        self.assertEqual(actions('EDP00077'), ['student.opening_balance_recorded'])
+        # A name that matches no account is still a mistake, never "none"; so is something that is not a name.
+        with self.assertRaises(ImportRefused) as refused:
+            run([{**COHORT[0], 'student_code': 'EDP00017', 'tutor': 'Nobody'}, {**COHORT[1], 'student_code': 'EDP00018', 'mentor': 5}],
+                self.admin)
+        self.assertEqual(refused.exception.problems, ['EDP00017: no active tutor is named "Nobody".',
+                                                      'EDP00018: mentor must be a name, or left out to leave it unassigned.'])
+
+    def test_a_status_other_than_pending_is_the_administrators_own_status_change(self):
+        from students.lifecycle import change_status
+        inactive = 'Imported from verified One-on-One legacy student data. Original status: In Active.'
+        expired = 'Imported from verified One-on-One legacy student data. Original status: Expired.'
+        records = [{**COHORT[0], 'status': 'Inactive', 'status_reason': inactive}, {**COHORT[1], 'status': 'EXPIRED', 'status_reason': expired},
+                   {**COHORT[2], 'status': 'PENDING'}, COHORT[3]]
+        out = self.command(records, '--apply')
+        self.assertIn('| status INACTIVE', out)
+        self.assertIn('| status EXPIRED', out)
+        got = {code: self.student(code) for code in ('EDP00016', 'EDP00051', 'EDP00077', 'EDP00101')}
+        self.assertEqual([(s.status, s.status_note, s.restore_status) for s in got.values()],
+                         [('INACTIVE', inactive, 'PENDING'), ('EXPIRED', expired, 'PENDING'), ('PENDING', None, None), ('PENDING', None, None)])
+        entry = ActivityLog.objects.get(entity_id=str(got['EDP00016'].pk), action='student.update_status')
+        self.assertEqual((entry.changes['status'], entry.changes['reason'], entry.context['action'], entry.actor_id),
+                         ({'old': 'pending', 'new': 'inactive'}, {'new': inactive}, 'inactivate', self.admin.pk))
+        self.assertEqual(ActivityLog.objects.filter(entity_id=str(got['EDP00077'].pk), action='student.update_status').count(), 0)
+        # Nothing else moved with the status: the opening balance, the quota and the assignment are as for any import.
+        self.assertEqual((got['EDP00051'].total_class_quota, got['EDP00051'].opening_balance.attended_hours, got['EDP00051'].tutor),
+                         (D(40), D(37), self.tutors['Abhiram']))
+        # A repeated run recognises the students whatever their status is now, and a restore brings Pending back.
+        self.assertIn('0 student(s) created, 4 already imported.', self.command(records, '--apply'))
+        self.assertEqual(change_status(got['EDP00051'].pk, 'restore', 'Back', 'EXPIRED', self.admin).status, 'PENDING')
+        self.assertIn('0 student(s) created, 4 already imported.', self.command(records, '--apply'))
+
+    def test_a_status_needs_its_reason_and_nothing_else(self):
+        reason = 'Imported from verified One-on-One legacy student data. Original status: Expired.'
+        with self.assertRaises(ImportRefused) as refused:
+            run([{**COHORT[0], 'status': 'ACTIVATED', 'status_reason': reason},
+                 {**COHORT[1], 'status': 'EXPIRED'},
+                 {**COHORT[2], 'status': 'INACTIVE', 'status_reason': 'x' * 501},
+                 {**COHORT[3], 'status_reason': reason}], self.admin)
+        self.assertEqual(refused.exception.problems, [
+            'EDP00016: status must be one of PENDING, INACTIVE, EXPIRED (or left out for Pending).',
+            'EDP00051: status_reason is required for an Expired student.',
+            'EDP00077: status_reason is longer than 500 characters.',
+            'EDP00101: status_reason is only for an Inactive or Expired student.'])
+        self.assertEqual(Student.objects.count(), 0)
 
     def test_every_tutors_schedule_is_locked_before_any_student_is_created(self):
         import sessions.services as session_services
@@ -258,6 +334,103 @@ class LegacyImportTests(QuoteTestCase, APITestCase):
             run(changed, self.admin, apply=True)
         self.assertIn('EDP00016: a student with this ID already exists with other figures', refused.exception.problems[0])
         self.assertEqual(self.student('EDP00016').total_class_quota, D(72))
+
+    # --- hours attended beyond those paid, and attended hours given as a fraction ---------------
+
+    def test_a_student_who_attended_more_than_was_paid_is_imported_owing_those_hours_and_nothing_is_charged(self):
+        over = {**COHORT[1], 'attended_classes': 45, 'attended_beyond_paid_hours': 5, 'status': 'EXPIRED',
+                'status_reason': 'Imported from verified One-on-One legacy student data. Original status: Expired.'}
+        before = self.counts()
+        out = self.command([COHORT[0], over], '--apply')
+        self.assertIn('2 student(s) created, 0 already imported.', out)
+        self.assertIn('paid 40.0 h, attended 45.0 h, available -5.0 h | mentor Rahina, tutor Abhiram | status EXPIRED | '
+                      'attended beyond paid 5.0 h', out)
+        after = self.counts()
+        added = {name: after[name] - before[name] for name in after}
+        # Nothing is charged, credited or added for the extra hours: no quote, sale, payment, credit or additional hours.
+        self.assertEqual({name: added[name] for name in ('Quote', 'Sale', 'Purchase', 'Payment', 'PaymentClassCredit')},
+                         dict.fromkeys(('Quote', 'Sale', 'Purchase', 'Payment', 'PaymentClassCredit'), 0))
+        self.assertEqual(AdditionalHoursAllocation.objects.count(), 0)
+        student = self.student('EDP00051')
+        opening = student.opening_balance
+        self.assertEqual((student.total_class_quota, opening.paid_hours, opening.attended_hours, student.status),
+                         (D(40), D(40), D(45), 'EXPIRED'))
+        self.assertEqual(opening.details, {'attended_beyond_paid_hours': '5.0'})
+        entry = ActivityLog.objects.get(action='student.opening_balance_recorded', entity_id=str(student.pk))
+        self.assertEqual((entry.context['paid_hours'], entry.context['attended_hours'], entry.context['available_hours'],
+                          entry.context['attended_beyond_paid_hours']), ('40.0', '45.0', '-5.0', '5.0'))
+        self.assertNotIn('attended_beyond_paid_hours', self.student('EDP00016').opening_balance.details)
+        # The Hub shows the hours owed; the quota still reconciles, with nothing added for them.
+        stats = self.as_user(self.mentor).get(f'/api/students/{student.pk}/profile/').json()['stats']['quota']
+        self.assertEqual((D(str(stats['purchased'])), stats['used_hours'], stats['remaining_hours']), (D(40), 45.0, -5.0))
+        self.assertTrue(additional_hours.reconciliation(student)['reconciles'])
+        # A repeated run finds both imported as they are.
+        again = self.counts()
+        self.assertIn('0 student(s) created, 2 already imported.', self.command([COHORT[0], over], '--apply'))
+        self.assertEqual(self.counts(), again)
+
+    def test_hours_attended_beyond_those_paid_are_stated_exactly_or_the_student_is_refused(self):
+        over = {**COHORT[1], 'attended_classes': 45}  # 40 paid.
+        cases = [
+            (over, 'EDP00051: attended_classes (45.0) is more than paid_classes (40.0). To import the hours attended beyond '
+                   'those paid, state them as attended_beyond_paid_hours: 5.0.'),
+            ({**over, 'attended_beyond_paid_hours': 4},
+             'EDP00051: attended_beyond_paid_hours (4.0) must be attended_classes minus paid_classes (5.0).'),
+            ({**over, 'attended_beyond_paid_hours': '5.25'},
+             'EDP00051: attended_beyond_paid_hours must be zero or more, in whole or half hours.'),
+            ({**COHORT[1], 'attended_beyond_paid_hours': 0},
+             'EDP00051: attended_beyond_paid_hours is only for a student who attended more than was paid; attended_classes '
+             '(37.0) is not more than paid_classes (40.0).'),
+            ({**over, 'paid_classes': 45, 'attended_beyond_paid_hours': 0},
+             'EDP00051: attended_beyond_paid_hours is only for a student who attended more than was paid; attended_classes '
+             '(45.0) is not more than paid_classes (45.0).'),
+        ]
+        for record, expected in cases:
+            with self.subTest(expected=expected):
+                with self.assertRaises(ImportRefused) as refused:
+                    run([record], self.admin, apply=True)
+                self.assertEqual(refused.exception.problems, [expected])
+        # A blank cell is no figure at all, as for any optional field.
+        self.assertEqual(len(run([{**COHORT[1], 'attended_beyond_paid_hours': ' '}], self.admin)), 1)
+        self.assertEqual(Student.objects.count(), 0)
+
+    def test_attended_hours_rounded_to_the_nearest_half_hour_keep_the_source_figure_and_no_other_rounding_passes(self):
+        records = [
+            {**COHORT[0], 'attended_classes': '68.5', 'attended_classes_unrounded': '68.4'},
+            # An exact quarter rounds up, here past the paid hours.
+            {**COHORT[1], 'paid_classes': 8, 'attended_classes': '9.5', 'attended_classes_unrounded': '9.25',
+             'attended_beyond_paid_hours': '1.5'},
+        ]
+        out = self.command(records, '--apply')
+        self.assertIn('2 student(s) created, 0 already imported.', out)
+        self.assertIn('available 3.5 h | mentor Rahina, tutor Abhiram | attended 68.4 h in the source, rounded to 68.5 h', out)
+        rounded, both = self.student('EDP00016'), self.student('EDP00051')
+        self.assertEqual((rounded.total_class_quota, rounded.opening_balance.attended_hours, rounded.opening_balance.details),
+                         (D(72), D('68.5'), {'attended_classes_unrounded': '68.4'}))
+        self.assertEqual((both.total_class_quota, both.opening_balance.attended_hours, both.opening_balance.details),
+                         (D(8), D('9.5'), {'attended_beyond_paid_hours': '1.5', 'attended_classes_unrounded': '9.25'}))
+        self.assertIn('0 student(s) created, 2 already imported.', self.command(records, '--apply'))
+        # Any other rounding (down, or truncated), an unneeded source figure, or no source figure for a fraction: refused.
+        cases = [
+            ({**COHORT[2], 'attended_classes': '12', 'attended_classes_unrounded': '12.5714'},
+             'EDP00077: attended_classes (12.0) must be attended_classes_unrounded (12.5714) rounded to the nearest half hour: 12.5.'),
+            ({**COHORT[2], 'attended_classes': '9', 'attended_classes_unrounded': '9.25'},
+             'EDP00077: attended_classes (9.0) must be attended_classes_unrounded (9.25) rounded to the nearest half hour: 9.5.'),
+            ({**COHORT[2], 'attended_classes': '12.5', 'attended_classes_unrounded': '12.5'},
+             'EDP00077: attended_classes_unrounded is only for attended hours that are not whole or half hours; give whole and '
+             'half hours as attended_classes alone.'),
+            ({**COHORT[2], 'attended_classes': '0', 'attended_classes_unrounded': '-0.2'},
+             'EDP00077: attended_classes_unrounded must be zero or more.'),
+            ({**COHORT[2], 'attended_classes': '12.5', 'attended_classes_unrounded': 'about 12'},
+             'EDP00077: attended_classes_unrounded must be a number of class hours.'),
+            ({**COHORT[2], 'attended_classes': '12.57'}, 'EDP00077: attended_classes must be zero or more, in whole or half hours.'),
+        ]
+        for record, expected in cases:
+            with self.subTest(expected=expected):
+                with self.assertRaises(ImportRefused) as refused:
+                    run([record], self.admin, apply=True)
+                self.assertEqual(refused.exception.problems, [expected])
+        self.assertEqual(Student.objects.count(), 2)
 
     def test_the_opening_balance_is_history(self):
         self.command(COHORT[:1], '--apply')

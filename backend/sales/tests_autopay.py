@@ -212,6 +212,8 @@ class AutopayTests(QuoteTestCase, APITestCase):
         agreement = AutopayAgreement.objects.get()
         self.assertEqual((agreement.status, agreement.setup_status, agreement.stripe_payment_method_id), ('ACTIVE', 'READY', 'pm_autopay'))
         self.assertEqual(agreement.installments.get(position=0).status, 'PAID')
+        # The consent states what is left in whole AED, as the parent agreed it: never "AED 1234.00".
+        self.assertRegex(agreement.consent_text, r'collect the remaining AED \d+ according to agreement ')
 
     def test_missing_consent_or_wrong_customer_or_unsupported_method_never_marks_ready(self):
         for case in ['consent', 'customer', 'unsupported', 'mode']:

@@ -8,7 +8,7 @@ import api from '@/lib/api';
 import { quotePlanLabel, salesError } from '@/lib/sales';
 import {
   PAYMENT_METHODS, PAYMENT_STATUSES, PAYMENT_TYPES, PURCHASE_KINDS, PURCHASE_STATUSES, paidTwice, studentFinanceUrl, studentPaymentsUrl,
-  studentPurchasesUrl, wholeAed,
+  studentPurchasesUrl, exactAed, wholeAed,
 } from '@/lib/payments';
 import { cn, formatDate } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
@@ -49,8 +49,10 @@ const dateTime = (value) => formatDate(value, { month: 'short', day: 'numeric', 
  * answered (useRefreshGroup); what was shown stays while it does, and after a
  * failed read, with the error above it.
  */
-export function StudentFinance({ studentId }) {
+export function StudentFinance({ studentId, onQuotaChanged }) {
   const [overview, setOverview] = useState(null);
+  // The class quota this tab last read: when a payment moves it, the profile page that shows it too is told.
+  const quota = useRef(null);
   const [error, setError] = useState(null);
   const [view, setView] = useState({ name: 'finance' });
   const [choosing, setChoosing] = useState(null);
@@ -64,11 +66,19 @@ export function StudentFinance({ studentId }) {
   useEffect(() => {
     let active = true;
     api.get(studentFinanceUrl(studentId))
-      .then(({ data }) => { if (active) { setOverview(data); setError(null); } })
+      .then(({ data }) => {
+        if (!active) return;
+        setOverview(data);
+        setError(null);
+        const now = data.summary?.class_quota;
+        if (now == null) return;
+        if (quota.current !== null && Number(now) !== quota.current) onQuotaChanged?.();
+        quota.current = Number(now);
+      })
       .catch((err) => { if (active) setError(salesError(err, 'Could not load this student’s finance.')); })
       .finally(() => { if (active) settled('overview', reload); });
     return () => { active = false; };
-  }, [studentId, reload, settled]);
+  }, [studentId, reload, settled, onQuotaChanged]);
 
   const refresh = group.refresh;
   const toFinance = () => { refresh(); setView({ name: 'finance' }); };
@@ -136,9 +146,9 @@ function SummaryCards({ summary }) {
     <SummaryCard icon={CircleCheckIcon} tone="success" label="Paid classes" value={summary.paid_classes}
       hint={notCredited ? `Class quota ${summary.class_quota} · ${summary.classes_not_credited} paid after enrollment, recorded money only` : null} />
     <SummaryCard icon={HourglassIcon} tone="warning" label="Pending classes" value={summary.pending_classes} />
-    <SummaryCard icon={WalletIcon} tone="info" label="Total amount" value={wholeAed(summary.total_amount)}
+    <SummaryCard icon={WalletIcon} tone="info" label="Total amount" value={exactAed(summary.total_amount)}
       hint={Number(summary.refunded_amount) > 0 ? `${wholeAed(summary.refunded_amount)} refunded, tracked separately` : null} />
-    <SummaryCard icon={BanknoteIcon} tone="success" label="Paid amount" value={wholeAed(summary.paid_amount)} />
+    <SummaryCard icon={BanknoteIcon} tone="success" label="Paid amount" value={exactAed(summary.paid_amount)} />
     <SummaryCard icon={ClockIcon} tone="warning" label="Pending amount" value={wholeAed(summary.pending_amount)}
       hint={Number(summary.autopay_amount) > 0 ? `${wholeAed(summary.autopay_amount)} scheduled on AutoPay` : null} />
   </section>;
@@ -185,8 +195,8 @@ function PurchasesOverview({ overview, onAdd, onOpen }) {
     { key: 'reference', header: 'Reference', cell: (row) => (row.imported ? 'Source sheets' : row.quote_reference ?? '—') },
     { key: 'plan', header: 'Plan / package', className: 'min-w-48 whitespace-normal', cell: (row) => (row.imported ? importedPlan(row) : planOf(row)) },
     { key: 'classes', header: 'Classes', cell: (row) => row.classes ?? '—' },
-    { key: 'total', header: 'Total', cell: (row) => wholeAed(row.imported ? row.amount : row.package_amount) },
-    { key: 'paid', header: 'Paid', cell: (row) => wholeAed(row.imported ? row.amount : row.paid_amount) },
+    { key: 'total', header: 'Total', cell: (row) => (row.imported ? exactAed(row.amount) : wholeAed(row.package_amount)) },
+    { key: 'paid', header: 'Paid', cell: (row) => (row.imported ? exactAed(row.amount) : wholeAed(row.paid_amount)) },
     { key: 'pending', header: 'Pending', cell: (row) => (row.imported ? '—' : wholeAed(row.outstanding_amount)) },
     { key: 'status', header: 'Payment status', cell: (row) => (row.imported ? <ImportedStatus /> : <PurchaseStatus row={row} />) },
     { key: 'actions', header: { srOnly: 'Actions' }, cell: (row) => (row.imported
@@ -201,7 +211,7 @@ function PurchasesOverview({ overview, onAdd, onOpen }) {
       renderCard={(row) => (row.imported ? <article className="flex flex-col gap-2 rounded-lg border border-dashed p-3 text-sm">
         <div className="flex flex-wrap items-start justify-between gap-2"><ImportedType row={row} /><ImportedStatus /></div>
         <p className="font-medium">{importedPlan(row)}</p>
-        <p className="text-muted-foreground">{row.classes} classes · Paid {wholeAed(row.amount)} · Listed in Payment history</p>
+        <p className="text-muted-foreground">{row.classes} classes · Paid {exactAed(row.amount)} · Listed in Payment history</p>
       </article> : <article className="flex flex-col gap-2 rounded-lg border p-3 text-sm">
         <div className="flex flex-wrap items-start justify-between gap-2"><PurchaseType row={row} /><PurchaseStatus row={row} /></div>
         <p className="font-medium">{row.quote_reference ?? '—'} · {planOf(row)}</p>
@@ -266,7 +276,7 @@ function FinancePaymentHistory({ studentId, purchases, imported = null, group })
   const columns = [
     { key: 'date', header: 'Date and time', className: 'whitespace-normal', cell: (row) => <PaidAt row={row} /> },
     { key: 'type', header: 'Payment type', className: 'whitespace-normal', cell: (row) => <span>{PAYMENT_TYPES[row.payment_type] ?? row.payment_type}<span className="text-muted-foreground block text-xs">{row.purchase_reference ?? '—'}{emiOf(row)}</span></span> },
-    { key: 'amount', header: 'Amount', cell: (row) => <span>{wholeAed(row.amount)}<span className="text-muted-foreground block text-xs">{row.purpose === 'TOKEN' ? 'No classes' : `${row.classes} classes`}</span></span> },
+    { key: 'amount', header: 'Amount', cell: (row) => <span>{exactAed(row.amount)}<span className="text-muted-foreground block text-xs">{row.purpose === 'TOKEN' ? 'No classes' : `${row.classes} classes`}</span></span> },
     // Capped so the table still fits a 1440 px window when a row's status reads Refund required.
     { key: 'method', header: 'Method / reference', className: 'whitespace-normal', cell: (row) => <span className="block max-w-30">{row.method_label}
       <span className="text-muted-foreground block truncate text-xs" title={referenceOf(row) || undefined}>{referenceOf(row) || 'No reference'}</span>
@@ -287,7 +297,7 @@ function FinancePaymentHistory({ studentId, purchases, imported = null, group })
     {!data ? <Skeleton className="h-32 w-full" aria-busy="true" />
       : data.results.length ? <ResponsiveList label="Payments" columns={columns} rows={data.results} pending={pending} minTableWidth={640}
         renderCard={(row) => <article className="flex flex-col gap-2 rounded-lg border p-3 text-sm">
-          <div className="flex flex-wrap items-start justify-between gap-2"><strong>{wholeAed(row.amount)}</strong><PaymentStatus row={row} /></div>
+          <div className="flex flex-wrap items-start justify-between gap-2"><strong>{exactAed(row.amount)}</strong><PaymentStatus row={row} /></div>
           <p>{PAYMENT_TYPES[row.payment_type] ?? row.payment_type} · {row.purchase_reference ?? '—'}{emiOf(row)} · {row.method_label}</p>
           <p className="text-muted-foreground"><PaidAt row={row} /></p>
           <p className="text-muted-foreground break-all">{referenceOf(row) || 'No reference'}</p>

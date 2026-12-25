@@ -48,6 +48,8 @@ import { LeadNotes } from '@/components/notes/lead-notes';
 import { EmptyState, Page } from '@/components/page/page';
 import { AccessDeniedState, ErrorState, Notice } from '@/components/page/states';
 import { AdminReportSection } from '@/components/reports/admin-report-section';
+import { EnquiryPlanChoosing } from '@/components/enquiries/workspace/enquiry-plan-choosing';
+import { EnquirySalesPayment } from '@/components/enquiries/workspace/enquiry-sales-payment';
 
 const LISTS = { DEMO: 'Demo Bookings', DIAGNOSTIC: 'Diagnostic Bookings' };
 
@@ -110,6 +112,9 @@ export default function BookingWorkspacePage({ user, type }) {
   const canAssign = can(user, PERMISSIONS.assignBookingTutor);
   const canViewCommunication = can(user, PERMISSIONS.viewAllCommunications);
   const canViewLead = can(user, PERMISSIONS.viewAllLeads);
+  // The enquiry's Plan Choosing and Sales & Payment, as the BDE has them: the API gives an administrator every enquiry.
+  const canChoosePlan = canViewLead && can(user, PERMISSIONS.viewSalesCatalogue) && can(user, PERMISSIONS.createSalesQuotes);
+  const canManageSales = canViewLead && can(user, PERMISSIONS.manageInitialSales);
   const back = location.state?.from ?? { to: bookingsPagePath(type), label: LISTS[type] };
 
   const [booking, setBooking] = useState(null);
@@ -214,6 +219,8 @@ export default function BookingWorkspacePage({ user, type }) {
     { key: 'bookings', label: 'Bookings' },
     ...(canViewCommunication ? [{ key: 'communication', label: 'Communication' }] : []),
     { key: 'feedback', label: 'Tutor Feedback' },
+    ...(canChoosePlan ? [{ key: 'plan-choosing', label: 'Plan Choosing' }] : []),
+    ...(canManageSales ? [{ key: 'sales', label: 'Sales & Payment' }] : []),
     ...(canViewLead ? [{ key: 'notes', label: 'Notes' }] : []),
     { key: 'history', label: 'History' },
   ];
@@ -374,6 +381,30 @@ export default function BookingWorkspacePage({ user, type }) {
               />
             )}
           </TabsContent>
+
+          {canChoosePlan ? (
+            <TabsContent value="plan-choosing">
+              {shownLead ? (
+                <EnquiryPlanChoosing key={shownLead.id} enquiry={shownLead} user={user} />
+              ) : leadFailure ? (
+                <ErrorState message={leadFailure.message} onRetry={reload} />
+              ) : (
+                <Skeleton className="h-56 rounded-xl" />
+              )}
+            </TabsContent>
+          ) : null}
+
+          {canManageSales ? (
+            <TabsContent value="sales">
+              {shownLead ? (
+                <EnquirySalesPayment key={shownLead.id} enquiryId={shownLead.id} enquiry={shownLead} user={user} onChanged={reload} />
+              ) : leadFailure ? (
+                <ErrorState message={leadFailure.message} onRetry={reload} />
+              ) : (
+                <Skeleton className="h-56 rounded-xl" />
+              )}
+            </TabsContent>
+          ) : null}
 
           {canViewLead ? (
             <TabsContent value="notes">

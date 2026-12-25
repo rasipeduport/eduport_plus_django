@@ -2,18 +2,27 @@
 
     manage.py import_legacy_students <file.json> --actor <admin> \\
         --enrollment-sheet <enrollment.csv> --recurring-sheet <recurring.csv>        # check: rehearse, roll back
+    manage.py import_legacy_students ... --corrections <corrections.json> ...         # with approved fixes to the sheets
     manage.py import_legacy_students ... --apply                                      # create
     manage.py import_legacy_students <file.json> --actor <admin> --without-payment-history [--apply]
 
 The file is a JSON list (or {"students": [...]}) of objects with exactly these
 fields: student_code, full_name, mobile, grade, country, curriculum,
-joined_date (YYYY-MM-DD), tutor and mentor (username or full name),
-paid_classes and attended_classes (class hours, whole or half). Keep it and the
-sheets outside Git: they hold real names and phone numbers.
+joined_date (YYYY-MM-DD), paid_classes and attended_classes (class hours, whole
+or half), and optionally tutor and mentor (username or full name; left out or
+null, the student is created without one), and status (PENDING, the default,
+INACTIVE or EXPIRED) with its status_reason. A student who attended more than
+was paid also states attended_beyond_paid_hours, exactly attended minus paid:
+both figures are imported as they are and nothing is charged for the extra
+hours (they are added later as Additional Hours). Attended hours rounded to the
+nearest half hour carry the source's figure in attended_classes_unrounded.
+Keep it and the sheets outside Git: they hold real names and phone numbers.
 
 With both sheets, every payment they record for a student's EDP ID is imported
 as it happened (students.legacy_history) and credits its own classes; their
-classes must add up to paid_classes. Only with --without-payment-history is
+classes must add up to paid_classes. A --corrections file (students.legacy_history.
+load_corrections) holds the fixes approved for those sheets: a cell read as
+another value, a row left out, two look-alike rows kept as two payments. Only with --without-payment-history is
 paid_classes kept as an opening balance with no payment history instead. That
 choice is final for the student (a later run cannot add the payments without
 counting the classes twice), so it is never made by leaving the sheets out.
@@ -25,7 +34,7 @@ printed: staff retrieve them through the Hub's Learn invitation workflow.
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
 
-from students.legacy_history import ENROLLMENT, RECURRING, SHEET_NAMES, HistoryRefused, read_sheet
+from students.legacy_history import ENROLLMENT, RECURRING, SHEET_NAMES, HistoryRefused, load_corrections, read_sheet
 from students.legacy_import import ImportRefused, load, run
 
 
@@ -42,6 +51,7 @@ class Command(BaseCommand):
         parser.add_argument('--actor', required=True, help='Username of the administrator recording the import.')
         parser.add_argument('--enrollment-sheet', help='The enrollment sheet, as CSV: tokens and first payments.')
         parser.add_argument('--recurring-sheet', help='The recurring sales sheet, as CSV: balance, EMI and renewal payments.')
+        parser.add_argument('--corrections', help='Approved fixes to the two sheets (JSON, pinned to their SHA-256), kept outside Git.')
         parser.add_argument('--without-payment-history', action='store_true',
                             help='Keep paid_classes as an opening balance with no payments. Final for each student created.')
         parser.add_argument('--apply', action='store_true', help='Create the students. Without it, nothing is written.')
@@ -57,9 +67,12 @@ class Command(BaseCommand):
         if not any(named) and not options['without_payment_history']:
             raise CommandError('Give both --enrollment-sheet and --recurring-sheet to import the payment history, or '
                                '--without-payment-history to keep paid_classes as an opening balance with no payments.')
+        if options['corrections'] and not all(named):
+            raise CommandError('--corrections fixes the sheets: give both --enrollment-sheet and --recurring-sheet with it.')
         try:
             sheets = [read_sheet(given[0], ENROLLMENT), read_sheet(given[1], RECURRING)] if all(named) else None
-            rows = run(load(options['path']), actor, apply=options['apply'], sheets=sheets)
+            corrections = load_corrections(options['corrections']) if options['corrections'] else None
+            rows = run(load(options['path']), actor, apply=options['apply'], sheets=sheets, corrections=corrections)
         except (ImportRefused, HistoryRefused) as refused:
             for problem in refused.problems:
                 self.stderr.write(f'  - {problem}')
@@ -84,7 +97,11 @@ class Command(BaseCommand):
             f'{item["status"]:<16} {row.code} {row.full_name} | {row.grade}, {row.curriculum} | {row.country} '
             f'({row.timezone}) {row.mobile} | joined {row.joined.isoformat()} | paid {row.paid} h, attended '
             f'{row.attended} h, available {row.available} h | mentor '
-            f'{row.mentor.full_name or row.mentor.username}, tutor {row.tutor.full_name or row.tutor.username}'
+            f'{(row.mentor.full_name or row.mentor.username) if row.mentor else "unassigned"}, tutor '
+            f'{(row.tutor.full_name or row.tutor.username) if row.tutor else "unassigned"}'
+            + (f' | status {row.status}' if row.status != 'PENDING' else '')
+            + (f' | attended beyond paid {row.beyond_paid} h' if row.beyond_paid is not None else '')
+            + (f' | attended {row.unrounded} h in the source, rounded to {row.attended} h' if row.unrounded is not None else '')
             + (f' | account {item["account"]}' if item['account'] else ''))
         history = row.history
         if history is None:

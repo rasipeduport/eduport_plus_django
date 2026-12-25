@@ -43,7 +43,7 @@ export function Teaching({ booking }) {
 /** A link-like button inside a line of a booking's status. */
 function InlineLink({ onClick, label, children }) {
   return (
-    <Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={onClick} aria-label={label}>
+    <Button variant="link" size="sm" className="h-auto p-0 text-xs bde:max-lg:min-h-10" onClick={onClick} aria-label={label}>
       {children}
     </Button>
   );
@@ -212,7 +212,7 @@ function BookingActions({ booking, actions, className }) {
   return (
     <div className={cn('flex flex-wrap items-center justify-end gap-2', className)}>
       {onOpenCommunication ? (
-        <Button variant="ghost" size="sm" onClick={() => onOpenCommunication(booking)} aria-label={`Communication for the ${what}`}>
+        <Button variant="outline" size="sm" onClick={() => onOpenCommunication(booking)} aria-label={`Communication for the ${what}`}>
           Communication
         </Button>
       ) : null}
@@ -312,7 +312,7 @@ function columnsFor(actions, showStudentTime) {
 /** One booking as a card, where the table would not fit: the same facts and actions. */
 function BookingCard({ booking, actions, showStudentTime }) {
   return (
-    <article className="bg-card flex h-full flex-col gap-3 rounded-xl border p-4">
+    <article className="bg-card flex h-full flex-col gap-3 rounded-xl border p-4 max-md:p-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <p className="font-medium">{slotLabel(booking)}</p>
@@ -341,7 +341,12 @@ function BookingCard({ booking, actions, showStudentTime }) {
           <Teaching booking={booking} />
         </div>
       </div>
-      <BookingActions booking={booking} actions={actions} className="mt-auto flex-wrap justify-start" />
+      <BookingActions
+        booking={booking}
+        actions={actions}
+        // On a phone the actions share the card's width.
+        className="mt-auto flex-wrap justify-start max-md:[&>*]:flex-auto"
+      />
     </article>
   );
 }
@@ -387,7 +392,13 @@ export function EnquiryBookings({
   };
   const showStudentTime = showsStudentTime(bookings, (booking) => booking.starts_at, (booking) => booking.student_timezone);
   return (
-    <Panel icon={CalendarDaysIcon} title="Bookings" subtitle="Demo classes and diagnostic tests, in Indian time (IST)">
+    <Panel
+      icon={CalendarDaysIcon}
+      title="Bookings"
+      subtitle="Demo classes and diagnostic tests, in Indian time (IST)"
+      // A phone gives the booking cards the page's whole width.
+      className="max-md:gap-3 max-md:border-0 max-md:bg-transparent max-md:py-0 max-md:shadow-none max-md:[&>[data-slot]]:px-0"
+    >
       {bookings.length === 0 ? (
         <PanelEmpty
           icon={CalendarOffIcon}

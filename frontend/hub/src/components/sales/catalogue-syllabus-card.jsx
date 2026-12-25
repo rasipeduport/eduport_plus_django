@@ -56,7 +56,7 @@ export function CatalogueSyllabusCard({ syllabus, enquiry, pending, onSelect }) 
       <div className="flex min-w-0 flex-col gap-4 border-t pt-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between @[60rem]:shrink-0 @[60rem]:flex-nowrap @[60rem]:gap-6 @[60rem]:border-t-0 @[60rem]:pt-0">
         <div className="min-w-0 @[60rem]:border-l @[60rem]:pl-5">
           <p className="text-muted-foreground mb-2 text-xs font-medium">Syllabus PDF</p>
-          <SyllabusActions key={`${syllabus.id}:${syllabus.revision}`} syllabus={syllabus} enquiry={enquiry} compact />
+          <SyllabusActions key={`${syllabus.id}:${syllabus.revision}`} syllabus={syllabus} enquiry={enquiry} compact tiles />
         </div>
         <Button className="w-full sm:w-auto" onClick={() => onSelect(syllabus)} disabled={pending} aria-label={`Select ${syllabus.title}`}>
           Select Syllabus <ArrowRightIcon />

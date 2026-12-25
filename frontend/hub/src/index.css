@@ -8,6 +8,10 @@
    tokens below and turns on any `refresh:` style a shared component carries.
    Keyed on <html> so dialogs, sheets and menus portalled to <body> follow it. */
 @custom-variant refresh (&:is([data-design='refresh'] *));
+/* The BDE Hub's own phone and tablet layouts: the layout marks
+   <html data-workspace="bde"> while a BDE is signed in (layout/SidebarLayout),
+   so a shared component's `bde:` styles change nothing for any other role. */
+@custom-variant bde (&:is([data-workspace='bde'] *));
 
 @theme inline {
     --radius-sm: calc(var(--radius) - 4px);
@@ -291,4 +295,54 @@
 
 .animate-fadeIn {
     animation: fadeIn 0.15s ease-out;
+}
+
+/* ---------------------------------------------------------------------------
+ * The BDE Hub below the desktop breakpoint (lg, 1024px): controls big enough
+ * for a finger. Keyed on <html data-workspace="bde"> (layout/SidebarLayout), so
+ * no other role changes, and dialogs, sheets and menus portalled to <body>
+ * follow it. Unlayered, so it wins over the sizes the shared kit sets. Calendar
+ * days keep their size: seven of them share a phone's width.
+ * ------------------------------------------------------------------------ */
+@media (width < 64rem) {
+    /* A Button says its variant and size even where a menu or popover renames its data-slot. */
+    :root[data-workspace='bde']
+        :is(
+            [data-variant][data-size]:not([data-variant='link'], [data-day]),
+            [data-slot='sidebar-trigger'],
+            [data-slot='select-trigger'],
+            [data-slot='input'],
+            [data-slot='tabs-trigger'],
+            [data-slot='select-item'],
+            [data-slot='dropdown-menu-item'],
+            select
+        ) {
+        min-height: 2.75rem;
+    }
+    :root[data-workspace='bde']
+        :is([data-variant][data-size^='icon']:not([data-day]), [data-slot='sidebar-trigger']) {
+        min-width: 2.75rem;
+    }
+    /* The tablet's icon rail: taller items, at the rail's own width. */
+    :root[data-workspace='bde'] [data-collapsible='icon'] [data-slot='sidebar-menu-button'] {
+        min-height: 2.5rem;
+    }
+    :root[data-workspace='bde'] [data-mobile='true'] :is([data-slot='sidebar-menu-button'], [data-slot='sidebar-menu-sub-button']) {
+        min-height: 2.75rem;
+    }
+    /* A breadcrumb keeps its line, with the room around it tappable too. */
+    :root[data-workspace='bde'] [data-slot='breadcrumb-link'] {
+        position: relative;
+    }
+    :root[data-workspace='bde'] [data-slot='breadcrumb-link']::after {
+        content: '';
+        position: absolute;
+        inset: -0.75rem -0.25rem;
+    }
+    /* A dialog's and a sheet's close cross keeps its size, with room around it to tap. */
+    :root[data-workspace='bde'] :is([data-slot='dialog-close'].absolute, [data-slot='sheet-content'] > button.absolute)::after {
+        content: '';
+        position: absolute;
+        inset: -0.875rem;
+    }
 }

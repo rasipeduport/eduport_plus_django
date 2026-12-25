@@ -121,7 +121,7 @@ export default function TeamPage({ user }) {
       {content}
 
       {canManage ? (
-        <CreateMemberDialog viewer={user} open={createOpen} onOpenChange={setCreateOpen} onCreated={handleChanged} />
+        <CreateMemberDialog open={createOpen} onOpenChange={setCreateOpen} onCreated={handleChanged} />
       ) : null}
     </Page>
   );

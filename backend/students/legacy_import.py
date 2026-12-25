@@ -3,7 +3,8 @@
 Each student becomes an ordinary payment-managed student: a Learn login and its
 invitation (invitations.credentials, as enrollment issues them), the Student
 (quota_source PAYMENTS), a StudentAccount for Finance (no enquiry, no guardian),
-and the mentor and tutor set through the Hub's reassign endpoint. What happened
+and the mentor and tutor set through the Hub's reassign endpoint (each only when the record names one: an
+unnamed mentor or tutor stays unassigned, for an administrator to choose). What happened
 before is one StudentOpeningBalance row, with the hours already attended: they
 count as used (sessions.services.calculate_credits_used), so the student can
 book paid minus attended. No quote, purchase, Stripe or session record is created.
@@ -21,6 +22,18 @@ The paid hours come one of two ways, never both:
 - Without the sheets, the opening balance holds the paid hours (no payment record
   stands behind them) and the payment history stays empty.
 
+A student is Pending, as every new student is, unless the record says ``status`` INACTIVE or EXPIRED with its
+``status_reason``: then the administrator's own status change (students.lifecycle) follows, with its activity
+entry. Nothing else about the student changes with its status.
+
+A student who attended more hours than were paid is imported with both figures as they are -- the paid quota
+stays what the payments credited, the attended hours count as used, and the remaining quota shows the hours
+still owed -- only when the record also states ``attended_beyond_paid_hours``, exactly attended minus paid: a
+misread figure is refused, never taken for an overdraft. Nothing is charged, credited or added for those hours
+here; an administrator adds the hours to charge later, as Additional Hours (sales.additional_hours). Attended
+hours the source gives as a fraction come rounded to the nearest half hour (an exact quarter rounded up), with
+the source's figure in ``attended_classes_unrounded``: the rounding is checked and both figures are kept.
+
 The whole file is checked before anything is written, and written in one
 transaction: one problem anywhere and nothing is created. Without ``apply`` the
 same writes are rehearsed and rolled back. A student already imported with the
@@ -29,9 +42,9 @@ nothing twice; one imported differently is refused, never topped up.
 """
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
 from django.contrib.auth import get_user_model
@@ -41,7 +54,10 @@ from django.utils import timezone
 SOURCE = 'LEGACY_PREFILL'
 CODE_RE = re.compile(r'^EDP[0-9]{5}$')
 FIELDS = ('student_code', 'full_name', 'mobile', 'grade', 'country', 'curriculum', 'joined_date',
-          'tutor', 'mentor', 'paid_classes', 'attended_classes')
+          'tutor', 'mentor', 'paid_classes', 'attended_classes', 'status', 'status_reason',
+          'attended_beyond_paid_hours', 'attended_classes_unrounded')
+# The statuses a record may ask for, and the administrator's action (students.lifecycle) that leads there from Pending.
+STATUS_ACTIONS = {'PENDING': None, 'INACTIVE': 'inactivate', 'EXPIRED': 'expire'}
 HALF = Decimal('0.5')
 ZERO = Decimal('0')
 # Dashboards bucket sign-ups by Indian date; midday keeps the joined date the same in every zone the Hub is read in.
@@ -59,6 +75,8 @@ COUNTRIES = {
     'kuwait': ('Kuwait', '+965', 'Asia/Kuwait'),
     'saudi arabia': ('Saudi Arabia', '+966', 'Asia/Riyadh'),
 }
+# Every dial code above; none is the start of another, so a number belongs to at most one of them.
+DIAL_CODES = sorted({row[1] for row in COUNTRIES.values()})
 
 
 class ImportRefused(Exception):
@@ -89,6 +107,14 @@ class Row:
     attended: Decimal
     # The payments the sheets record for this student (students.legacy_history.StudentHistory), if read.
     history: object = None
+    status: str = 'PENDING'
+    status_reason: str = ''
+    # What the import noticed about the record itself (flags, as students.legacy_history.flag): kept with the history.
+    notes: list = field(default_factory=list)
+    # Hours attended beyond those paid, as the record states them (attended - paid), when there are any.
+    beyond_paid: Decimal = None
+    # The attended hours as the source gave them, when they were rounded to the nearest half hour for the import.
+    unrounded: Decimal = None
 
     @property
     def available(self):
@@ -98,6 +124,12 @@ class Row:
     def opening_paid(self):
         """The paid hours no payment record stands behind: all of them, unless the payments are imported."""
         return ZERO if self.history else self.paid
+
+    def stated(self):
+        """What the record stated beside its figures, as kept with the opening balance: hours attended beyond those
+        paid, and the attended hours before they were rounded to the nearest half hour."""
+        return {**({'attended_beyond_paid_hours': str(self.beyond_paid)} if self.beyond_paid is not None else {}),
+                **({'attended_classes_unrounded': str(self.unrounded)} if self.unrounded is not None else {})}
 
 
 def load(path):
@@ -139,10 +171,84 @@ def _hours(record, key, problems, label):
     return value.quantize(Decimal('0.1'))
 
 
+def _given(record, key):
+    value = record.get(key)
+    return value is not None and not (isinstance(value, str) and not value.strip())
+
+
+def nearest_half_hour(value):
+    """``value`` rounded to the nearest half hour; an exact quarter (9.25, 9.75) rounds up."""
+    return ((value / HALF).quantize(Decimal('1'), rounding=ROUND_HALF_UP) * HALF).quantize(Decimal('0.1'))
+
+
+def _unrounded(record, attended, problems, label):
+    """
+    The attended hours as the source gave them, when ``attended_classes`` is that figure rounded to the nearest
+    half hour: checked to be exactly that rounding, so no other rounding (or truncation) passes for it.
+    """
+    if not _given(record, 'attended_classes_unrounded'):
+        return None
+    raw = record['attended_classes_unrounded']
+    try:
+        if isinstance(raw, bool):
+            raise InvalidOperation
+        value = Decimal(str(raw).strip())
+        if not value.is_finite():
+            raise InvalidOperation
+    except (InvalidOperation, ValueError):
+        problems.append(f'{label}: attended_classes_unrounded must be a number of class hours.')
+        return None
+    if value < 0 or value >= Decimal('100000000'):
+        problems.append(f'{label}: attended_classes_unrounded must be zero or more.')
+        return None
+    if value % HALF == 0:
+        problems.append(f'{label}: attended_classes_unrounded is only for attended hours that are not whole or half '
+                        'hours; give whole and half hours as attended_classes alone.')
+        return None
+    rounded = nearest_half_hour(value)
+    if attended is not None and attended != rounded:
+        problems.append(f'{label}: attended_classes ({attended}) must be attended_classes_unrounded ({value}) rounded '
+                        f'to the nearest half hour: {rounded}.')
+        return None
+    return value
+
+
+def _beyond_paid(record, paid, attended, problems, label):
+    """
+    The hours attended beyond those paid, when there are any: the record must state them as
+    ``attended_beyond_paid_hours``, exactly attended minus paid, or the student is refused.
+    """
+    given = _given(record, 'attended_beyond_paid_hours')
+    if paid is None or attended is None:
+        return None
+    over = attended - paid
+    if over <= 0:
+        if given:
+            problems.append(f'{label}: attended_beyond_paid_hours is only for a student who attended more than was '
+                            f'paid; attended_classes ({attended}) is not more than paid_classes ({paid}).')
+        return None
+    if not given:
+        problems.append(f'{label}: attended_classes ({attended}) is more than paid_classes ({paid}). To import the hours '
+                        f'attended beyond those paid, state them as attended_beyond_paid_hours: {over}.')
+        return None
+    value = _hours(record, 'attended_beyond_paid_hours', problems, label)
+    if value is not None and value != over:
+        problems.append(f'{label}: attended_beyond_paid_hours ({value}) must be attended_classes minus paid_classes '
+                        f'({over}).')
+        return None
+    return value
+
+
 def _staff(name, role, problems, label):
-    """The one active ``role`` account named ``name``: its username, else its full name (both case-insensitive)."""
-    if not isinstance(name, str) or not name.strip():
-        problems.append(f'{label}: {role.lower()} is required.')
+    """
+    The one active ``role`` account named ``name``: its username, else its full name (both case-insensitive).
+    None when no name is given: the student is left without one, for an administrator to assign. A name that
+    matches no account, or several, is still a problem: a misspelt name is never taken for "none".
+    """
+    if name is None or (isinstance(name, str) and not name.strip()):
+        return None
+    if not isinstance(name, str):
+        problems.append(f'{label}: {role.lower()} must be a name, or left out to leave it unassigned.')
         return None
     name = ' '.join(name.split())
     active = get_user_model().objects.filter(role=role, is_active=True, deactivated_at__isnull=True)
@@ -154,21 +260,49 @@ def _staff(name, role, problems, label):
 
 
 def _mobile(raw, dial, problems, label):
+    """
+    (the mobile as stored, the dial code it starts with). The student's country code first; a parent's number from
+    another country this import knows (a family working abroad) is accepted too, and the caller flags it.
+    """
     from bookings.leads import InvalidLeadDetails, normalize_phone
     # Text or a whole number only: a float (971500000016.0) would gain a digit when its ".0" is stripped.
     if isinstance(raw, bool) or not isinstance(raw, (str, int)):
         problems.append(f'{label}: mobile must be text, such as "{dial[1:]}500000000".')
-        return ''
+        return '', dial
     digits = re.sub(r'[^0-9]', '', str(raw))
-    prefix = dial[1:]
-    if not digits.startswith(prefix):
-        problems.append(f'{label}: mobile must start with the country code {dial}.')
-        return ''
+    home = dial
+    if not digits.startswith(home[1:]):
+        dial = next((code for code in DIAL_CODES if digits.startswith(code[1:])), None)
+        if dial is None:
+            problems.append(f'{label}: mobile must start with the country code {home}, or with the code of another '
+                            f'country this import knows ({", ".join(DIAL_CODES)}).')
+            return '', home
     try:
-        return normalize_phone(dial, digits[len(prefix):])[2]
+        return normalize_phone(dial, digits[len(dial) - 1:])[2], dial
     except InvalidLeadDetails as exc:
         problems.append(f'{label}: mobile: {exc.message}')
-        return ''
+        return '', dial
+
+
+def _status(record, problems, label):
+    """
+    (status, reason) as the record asks: Pending unless it says INACTIVE or EXPIRED, and then with the reason the
+    status change is recorded with (students.lifecycle), as every administrator's status change needs one.
+    """
+    from .lifecycle import REASON_MAX_LENGTH
+    raw = record.get('status')
+    status = 'PENDING' if raw is None or (isinstance(raw, str) and not raw.strip()) else (
+        ' '.join(raw.split()).upper() if isinstance(raw, str) else '')
+    reason = ' '.join(record['status_reason'].split()) if isinstance(record.get('status_reason'), str) else ''
+    if status not in STATUS_ACTIONS:
+        problems.append(f'{label}: status must be one of {", ".join(STATUS_ACTIONS)} (or left out for Pending).')
+    elif status == 'PENDING' and (reason or record.get('status_reason') not in (None, '')):
+        problems.append(f'{label}: status_reason is only for an Inactive or Expired student.')
+    elif status != 'PENDING' and not reason:
+        problems.append(f'{label}: status_reason is required for an {status.title()} student.')
+    elif len(reason) > REASON_MAX_LENGTH:
+        problems.append(f'{label}: status_reason is longer than {REASON_MAX_LENGTH} characters.')
+    return status, reason
 
 
 def parse(record, index, problems):
@@ -194,7 +328,13 @@ def parse(record, index, problems):
     if country is None:
         problems.append(f'{label}: country "{record.get("country")}" is not one this import knows '
                         f'({", ".join(sorted({row[0] for row in COUNTRIES.values()}))}).')
-    mobile = _mobile(record.get('mobile'), country[1], problems, label) if country else ''
+    mobile, dial, notes = '', None, []
+    if country:
+        mobile, dial = _mobile(record.get('mobile'), country[1], problems, label)
+    if mobile and dial != country[1]:
+        from .legacy_history import flag
+        notes.append(flag('MOBILE_COUNTRY_DIFFERS', f'The mobile number {mobile} starts with {dial}; the student\'s country is '
+                                                    f'{country[0]} ({country[1]}). It was imported as given.'))
     try:
         joined = date.fromisoformat(str(record.get('joined_date') or ''))
         if joined > timezone.localdate():
@@ -204,14 +344,25 @@ def parse(record, index, problems):
         problems.append(f'{label}: joined_date must be a date (YYYY-MM-DD).')
     paid = _hours(record, 'paid_classes', problems, label)
     attended = _hours(record, 'attended_classes', problems, label)
-    if paid is not None and attended is not None and attended > paid:
-        problems.append(f'{label}: attended_classes ({attended}) is more than paid_classes ({paid}).')
+    unrounded = _unrounded(record, attended, problems, label)
+    beyond = _beyond_paid(record, paid, attended, problems, label)
+    if unrounded is not None or beyond is not None:
+        from .legacy_history import flag
+        if unrounded is not None:
+            notes.append(flag('ATTENDED_ROUNDED', f'The source gives {unrounded} hours attended; imported as {attended}, '
+                                                  'rounded to the nearest half hour.'))
+        if beyond is not None:
+            notes.append(flag('ATTENDED_MORE_THAN_PAID', f'{attended} hours attended, {paid} paid: {beyond} hours attended '
+                                                         'beyond the paid quota. Nothing is charged or added for them '
+                                                         'here; add the hours to charge as Additional Hours.'))
     tutor = _staff(record.get('tutor'), 'TUTOR', problems, label)
     mentor = _staff(record.get('mentor'), 'MENTOR', problems, label)
+    status, status_reason = _status(record, problems, label)
     if len(problems) > before or not CODE_RE.match(code):
         return None
     return Row(code=code, full_name=full_name, mobile=mobile, grade=grade, country=country[0], timezone=country[2],
-               curriculum=curriculum, joined=joined, tutor=tutor, mentor=mentor, paid=paid, attended=attended)
+               curriculum=curriculum, joined=joined, tutor=tutor, mentor=mentor, paid=paid, attended=attended,
+               status=status, status_reason=status_reason, notes=notes, beyond_paid=beyond, unrounded=unrounded)
 
 
 def _existing(row, problems):
@@ -259,10 +410,35 @@ def _difference(row, opening, keys, wanted):
     return 'a student with this ID already exists with other figures.'
 
 
-def check(records, actor, sheets=None):
+def _payment_amount_scale():
+    """The decimal places this database keeps for a payment's amount: 0 until sales.0030 is applied, then 2."""
+    from django.db import connection
+    from sales.payment_models import Payment
+    with connection.cursor() as cursor:
+        cursor.execute('SELECT numeric_scale FROM information_schema.columns WHERE table_schema = current_schema() '
+                       'AND table_name = %s AND column_name = %s', [Payment._meta.db_table, 'amount'])
+        found = cursor.fetchone()
+    return found[0] if found and found[0] is not None else 0
+
+
+def _fils_storable(rows, problems):
+    """
+    A payment stated to the fils (AED 892.50) is imported only into a database that keeps it exactly: one without
+    sales.0030 would round it to whole AED, so the file is refused there before anything is written.
+    """
+    with_fils = [(row, payment) for row in rows if row.history
+                 for payment in row.history.payments if payment.amount != payment.amount.to_integral_value()]
+    if with_fils and _payment_amount_scale() < 2:
+        for row, payment in with_fils:
+            problems.append(f'{row.code}: {payment.where} states AED {payment.amount}, to the fils. This database keeps '
+                            'whole AED only until migration sales.0030 is applied, and would round it: apply it first.')
+
+
+def check(records, actor, sheets=None, corrections=None):
     """
     (rows to create, rows already imported) for the whole file, or ImportRefused naming every problem.
-    With ``sheets`` (students.legacy_history.read_sheet, both sheets), each row carries its payment history.
+    With ``sheets`` (students.legacy_history.read_sheet, both sheets), each row carries its payment history, read
+    with the approved ``corrections`` (students.legacy_history.load_corrections) if any.
     """
     from accounts.authz import has_app_permission
     from .legacy_history import HistoryRefused, histories
@@ -276,12 +452,14 @@ def check(records, actor, sheets=None):
     rows = [row for row in rows if row is not None]
     if sheets is not None and rows:
         try:
-            found = histories(rows, sheets)
+            found = histories(rows, sheets, corrections)
         except HistoryRefused as refused:
             # Without every history, whether a student was imported before cannot be told: stop here.
             raise ImportRefused(problems + refused.problems)
         for row in rows:
             row.history = found[row.code]
+            row.history.flags.extend(row.notes)
+        _fils_storable(rows, problems)
     new, done = [], []
     for row in rows:
         (done if _existing(row, problems) else new).append(row)
@@ -291,15 +469,29 @@ def check(records, actor, sheets=None):
 
 
 def _assign(student, row, actor):
-    """Mentor and tutor through the Hub's own reassign endpoint: its checks and its activity entries."""
+    """Mentor and tutor through the Hub's own reassign endpoint: its checks and its activity entries. Only the ones named."""
+    if row.mentor is None and row.tutor is None:
+        return
     from rest_framework.test import APIRequestFactory, force_authenticate
     from .views import StudentReassignView
     request = APIRequestFactory().post('/api/students/reassign/', {
-        'id': str(student.pk), 'mentor': str(row.mentor.pk), 'tutor': str(row.tutor.pk)}, format='json')
+        'id': str(student.pk), 'mentor': str(row.mentor.pk) if row.mentor else None,
+        'tutor': str(row.tutor.pk) if row.tutor else None}, format='json')
     force_authenticate(request, user=actor)
     response = StudentReassignView.as_view()(request)
     if response.status_code != 200 or not response.data.get('success'):
         raise ImportRefused([f'{row.code}: assigning the mentor and tutor failed: {response.data}'])
+
+
+def _set_status(student, row, actor):
+    """Inactive or Expired as the record says: the administrator's own status change, with its reason and its activity entry."""
+    if row.status == 'PENDING':
+        return
+    from .lifecycle import LifecycleRefused, change_status
+    try:
+        change_status(student.pk, STATUS_ACTIONS[row.status], row.status_reason, 'PENDING', actor)
+    except LifecycleRefused as refused:
+        raise ImportRefused([f'{row.code}: setting the status to {row.status.title()} failed: {refused.message}'])
 
 
 def _create(row, actor):
@@ -320,7 +512,7 @@ def _create(row, actor):
     )
     StudentOpeningBalance.objects.create(student=student, paid_hours=row.opening_paid, attended_hours=row.attended,
                                          source=SOURCE, recorded_by=actor,
-                                         details=row.history.details() if row.history else {})
+                                         details={**(row.history.details() if row.history else {}), **row.stated()})
     # Money is already attached (the paid hours), so the identity is locked as after any first payment: a later
     # name fix goes through the audited identity correction, which updates the student and the account together.
     account = StudentAccount.objects.create(reference=next_reference(), student=student, student_name=row.full_name,
@@ -329,10 +521,11 @@ def _create(row, actor):
     log_activity(action='student.opening_balance_recorded', entity_type='student', entity_id=str(student.pk),
                  entity_label=row.full_name, student=student, actor=actor,
                  context={'source': SOURCE, 'paid_hours': str(row.opening_paid), 'attended_hours': str(row.attended),
-                          'available_hours': str(row.available), 'account': account.reference})
+                          'available_hours': str(row.available), 'account': account.reference, **row.stated()})
     if row.history:
         _import_history(student, account, row, actor)
     _assign(student, row, actor)
+    _set_status(student, row, actor)
     return student, account
 
 
@@ -362,6 +555,12 @@ def _import_history(student, account, row, actor):
             sheet_row=item.sheet_row, cells=item.cells, import_key=item.key, original_payment_type=item.original_type,
             payment_role=item.role, evidence_url=item.evidence_url, flags=item.flags, imported_by=actor, imported_at=now)
         class_credits.credit(payment, CreditSource.IMPORTED, student_id=student.pk)
+    # Each amount exactly as its sheet states it, to the fils: a database that rounded one refuses the whole import.
+    stored = dict(Payment.objects.filter(sale=sale).values_list('pk', 'amount'))
+    altered = [item for item in history.payments if stored.get(item.request_id) != item.amount]
+    if altered:
+        raise ImportRefused([f'{row.code}: {item.where} states AED {item.amount}; the database stored AED '
+                             f'{stored.get(item.request_id)}.' for item in altered])
     _remark_notes(student, history, actor)
     quota = Student.objects.values_list('total_class_quota', flat=True).get(pk=student.pk)
     if quota != row.paid:
@@ -395,9 +594,9 @@ def _remark_notes(student, history, actor):
                      changes={'note': {'old': None, 'new': body[:120]}}, context={'source': SOURCE})
 
 
-def run(records, actor, apply=False, sheets=None):
+def run(records, actor, apply=False, sheets=None, corrections=None):
     """Check the file, then create its new students (or rehearse and roll back). Returns the report rows."""
-    new, done = check(records, actor, sheets)
+    new, done = check(records, actor, sheets, corrections)
     report = [{'row': row, 'status': 'ALREADY_IMPORTED', 'account': None} for row in done]
     created = []
     try:
@@ -405,7 +604,7 @@ def run(records, actor, apply=False, sheets=None):
             # Every tutor's scheduling lock first, in one order: each reassignment below then waits on no
             # scheduling lock while holding row locks, the order every class and handover write keeps.
             from sessions.services import lock_tutor_schedule
-            for tutor_id in sorted({str(row.tutor.pk) for row in new}):
+            for tutor_id in sorted({str(row.tutor.pk) for row in new if row.tutor}):
                 lock_tutor_schedule(tutor_id)
             for row in new:
                 _student, account = _create(row, actor)

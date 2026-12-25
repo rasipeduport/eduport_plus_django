@@ -6,7 +6,8 @@ import api from '@/lib/api';
 import { salesError } from '@/lib/sales';
 import { wholeAed } from '@/lib/payments';
 import {
-  allocationStatus, allocationUrl, chapterLabel, dueLabel, hours, OPEN_STATUSES, studentAdditionalHoursUrl, VOID_KINDS,
+  allocationStatus, allocationUrl, chapterLabel, dueLabel, hours, OPEN_STATUSES, planLabel, planName, studentAdditionalHoursUrl,
+  VOID_KINDS,
 } from '@/lib/additional-hours';
 import { formatDate } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
@@ -135,7 +136,7 @@ function AllocationList({ rows, onOpen }) {
   const view = (row) => <Button size="sm" variant="outline" onClick={() => onOpen(row.id)} aria-label={`View ${row.reference}`}><EyeIcon />View</Button>;
   const columns = [
     { key: 'reference', header: 'Reference', cell: (row) => <span>{row.reference}<span className="text-muted-foreground block text-xs">{formatDate(row.created_at)}</span></span> },
-    { key: 'plan', header: 'Plan / chapter', className: 'min-w-44 whitespace-normal', cell: (row) => <span>{row.plan.quote_reference} · {row.plan.syllabus}
+    { key: 'plan', header: 'Plan / chapter', className: 'min-w-44 whitespace-normal', cell: (row) => <span>{planName(row.plan)}
       <span className="text-muted-foreground block text-xs">{chapterLabel(row.chapter)}</span></span> },
     { key: 'hours', header: 'Hours', cell: (row) => <span className={row.hours_status === 'WITHDRAWN' ? 'text-muted-foreground line-through' : ''}>{hours(row.hours)}</span> },
     { key: 'amount', header: 'Amount', cell: (row) => wholeAed(row.amount) },
@@ -148,7 +149,7 @@ function AllocationList({ rows, onOpen }) {
   return <ResponsiveList label="Additional hours" columns={columns} rows={rows} minTableWidth={900}
     renderCard={(row) => <article className="flex flex-col gap-2 rounded-lg border p-3 text-sm">
       <div className="flex flex-wrap items-start justify-between gap-2"><strong>{row.reference} · {hours(row.hours)}</strong><AllocationBadges row={row} /></div>
-      <p>{row.plan.quote_reference} · {row.plan.syllabus} · {chapterLabel(row.chapter)}</p>
+      <p>{planName(row.plan)} · {chapterLabel(row.chapter)}</p>
       <p className="text-muted-foreground">{wholeAed(row.amount)} · paid {wholeAed(row.paid_amount)} · still due {wholeAed(row.outstanding_amount)} · due {dueLabel(row, formatDate)}</p>
       <div>{view(row)}</div>
     </article>} />;
@@ -215,7 +216,7 @@ function AllocationDetail({ allocationId, group, onBack, onChanged }) {
     {notice ? <Notice onDismiss={() => setNotice('')}>{notice}</Notice> : null}
     <div className="grid gap-6 lg:grid-cols-2">
       <Fields>
-        <Field label="Plan">{row.plan.quote_reference} · {row.plan.syllabus} · {row.plan.plan_type_label}</Field>
+        <Field label="Plan">{planLabel(row.plan)}</Field>
         <Field label="Chapter">{chapterLabel(row.chapter)}<span className="text-muted-foreground block text-xs font-normal">For reference: the hours belong to the overall quota.</span></Field>
         <Field label="Hours">{hours(row.hours)}<span className="text-muted-foreground block text-xs font-normal">Quota {hours(row.quota_before)} → {hours(row.quota_after)} when added</span></Field>
         <Field label="Reason">{row.reason}</Field>

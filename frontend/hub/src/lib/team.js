@@ -84,11 +84,6 @@ export function changeRestriction(viewer, member) {
   return null;
 }
 
-/** Roles the viewer may give someone: only a superuser grants Admin. */
-export function assignableRoles(viewer) {
-  return TEAM_ROLES.filter((role) => role.value !== 'ADMIN' || viewer?.is_superuser);
-}
-
 export function isActiveMember(member) {
   return Boolean(member?.is_active && !member?.deactivated_at);
 }

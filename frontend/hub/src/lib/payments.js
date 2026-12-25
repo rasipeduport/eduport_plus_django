@@ -126,6 +126,15 @@ export function failureReason(row) {
   return row.failure_message || code || status.reason || 'Stripe recorded no reason';
 }
 export const wholeAed = (amount) => amount == null ? '—' : `AED ${new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(Number(amount))}`;
+/**
+ * A payment's amount to the fils: an imported payment keeps the fils its source sheet states ("AED 892.50", never
+ * "AED 893"; backend sales.0030). Every whole amount -- every payment collected here -- prints exactly as wholeAed.
+ */
+export const exactAed = (amount) => {
+  const value = Number(amount);
+  if (amount == null || !Number.isFinite(value) || Number.isInteger(value)) return wholeAed(amount);
+  return `AED ${new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)}`;
+};
 export const paymentToday = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
 export function collectionCompatibility(state, kind = state.sale?.kind) {
