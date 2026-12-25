@@ -79,8 +79,17 @@ export function dueLabel(row, formatDate) {
   return row.overdue ? `${due} · overdue ${row.days_overdue} ${row.days_overdue === 1 ? 'day' : 'days'}` : due;
 }
 
+// A prefilled student with no purchase (backend students.legacy_import) has hours added against their imported
+// history instead of a plan: no quote, chapter or rate stands behind it (sales.additional_hours.legacy_history).
+export const IMPORTED_HISTORY = 'HISTORICAL';
+export const isImportedHistory = (plan) => plan?.kind === IMPORTED_HISTORY;
+const HISTORY_LABEL = 'Imported history';
 /** The plan an allocation names, and its chapter for reference. */
-export const planLabel = (plan) => `${plan.quote_reference} · ${plan.syllabus} · ${plan.plan_type_label}`;
+export const planLabel = (plan) => (isImportedHistory(plan) ? HISTORY_LABEL : `${plan.quote_reference} · ${plan.syllabus} · ${plan.plan_type_label}`);
+/** The same, shorter: its quote and syllabus. */
+export const planName = (plan) => (isImportedHistory(plan) ? HISTORY_LABEL : `${plan.quote_reference} · ${plan.syllabus}`);
+/** The same, shortest: its quote. */
+export const planReference = (plan) => (isImportedHistory(plan) ? HISTORY_LABEL : plan.quote_reference);
 export const chapterLabel = (chapter) => (chapter ? `${chapter.position}. ${chapter.name}` : 'Not chapter-specific');
 
 /** A form's key for one request: a repeated submission is recorded once (the API's request_id). */

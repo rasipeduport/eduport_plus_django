@@ -15,7 +15,7 @@ from rest_framework.views import APIView
 
 from core.permissions import ByMethod, HasAppPermission
 from . import additional_hours, additional_hours_stripe
-from .allocation_models import (DIRECT_METHOD_CHOICES, HOUR_STEP, MAX_AMOUNT, MAX_HOURS, NOTES_MAX_LENGTH,
+from .allocation_models import (DIRECT_METHOD_CHOICES, HOUR_STEP, LEGACY_MAX_HOURS, MAX_AMOUNT, MAX_HOURS, NOTES_MAX_LENGTH,
                                 REASON_MAX_LENGTH, REFERENCE_MAX_LENGTH, VoidKind)
 from .services import SalesError
 from .views import _invalid, _paged, _refused
@@ -38,6 +38,25 @@ class AllocationSerializer(serializers.Serializer):
         if value % HOUR_STEP:
             raise serializers.ValidationError('Use whole or half hours.')
         return value
+
+
+class HistoryAllocationSerializer(serializers.Serializer):
+    """Hours for a prefilled student with no purchase, against their imported history: no plan and no chapter."""
+    request_id = serializers.UUIDField()
+    imported_history = serializers.UUIDField()
+    hours = serializers.DecimalField(max_digits=5, decimal_places=1, min_value=HOUR_STEP, max_value=LEGACY_MAX_HOURS)
+    amount = serializers.DecimalField(max_digits=15, decimal_places=0, min_value=1, max_value=MAX_AMOUNT)
+    due_date = serializers.DateField()
+    reason = serializers.CharField(max_length=REASON_MAX_LENGTH)
+    confirm_duplicate = serializers.BooleanField(default=False)
+
+    validate_hours = AllocationSerializer.validate_hours
+
+    def validate(self, attrs):
+        for field in ('purchase', 'chapter'):
+            if self.initial_data.get(field) not in (None, ''):
+                raise serializers.ValidationError({field: 'Hours against the imported history name no plan or chapter.'})
+        return attrs
 
 
 class AllocationChangeSerializer(serializers.Serializer):
@@ -91,7 +110,9 @@ class StudentAdditionalHoursView(APIView):
             return _refused(exc)
 
     def post(self, request, pk):
-        serializer = AllocationSerializer(data=request.data)
+        # Against the imported history (a prefilled student with no purchase), or one of the student's plans.
+        history = request.data.get('imported_history') not in (None, '')
+        serializer = (HistoryAllocationSerializer if history else AllocationSerializer)(data=request.data)
         if not serializer.is_valid():
             return _invalid(serializer, 'Check the additional hours.')
         try:
