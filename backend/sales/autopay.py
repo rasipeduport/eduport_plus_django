@@ -199,7 +199,7 @@ def _prepare_restart(actor, agreement_id, request_id, request=None):
 
 def persist_schedule(payment, snapshot):
     consent = (f'I authorize Eduport Plus to save this card and automatically collect the remaining AED '
-               f'{Decimal(snapshot["package_amount"]) - payment.amount} according to agreement {payment.pk}. '
+               f'{plain(Decimal(snapshot["package_amount"]) - payment.amount)} according to agreement {payment.pk}. '
                f'The initial payment covers {plain(payment.classes)} classes. Future collections follow the agreed schedule.')
     agreement = AutopayAgreement.objects.create(id=payment.pk, purchase=payment.purchase, created_by=payment.recorded_by,
         creator_role=payment.recorded_by.role, source='BDE_INITIAL', billing_timezone=snapshot['billing_timezone'],

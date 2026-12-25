@@ -9,7 +9,9 @@ the hours start.
 These rows are a ledger of their own. The regular plan ledger -- sale,
 purchase, payment, Autopay -- is never written: an allocation only names the
 purchase (and, for reference, the chapter) the hours were given against, and
-its payments never change the quota. Database triggers (sales.0022) keep both
+its payments never change the quota. A student prefilled from earlier records
+(students.legacy_import) who has bought nothing in Eduport Plus has no purchase
+to name: their hours name the student's imported history instead (sales.0029). Database triggers (sales.0022) keep both
 tables append-only: an allocation changes only its amount, due date and its
 one closing (waived, or its hours withdrawn); a payment only by being voided,
 once.
@@ -29,6 +31,9 @@ from .payment_models import PaymentMethod
 # Hours are quota hours (1 plan class = 1 hour of quota), in half hours: the shortest session is half an hour.
 HOUR_STEP = Decimal('0.5')
 MAX_HOURS = Decimal('50')
+# Against a prefilled student's imported history: the hours attended beyond what the history paid for, charged
+# afterwards, can be more than any one plan's top-up (54 hrs and more).
+LEGACY_MAX_HOURS = Decimal('200')
 MAX_AMOUNT = Decimal('1000000')
 REASON_MAX_LENGTH = 1000
 NOTES_MAX_LENGTH = 1000
@@ -49,9 +54,9 @@ class VoidKind(models.TextChoices):
     REVERSED = 'REVERSED', 'Reversed or bounced'
 
 
-def _half_hours(field):
+def _half_hours(field, most=MAX_HOURS):
     step = Value(HOUR_STEP, output_field=models.DecimalField(max_digits=2, decimal_places=1))
-    return Q(**{f'{field}__gt': 0, f'{field}__lte': MAX_HOURS}) & Q(Exact(Mod(F(field), step), 0))
+    return Q(**{f'{field}__gt': 0, f'{field}__lte': most}) & Q(Exact(Mod(F(field), step), 0))
 
 
 class AdditionalHoursAllocation(models.Model):
@@ -62,7 +67,12 @@ class AdditionalHoursAllocation(models.Model):
     request_id = models.UUIDField(unique=True)
     student = models.ForeignKey('students.Student', on_delete=models.PROTECT, related_name='additional_hours')
     # The plan the hours were given against: one of the student's own purchases.
-    purchase = models.ForeignKey('sales.Purchase', on_delete=models.PROTECT, related_name='additional_hours')
+    purchase = models.ForeignKey('sales.Purchase', on_delete=models.PROTECT, null=True, blank=True,
+                                 related_name='additional_hours')
+    # Or, for a prefilled student with no purchase (students.legacy_import), their own imported history (a HISTORICAL
+    # sale): the one or the other, never both.
+    imported_history = models.ForeignKey('sales.Sale', on_delete=models.PROTECT, null=True, blank=True,
+                                         related_name='additional_hours')
     # For reference only: the hours join the student's overall quota, whatever the chapter.
     chapter = models.ForeignKey('sales.SyllabusChapter', on_delete=models.PROTECT, null=True, blank=True,
                                 related_name='additional_hours')
@@ -93,7 +103,14 @@ class AdditionalHoursAllocation(models.Model):
             models.Index(fields=['due_date'], name='sales_additional_hours_due'),
         ]
         constraints = [
-            models.CheckConstraint(condition=_half_hours('hours'), name='sales_additional_hours_half_hours'),
+            models.CheckConstraint(condition=_half_hours('hours', LEGACY_MAX_HOURS), name='sales_additional_hours_half_hours'),
+            # Against a plan, at most MAX_HOURS at a time, as always; more only against an imported history.
+            models.CheckConstraint(condition=Q(purchase__isnull=True) | Q(hours__lte=MAX_HOURS),
+                                   name='sales_additional_hours_plan_hours'),
+            # A plan (and, if any, a chapter of it), or an imported history and no chapter: one origin, always.
+            models.CheckConstraint(condition=Q(purchase__isnull=False, imported_history__isnull=True)
+                                   | Q(purchase__isnull=True, imported_history__isnull=False, chapter__isnull=True),
+                                   name='sales_additional_hours_one_origin'),
             models.CheckConstraint(condition=Q(amount__gt=0, amount__lte=MAX_AMOUNT, currency='AED'),
                                    name='sales_additional_hours_positive_aed'),
             models.CheckConstraint(condition=Q(reason__regex=NOT_BLANK), name='sales_additional_hours_reason'),

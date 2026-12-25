@@ -123,22 +123,32 @@ export default function StudentProfilePage({ user }) {
     [searchParams, setSearchParams]
   );
 
-  const fetchProfile = useCallback(async () => {
-    try {
-      const res = await api.get(`/api/students/${studentId}/profile/`);
-      setProfile(res.data);
-      setError('');
-    } catch (err) {
-      const code = err.response?.status;
-      setError(
-        code === 404
-          ? 'This student does not exist, or is not one of yours.'
-          : err.response?.data?.message || 'Failed to load this student.'
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [studentId]);
+  // The newest profile read: the answer to an older one (another student's, or one a payment has outdated) is dropped.
+  const latestRead = useRef(0);
+
+  // `quiet` reads in the background: no spinner, and a failure leaves the page as it is instead of replacing it with an error.
+  const fetchProfile = useCallback(
+    async (quiet = false) => {
+      const read = ++latestRead.current;
+      try {
+        const res = await api.get(`/api/students/${studentId}/profile/`);
+        if (read !== latestRead.current) return;
+        setProfile(res.data);
+        setError('');
+      } catch (err) {
+        if (quiet || read !== latestRead.current) return;
+        const code = err.response?.status;
+        setError(
+          code === 404
+            ? 'This student does not exist, or is not one of yours.'
+            : err.response?.data?.message || 'Failed to load this student.'
+        );
+      } finally {
+        if (read === latestRead.current) setLoading(false);
+      }
+    },
+    [studentId]
+  );
 
   useEffect(() => {
     setLoading(true);
@@ -185,6 +195,19 @@ export default function StudentProfilePage({ user }) {
     setResources(EMPTY_RESOURCES);
     fetchProfile();
   }, [fetchProfile]);
+
+  // A payment in Finance moves the class quota this page shows on the Overview. Only the profile is read again:
+  // no tab's cached list depends on it.
+  const refreshQuietly = useCallback(() => fetchProfile(true), [fetchProfile]);
+
+  // Finance also tells the page when it sees the quota change, but not what it was never asked to read (a payment
+  // completed elsewhere), so coming back from it reads the profile once more, whatever it saw.
+  const previousTab = useRef(tab);
+  const loaded = Boolean(profile);
+  useEffect(() => {
+    if (loaded && previousTab.current === 'finance' && tab === 'overview') refreshQuietly();
+    previousTab.current = tab;
+  }, [tab, loaded, refreshQuietly]);
 
   const handleHeaderChanged = useCallback(
     (message) => {
@@ -258,7 +281,7 @@ export default function StudentProfilePage({ user }) {
 
           {canFinance ? (
             <TabsContent value="finance">
-              <StudentFinance studentId={studentId} />
+              <StudentFinance studentId={studentId} onQuotaChanged={refreshQuietly} />
             </TabsContent>
           ) : null}
 

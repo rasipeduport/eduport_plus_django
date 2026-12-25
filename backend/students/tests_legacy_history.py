@@ -5,6 +5,7 @@ remarks about free classes, a row with another mobile number, rows added months 
 numbers and screenshot links: the real files stay outside Git.
 """
 import csv
+import hashlib
 import json
 import os
 import tempfile
@@ -31,7 +32,7 @@ from sales.pricing import plain
 from sales.tests_quotes import QuoteTestCase
 from sales import tests_payments as payment_helpers
 from students import tests_legacy_import as base
-from students.legacy_history import ENROLLMENT, RECURRING, HistoryRefused, _profile, histories, read_sheet
+from students.legacy_history import ENROLLMENT, RECURRING, HistoryRefused, _profile, histories, load_corrections, read_sheet
 from students.legacy_import import ImportRefused, run
 from students.models import Student, StudentNote
 
@@ -168,10 +169,24 @@ class LegacyHistoryTests(QuoteTestCase, APITestCase):
                      '--enrollment-sheet', first, '--recurring-sheet', second, *args, stdout=out, stderr=StringIO())
         return out.getvalue()
 
-    def problems(self, enrollment_rows=ENROLLMENT_ROWS, recurring_rows=RECURRING_ROWS, records=COHORT):
+    def problems(self, enrollment_rows=ENROLLMENT_ROWS, recurring_rows=RECURRING_ROWS, records=COHORT, corrections=None):
         with self.assertRaises(ImportRefused) as refused:
-            run(records, self.admin, apply=True, sheets=self.read(enrollment_rows, recurring_rows))
+            run(records, self.admin, apply=True, sheets=self.read(enrollment_rows, recurring_rows), corrections=corrections)
         return '\n'.join(refused.exception.problems)
+
+    def approved(self, enrollment_rows=ENROLLMENT_ROWS, recurring_rows=RECURRING_ROWS, pins=None, **sections):
+        """(the two sheets as paths, an approved-corrections file for them, pinned to their SHA-256 unless ``pins`` says otherwise)."""
+        paths = self.sheets(enrollment_rows, recurring_rows)
+        shas = {os.path.basename(path): hashlib.sha256(open(path, 'rb').read()).hexdigest() for path in paths}
+        handle = tempfile.NamedTemporaryFile('w', suffix='.json', prefix='corrections-', delete=False)
+        json.dump({'sheets': shas if pins is None else pins, **sections}, handle)
+        handle.close()
+        self.addCleanup(os.unlink, handle.name)
+        return paths, handle.name
+
+    def run_with(self, paths, corrections, records=COHORT, apply=True):
+        return run(records, self.admin, apply=apply, sheets=[read_sheet(paths[0], ENROLLMENT), read_sheet(paths[1], RECURRING)],
+                   corrections=load_corrections(corrections) if corrections else None)
 
     # --- the import ---------------------------------------------------------------
 
@@ -188,6 +203,185 @@ class LegacyHistoryTests(QuoteTestCase, APITestCase):
         self.assertIn("        ! MOBILE_DIFFERS: The row's mobile number is 971500000017; the student's is +971500000016. The row "
                       'was matched by its EDP ID only.', out)
         self.assertIn('    ! PLAN_LARGER_THAN_PAID: The sheets record a plan of 85 classes; 40 are paid.', out)
+
+    ENR, REC = 'Enrollment Data - enrollment data.csv', 'Enrollment Data - Recuring sales.csv'
+
+    def test_a_student_with_only_the_token_and_no_paid_classes_is_imported_with_that_token(self):
+        recurring_rows = [row for row in RECURRING_ROWS if row['Unique ID'] != 'EDP00016']
+        token_only = {**COHORT[0], 'paid_classes': 0, 'attended_classes': 0, 'status': 'EXPIRED',
+                      'status_reason': 'Imported from verified One-on-One legacy student data. Original status: Expired.'}
+        sheets = self.sheets(ENROLLMENT_ROWS, recurring_rows)
+        out = self.command([token_only], '--apply', sheets=sheets)
+        self.assertIn('1 student(s) created, 0 already imported.', out)
+        student = self.student('EDP00016')
+        payment = Payment.objects.get(sale__student=student)
+        self.assertEqual((Payment.objects.filter(sale__student=student).count(), payment.purpose, payment.amount, payment.classes,
+                          payment.imported_record.payment_role, payment.imported_record.sheet_row),
+                         (1, 'TOKEN', D(100), D(0), 'TOKEN', 3))
+        self.assertEqual((student.total_class_quota, student.opening_balance.paid_hours, student.opening_balance.attended_hours,
+                          student.status, PaymentClassCredit.objects.filter(payment=payment).count()), (D(0), D(0), D(0), 'EXPIRED', 0))
+        self.assertEqual(student.opening_balance.details['payment_history'],
+                         {'payments': 1, 'tuition_payments': 0, 'classes': '0', 'amount': '100', 'token_amount': '100'})
+        self.assertEqual(additional_hours.reconciliation(student)['reconciles'], True)
+        self.assertIn('0 student(s) created, 1 already imported.', self.command([token_only], '--apply', sheets=sheets))
+        # Only when the file itself says nothing was paid: paid classes the sheets do not show, or no row at all, still refuse.
+        text = self.problems(ENROLLMENT_ROWS, recurring_rows, [{**token_only, 'paid_classes': 8}, {**COHORT[0], 'student_code': 'EDP00200'}])
+        self.assertIn('EDP00016: the sheets record no tuition payment that can be read.', text)
+        self.assertIn('EDP00200: no row in either sheet has this Unique ID.', text)
+
+    def test_a_mobile_of_another_known_country_is_kept_with_a_flag(self):
+        self.command([COHORT[0], {**COHORT[1], 'mobile': '971500000051'}, *COHORT[2:]], '--apply')
+        student = self.student('EDP00051')
+        self.assertEqual(student.mobile_number, '+971500000051')
+        flags = student.opening_balance.details['flags']
+        self.assertIn(('MOBILE_COUNTRY_DIFFERS', 'The mobile number +971500000051 starts with +971; the student\'s country is Oman (+968). '
+                                                 'It was imported as given.'), [(item['code'], item['detail']) for item in flags])
+        self.assertNotIn('MOBILE_COUNTRY_DIFFERS', codes(self.student('EDP00016').opening_balance.details['flags']))
+
+    def test_hours_attended_beyond_those_paid_keep_the_payments_as_they_are_and_are_flagged(self):
+        over = {**COHORT[2], 'attended_classes': '45.5', 'attended_classes_unrounded': '45.4', 'attended_beyond_paid_hours': '2.5'}
+        out = self.command([over], '--apply')
+        self.assertIn('1 student(s) created, 0 already imported.', out)
+        self.assertIn('attended beyond paid 2.5 h | attended 45.4 h in the source, rounded to 45.5 h', out)
+        student = self.student('EDP00077')
+        opening = student.opening_balance
+        self.assertEqual((student.total_class_quota, opening.paid_hours, opening.attended_hours), (D(43), D(0), D('45.5')))
+        # The one payment the sheets record, crediting its own classes; nothing charged or credited for the extra hours.
+        self.assertEqual(Payment.objects.filter(sale__student=student).count(), 1)
+        self.assertEqual(list(PaymentClassCredit.objects.filter(student=student).values_list('hours', flat=True)), [D(43)])
+        self.assertFalse(student.additional_hours.exists())
+        self.assertEqual((opening.details['attended_beyond_paid_hours'], opening.details['attended_classes_unrounded'],
+                          opening.details['payment_history']['classes']), ('2.5', '45.4', '43'))
+        flags = {item['code']: item['detail'] for item in opening.details['flags']}
+        self.assertEqual(flags['ATTENDED_MORE_THAN_PAID'], '45.5 hours attended, 43.0 paid: 2.5 hours attended beyond the paid '
+                                                           'quota. Nothing is charged or added for them here; add the hours '
+                                                           'to charge as Additional Hours.')
+        self.assertEqual(flags['ATTENDED_ROUNDED'], 'The source gives 45.4 hours attended; imported as 45.5, rounded to the '
+                                                    'nearest half hour.')
+        self.assertTrue(additional_hours.reconciliation(student)['reconciles'])
+        stats = self.as_user(self.mentor).get(f'/api/students/{student.pk}/profile/').json()['stats']['quota']
+        self.assertEqual((stats['used_hours'], stats['remaining_hours']), (45.5, -2.5))
+        again = self.counts()
+        self.assertIn('0 student(s) created, 1 already imported.', self.command([over], '--apply'))
+        self.assertEqual(self.counts(), again)
+
+    def test_approved_corrections_read_the_sheet_as_approved_and_keep_it_as_it_is(self):
+        enrollment_rows = [dict(row) for row in ENROLLMENT_ROWS]
+        recurring_rows = [dict(row) for row in RECURRING_ROWS]
+        enrollment_rows[3]['Unique ID'] = 'Niranjana EDP00077'                           # C's only row names no ID.
+        recurring_rows[10]['No. of Classes Paid For'] = '> 8'                            # A: "> 8" reads no number.
+        enrollment_rows.append(enrollment('New', A, 'EDP00016', '2026-02-01', '0', '0', '0', 'February 1, 2026',
+                                          link('F300/a.jpg'), remarks='Duplicate Entry'))  # A: a row that is no payment (row 7).
+        paths, file = self.approved(
+            enrollment_rows, recurring_rows,
+            cell_corrections=[{'file': self.ENR, 'row': 5, 'column': 'Unique ID', 'from': 'Niranjana EDP00077', 'to': 'EDP00077',
+                               'reason': 'The ID cell holds the name too.'},
+                              {'file': self.REC, 'row': 12, 'column': 'No. of Classes Paid For', 'from': '> 8', 'to': '8',
+                               'reason': 'The amount (AED 280) is a standard 8-class payment.'}],
+            excluded_rows=[{'file': self.ENR, 'row': 7, 'unique_id': 'EDP00016', 'reason': 'A zero-value duplicate entry.'}])
+        # Without the approval the sheets are refused, each row for its own reason.
+        text = self.problems(enrollment_rows, recurring_rows)
+        for expected in ('EDP00077: no row in either sheet has this Unique ID.',
+                         'EDP00016: recurring sales sheet row 12: the class count "> 8" cannot be read for a EMI Payment row.',
+                         'EDP00016: enrollment sheet row 7: the amount "0" is not a valid AED amount: more than 0, '
+                         'with at most 2 decimal places (fils).'):
+            self.assertIn(expected, text)
+        before = self.counts()
+        rows = self.run_with(paths, file, apply=False)
+        self.assertEqual((len(rows), self.counts()), (4, before))
+        self.run_with(paths, file)
+        self.assertEqual(dict(Payment.objects.filter(sale__student__student_code='EDP00016').values_list('payment_date', 'classes')
+                              )[date(2026, 11, 7)], D(8))
+        for code, count in (('EDP00016', 10), ('EDP00077', 1)):
+            self.assertEqual(Payment.objects.filter(sale__student__student_code=code).count(), count)
+        # The cells are kept exactly as the sheet has them; the corrections are flagged, with their reason and the file.
+        record = ImportedPaymentRecord.objects.get(payment__sale__student__student_code='EDP00077')
+        self.assertEqual((record.cells['Unique ID'], record.sheet_row), ('Niranjana EDP00077', 5))
+        self.assertEqual([(item['code'], item['detail']) for item in record.flags if item['code'] == 'SOURCE_CORRECTED'],
+                         [('SOURCE_CORRECTED', 'Approved correction, read as: Unique ID "Niranjana EDP00077" as "EDP00077" (The ID cell '
+                                               'holds the name too.). The row is kept exactly as the sheet has it.')])
+        record = ImportedPaymentRecord.objects.get(payment__sale__student__student_code='EDP00016', sheet_row=12)
+        self.assertEqual((record.cells['No. of Classes Paid For'], record.payment.classes), ('> 8', D(8)))
+        details = self.student('EDP00016').opening_balance.details
+        self.assertEqual(details['corrections'], {'file': os.path.basename(file), 'sha256': hashlib.sha256(open(file, 'rb').read()).hexdigest()})
+        left_out = [item for item in details['flags'] if item['code'] == 'SOURCE_ROW_EXCLUDED']
+        self.assertEqual(len(left_out), 1)
+        self.assertIn('enrollment sheet row 7 is not imported (A zero-value duplicate entry.)', left_out[0]['detail'])
+        self.assertIn('remarks "Duplicate Entry"', left_out[0]['detail'])
+        # The same files imported again create nothing twice.
+        before = self.counts()
+        self.assertEqual({row['status'] for row in self.run_with(paths, file)}, {'ALREADY_IMPORTED'})
+        self.assertEqual(self.counts(), before)
+
+    def test_two_rows_approved_as_separate_payments_are_two_payments_and_flagged_on_both(self):
+        recurring_rows = [*RECURRING_ROWS, dict(RECURRING_ROWS[7], **{'Payment Screenshot': link('F200/a.jpg')})]   # A's 18 July twice.
+        records = [{**COHORT[0], 'paid_classes': 80}, *COHORT[1:]]
+        self.assertIn('EDP00016: recurring sales sheet row 9 and recurring sales sheet row 18 may be the same payment '
+                      '(2026-07-18, AED 280, 8 classes).', self.problems(ENROLLMENT_ROWS, recurring_rows, records))
+        pair = {'student_code': 'EDP00016', 'rows': [{'file': self.REC, 'row': 9}, {'file': self.REC, 'row': 18}],
+                'reason': 'Two renewals paid on one day; the screenshots differ.'}
+        paths, file = self.approved(ENROLLMENT_ROWS, recurring_rows, separate_payments=[pair])
+        self.run_with(paths, file, records)
+        student = self.student('EDP00016')
+        self.assertEqual((student.total_class_quota, Payment.objects.filter(sale__student=student).count()), (D(80), 11))
+        flagged = [record for record in ImportedPaymentRecord.objects.filter(payment__sale__student=student)
+                   if 'APPROVED_SEPARATE_PAYMENT' in codes(record.flags)]
+        self.assertEqual(sorted(record.sheet_row for record in flagged), [9, 18])
+        self.assertIn('approved as a separate payment: Two renewals paid on one day; the screenshots differ.',
+                      next(item['detail'] for item in flagged[0].flags if item['code'] == 'APPROVED_SEPARATE_PAYMENT'))
+        # Alike in every way that identifies a payment (the same screenshot too), they cannot be two.
+        same = [*RECURRING_ROWS, dict(RECURRING_ROWS[7])]
+        paths, file = self.approved(ENROLLMENT_ROWS, same, separate_payments=[pair])
+        with self.assertRaises(ImportRefused) as refused:
+            self.run_with(paths, file, records)
+        self.assertIn('are approved as separate payments, but nothing tells them apart', '\n'.join(refused.exception.problems))
+
+    def test_a_correction_that_no_longer_matches_its_sheet_refuses_the_whole_import(self):
+        fix = {'file': self.ENR, 'row': 5, 'column': 'Unique ID', 'from': 'EDP00077', 'to': 'EDP00077', 'reason': 'Test.'}
+        pair = {'student_code': 'EDP00016', 'rows': [{'file': self.REC, 'row': 9}, {'file': self.REC, 'row': 10}], 'reason': 'Test.'}
+
+        def refused(sections, pins=None):
+            paths, file = self.approved(**{'pins': pins, **sections})
+            with self.assertRaises((ImportRefused, HistoryRefused)) as caught:
+                self.run_with(paths, file)
+            return '\n'.join(caught.exception.problems)
+        self.assertEqual(Student.objects.count(), 0)
+        text = refused({'cell_corrections': [{**fix, 'from': 'EDP00099'}]})
+        self.assertIn('Enrollment Data - enrollment data.csv row 5: Unique ID reads "EDP00077", not "EDP00099"; the correction was '
+                      'approved for the cell as it was.', text)
+        self.assertIn('row 400 does not exist.', refused({'cell_corrections': [{**fix, 'row': 400}]}))
+        self.assertIn('the sheet has no column "Nope".', refused({'cell_corrections': [{**fix, 'column': 'Nope'}]}))
+        self.assertIn('its Unique ID reads "EDP00077", not "EDP00016".',
+                      refused({'excluded_rows': [{'file': self.ENR, 'row': 5, 'unique_id': 'EDP00016', 'reason': 'Test.'}]}))
+        self.assertIn('names the sheet "Other.csv", which is not one of the sheets given',
+                      refused({'cell_corrections': [{**fix, 'file': 'Other.csv'}]}, pins={'Other.csv': 'a' * 64}))
+        self.assertIn(f'were written for the file with SHA-256 {"b" * 64}; the file given has',
+                      refused({'cell_corrections': [fix]}, pins={self.ENR: 'b' * 64}))
+        self.assertIn('the approval no longer applies', refused({'separate_payments': [pair]}))
+        self.assertEqual((Student.objects.count(), Payment.objects.count(), ImportedPaymentRecord.objects.count()), (0, 0, 0))
+        # A file that is not in the agreed shape is refused before the sheets are looked at.
+        for bad, message in (({'surprise': []}, 'unknown section "surprise"'),
+                             ({'cell_corrections': [{**fix, 'reason': ' '}]}, 'reason missing or of the wrong kind'),
+                             ({'cell_corrections': [{**{k: v for k, v in fix.items() if k != 'to'}}]}, 'must have exactly'),
+                             ({'separate_payments': [{**pair, 'rows': [pair['rows'][0]]}]}, 'needs a student_code such as EDP00048 and two different rows'),
+                             ({'excluded_rows': 'row 5'}, '"excluded_rows" must be a list')):
+            paths, file = self.approved(**bad)
+            with self.assertRaises(HistoryRefused) as caught:
+                load_corrections(file)
+            self.assertIn(message, '\n'.join(caught.exception.problems))
+
+    def test_the_command_takes_the_corrections_with_both_sheets_only(self):
+        recurring_rows = [*RECURRING_ROWS, dict(RECURRING_ROWS[7], **{'Payment Screenshot': link('F200/a.jpg')})]
+        pair = {'student_code': 'EDP00016', 'rows': [{'file': self.REC, 'row': 9}, {'file': self.REC, 'row': 18}], 'reason': 'Test.'}
+        paths, file = self.approved(ENROLLMENT_ROWS, recurring_rows, separate_payments=[pair])
+        out = StringIO()
+        call_command('import_legacy_students', self.file([{**COHORT[0], 'paid_classes': 80}]), '--actor', self.admin.username,
+                     '--enrollment-sheet', paths[0], '--recurring-sheet', paths[1], '--corrections', file, '--apply', stdout=out, stderr=StringIO())
+        self.assertIn('1 student(s) created, 0 already imported.', out.getvalue())
+        self.assertIn('! APPROVED_SEPARATE_PAYMENT: The same date, amount and classes as recurring sales sheet row 18', out.getvalue())
+        with self.assertRaisesMessage(CommandError, '--corrections fixes the sheets: give both --enrollment-sheet and --recurring-sheet with it.'):
+            call_command('import_legacy_students', self.file(COHORT), '--actor', self.admin.username, '--without-payment-history',
+                         '--corrections', file, stdout=StringIO(), stderr=StringIO())
 
     def test_each_payment_is_imported_as_it_happened_and_credits_its_classes_once(self):
         before = self.counts()
@@ -207,7 +401,7 @@ class LegacyHistoryTests(QuoteTestCase, APITestCase):
                 self.assertEqual((sale.kind, sale.account_id, sale.enquiry_id, sale.original_bde_id, sale.enrolled_at),
                                  ('HISTORICAL', student.account.pk, None, None, None))
                 rows = list(Payment.objects.filter(sale=sale).select_related('imported_record').order_by('created_at'))
-                self.assertEqual([(str(row.payment_date), row.imported_record.payment_role, str(row.amount), f'{row.classes:f}'.rstrip('0').rstrip('.'),
+                self.assertEqual([(str(row.payment_date), row.imported_record.payment_role, plain(row.amount), f'{row.classes:f}'.rstrip('0').rstrip('.'),
                                    row.imported_record.source, row.imported_record.sheet_row) for row in rows], ledger)
                 for row in rows:
                     record = row.imported_record
@@ -394,7 +588,7 @@ class LegacyHistoryTests(QuoteTestCase, APITestCase):
         enrollment_rows[3]['No of classes paid for'] = 'forty-three'       # C: unreadable classes.
         recurring_rows[1]['Payment Date'] = '04/03/2026'                   # A: 4 March or 3 April? Refused, never guessed.
         recurring_rows[2]['Sales Type'] = 'Refund'                         # B: unknown type.
-        recurring_rows[3]['Amount Paid (AED)'] = '280.50'                  # A: not whole AED.
+        recurring_rows[3]['Amount Paid (AED)'] = '280.505'                 # A: finer than the fils.
         recurring_rows[4]['Payment Screenshot'] = 'see WhatsApp'           # D: not a link.
         recurring_rows[6]['Payment Date'] = (timezone.localdate() + timedelta(days=400)).isoformat()
         text = self.problems(enrollment_rows, recurring_rows)
@@ -402,7 +596,8 @@ class LegacyHistoryTests(QuoteTestCase, APITestCase):
                          'EDP00077: enrollment sheet row 5: the class count "forty-three" cannot be read for a New row.',
                          'EDP00016: recurring sales sheet row 3: the payment date "04/03/2026" cannot be read.',
                          'EDP00051: recurring sales sheet row 4: the sales type "Refund" is not one this import knows',
-                         'EDP00016: recurring sales sheet row 5: the amount "280.50" is not a whole number of AED.',
+                         'EDP00016: recurring sales sheet row 5: the amount "280.505" is not a valid AED amount: more than 0, '
+                         'with at most 2 decimal places (fils).',
                          'EDP00101: recurring sales sheet row 6: the payment screenshot "see WhatsApp" is not a link.',
                          'EDP00016: recurring sales sheet row 8: the payment date', 'is in the future.'):
             self.assertIn(expected, text)
@@ -536,7 +731,9 @@ class LegacyHistoryTests(QuoteTestCase, APITestCase):
         self.command(COHORT[:1], '--apply')
         student = self.student('EDP00016')
         mentor = self.as_user(self.mentor)
-        self.assertIn('NO_PLAN', [problem['code'] for problem in additional_hours.eligibility(student)['problems']])
+        # Before any purchase, additional hours go against the imported history (sales.additional_hours.legacy_history).
+        before = additional_hours.eligibility(student)
+        self.assertEqual(([plan['kind'] for plan in before['plans']], before['problems']), (['HISTORICAL'], []))
         created = mentor.post(f'/api/sales/students/{student.pk}/purchases/', {
             'syllabus': str(self.bridge.pk), 'revision': 1, 'plan_type': 'BRIDGE_COURSE', 'collection_mode': 'FULL',
             'request_id': str(uuid.uuid4())}, format='json')
@@ -557,7 +754,10 @@ class LegacyHistoryTests(QuoteTestCase, APITestCase):
         quota = additional_hours.reconciliation(student)
         self.assertEqual((quota['quota'], quota['credited_plan_classes'], 'opening_paid_hours' in quota, quota['reconciles']),
                          ('82', '82', False, True))
-        self.assertNotIn('NO_PLAN', [problem['code'] for problem in additional_hours.eligibility(student)['problems']])
+        after = additional_hours.eligibility(student)
+        self.assertNotIn('NO_PLAN', [problem['code'] for problem in after['problems']])
+        # With a purchase, hours go against a plan, as every student's: the imported history is offered no more.
+        self.assertEqual([plan['kind'] for plan in after['plans']], ['ADDITIONAL'])
         # An imported payment never stands in for one recorded on a purchase.
         with self.assertRaises(DatabaseError), transaction.atomic():
             key = uuid.uuid4()
