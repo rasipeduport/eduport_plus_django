@@ -4677,6 +4677,40 @@ test('A prefilled student’s imported history: listed read-only beside the purc
   assert.equal(sales.at(-1), 'imported-sale');
 });
 
+test('Amounts: an imported payment keeps its fils; every whole amount prints exactly as before', () => {
+  const whole = ['1890', '0', '100', '2627', '1234567', '1890.00', 1890, 0, '-50', '', null, undefined, 'x'];
+  assert.deepEqual(whole.map((amount) => harness.exactAed(amount)), whole.map((amount) => harness.wholeAed(amount)));
+  assert.deepEqual(['1890', 1890, '2627', '1234567', null].map((amount) => harness.wholeAed(amount)),
+    ['AED 1,890', 'AED 1,890', 'AED 2,627', 'AED 1,234,567', '—']);
+  assert.deepEqual(['892.5', '892.50', 892.5, '1872.5', '2520.5', '0.01', '193985.5', '9999999999999.99'].map((amount) => harness.exactAed(amount)),
+    ['AED 892.50', 'AED 892.50', 'AED 892.50', 'AED 1,872.50', 'AED 2,520.50', 'AED 0.01', 'AED 193,985.50', 'AED 9,999,999,999,999.99']);
+  // wholeAed itself is unchanged: a quote's figure to the fils still prints whole, as it always has.
+  assert.deepEqual(['687.375', '892.5'].map((amount) => harness.wholeAed(amount)), ['AED 687', 'AED 893']);
+});
+
+test('A prefilled student’s imported payment to the fils: the Finance tab shows it and every total exactly, never rounded', async () => {
+  const imported = { sale_id: 'imported-sale', payments: 3, tuition_payments: 3, classes: '53.5', amount: '1872.5', token_amount: '0',
+    first_payment_date: '2026-05-05', last_payment_date: '2026-11-20' };
+  const row = (id, amount, classes, payment_date, sheet_row) => historyRow({ id, sale_id: 'imported-sale', purchase_kind: 'HISTORICAL',
+    purchase_reference: 'Imported history · EMI Payment', payment_type: 'INITIAL', method: 'IMPORTED', method_label: 'Imported record · PG',
+    collection_source: 'IMPORTED', transaction_reference: '', proof_url: null, proof_name: '', amount, classes, payment_date,
+    recorded_by: { id: 'admin', name: 'admin' }, imported: { source: 'Recurring sales sheet', source_file: 'recurring.csv', sheet_row,
+      sales_type: 'EMI Payment', original_payment_type: 'PG', evidence_url: 'https://example.slack.com/files/U1/F1/receipt.pdf', flags: [] } });
+  serve({
+    [`GET /api/students/${PURCHASE_STUDENT}/profile/`]: studentProfile(),
+    [`GET ${FINANCE}`]: financeOverview({ purchases: [], imported_history: imported,
+      summary: { ...financeOverview().summary, purchased_classes: '53.5', paid_classes: '53.5', total_amount: '1872.5', paid_amount: '1872.5' } }),
+    [`GET ${STUDENT_PAYMENTS}`]: paymentsPage([row('p3', '560', '16', '2026-11-20', 178), row('p2', '892.5', '25.5', '2026-10-08', 90),
+      row('p1', '420', '12', '2026-05-05', 130)]),
+  });
+  await open(financePath, BUYING_MENTOR);
+  assert.match(bodyText(), /Total amountAED 1,872\.50.*Paid amountAED 1,872\.50.*Pending amountAED 0/);
+  assert.match(bodyText(), /3 payments imported from the source sheets; not a purchase53\.5AED 1,872\.50AED 1,872\.50—Imported · read-only/);
+  // Each payment as its sheet states it: the whole ones exactly as before, the fils kept.
+  assert.match(bodyText(), /AED 560.*16 classes.*AED 892\.50.*25\.5 classes.*AED 420.*12 classes/);
+  assert.doesNotMatch(bodyText(), /AED 1,873|AED 893|AED 560\.00|AED 420\.00/);
+});
+
 test('Additional hours: on the Finance tab, apart from every tuition figure; an administrator adds hours after the API’s eligibility check', async () => {
   let created;
   serve(financeServe({
@@ -4711,6 +4745,62 @@ test('Additional hours: on the Finance tab, apart from every tuition figure; an 
   assert.match(bodyText(), /3 hrs added to the quota \(AH-000002\); AED 150 due by/);
   assert.equal(calls('GET', HOURS).length, 2, 'the card reloads its own figures');
   assert.equal(calls('GET', FINANCE).length, 1, 'the tuition figures are not touched');
+});
+
+test('Additional hours: a prefilled student with no purchase has hours added against the imported history -- no chapter or rate, and more than 50 hours', async () => {
+  let created;
+  const historyPlan = eligiblePlan({ id: 'imported-sale', sale_id: 'imported-sale', kind: 'HISTORICAL', kind_label: 'Imported history',
+    quote_reference: null, syllabus: null, revision: null, grade: null, board: null, plan_type: null, plan_type_label: null, collection_mode: null,
+    classes: '40', paid_classes: '40', credited_classes: '40', package_amount: '1400', rate_per_class: null, imported_payments: 6, max_hours: '200',
+    chapters: [] });
+  const owed = allocation({ reference: 'AH-000009', chapter: null, hours: '54', amount: '1890', status: 'PENDING', paid_amount: '0',
+    outstanding_amount: '1890', quota_before: '40', quota_after: '94', last_payment_date: null, payments: [], reason: 'Hours attended beyond those paid.',
+    plan: { purchase_id: null, sale_id: 'imported-sale', kind: 'HISTORICAL', kind_label: 'Imported history', quote_reference: null, syllabus: null,
+      plan_type: null, plan_type_label: null } });
+  serve(financeServe({
+    [`GET ${HOURS}`]: hoursOverview({ allocations: [owed],
+      summary: hoursSummary({ hours_added: '54', payment_pending_hours: '54', amount: '1890', received: '0', outstanding: '1890' }) }),
+    [`GET ${ELIGIBILITY}`]: eligibility({ quota: { quota: '40', credited_plan_classes: '40', additional_hours: '0', expected_quota: '40', reconciles: true },
+      plans: [historyPlan] }),
+    [`POST ${HOURS}`]: ({ data }) => { created = data; return ok(owed); },
+    [`GET ${ALLOCATION}`]: owed,
+  }));
+  await open(financePath, HOURS_ADMIN);
+  assert.match(bodyText(), /AH-000009.*Imported historyNot chapter-specific54 hrsAED 1,890AED 0AED 1,890.*Pending/);
+  assert.doesNotMatch(bodyText(), /null|undefined/);
+  await click(button('Add additional hours'));
+  const dialog = topDialog();
+  assert.equal(radio('Imported history').checked, true, 'the one choice is made for you');
+  assert.match(clean(dialog.textContent), /Imported historyFrom the earlier records: 40 classes paid · 6 payments imported.*No plan or chapter applies/);
+  assert.equal(input('hours-chapter'), null, 'no chapter against the imported history');
+  await typeText(input('hours-hours'), '54');
+  await typeText(input('hours-amount'), '1890');
+  assert.doesNotMatch(clean(dialog.textContent), /A guide only/, 'no rate to guide the amount');
+  assert.match(clean(dialog.textContent), /Up to 200 hrs at a time against the imported history/);
+  await typeText(input('hours-due'), '2026-12-10');
+  await typeText(input('hours-reason'), 'Hours attended beyond those paid.');
+  await submitForm('add-hours-form');
+  const review = clean(topDialog().textContent);
+  assert.match(review, /Add these hours now\?.*PlanImported historyHours54 hrs · quota 40 hrs → 94 hrs nowAmountAED 1,890 due by/);
+  assert.doesNotMatch(review, /Chapter/);
+  assert.match(review, /Already paid\? Once the hours are added, open them and record the payment/);
+  await click(button('Add hours', topDialog()));
+  const { request_id: requestId, ...rest } = created;
+  assert.match(requestId, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(rest, { imported_history: 'imported-sale', hours: '54', amount: '1890', due_date: '2026-12-10',
+    reason: 'Hours attended beyond those paid.', confirm_duplicate: false });
+  assert.match(bodyText(), /54 hrs added to the quota \(AH-000009\); AED 1,890 due by/);
+  // Its details: what it was added against, and the payment still to record.
+  await click(button('View AH-000009'));
+  assert.match(bodyText(), /Additional hours AH-000009.*PlanImported history.*Quota 40 hrs → 94 hrs when added/);
+  assert.ok(button('Record payment'));
+  await mounted.pop().unmount();
+
+  // The pending list names it the same way.
+  serve({ [`GET /api/sales/additional-hours/`]: hoursPage([owed]) });
+  await open('/additional-hours', HOURS_ADMIN);
+  assert.match(bodyText(), /AH-000009.*Imported history/);
+  assert.doesNotMatch(bodyText(), /null|undefined/);
 });
 
 test('Additional hours: whatever keeps hours from being added is shown as the API states it; a likely duplicate is confirmed once', async () => {
@@ -4887,6 +4977,90 @@ test('Additional hours: the pending list is the Admin Hub’s (Sales & Finance) 
   assert.equal(harness.describeActivity({ action: 'additional_hours.create', context: { hours: '3', amount: '150', due_date: '2026-12-10' } }),
     'Added 3 hrs to the quota, AED 150 due by 2026-12-10');
   assert.equal(harness.actionLabels['additional_hours.payment_void'], 'Additional hours payment voided');
+});
+
+// Radix tabs open on mousedown.
+const showTab = (name) => fire([...document.querySelectorAll('[role="tab"]')].find((tab) => clean(tab.textContent).startsWith(name)),
+  new window.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+
+test('Profile: the Overview shows the class quota a payment in Finance moved -- read again quietly, only when it may have changed, never twice for one change', async () => {
+  const PROFILE = `/api/students/${PURCHASE_STUDENT}/profile/`;
+  const profileReads = () => calls('GET', PROFILE).length;
+  const spinner = () => document.querySelector('svg.size-8.animate-spin');
+  let quota = 14, gate = null, failing = false;
+  const profile = () => {
+    const answer = studentProfile();
+    answer.stats = { ...answer.stats, quota: { purchased: quota, used_hours: 4, remaining_hours: quota - 4, historical_attended_hours: 4 } };
+    return answer;
+  };
+  serve({
+    // A read is answered with the quota at the moment it arrives; `gate` holds the answer back, `failing` refuses it.
+    [`GET ${PROFILE}`]: () => {
+      if (failing) return fail(500, { message: 'The profile could not be read.' });
+      const answer = profile();
+      return gate ? gate.then(() => ({ status: 200, data: answer })) : ok(answer);
+    },
+    [`GET ${FINANCE}`]: () => ok(financeOverview({ summary: { ...financeOverview().summary, class_quota: String(quota) } })),
+    [`GET ${STUDENT_PAYMENTS}`]: paymentsPage([]),
+  });
+
+  await open(`/students/${PURCHASE_STUDENT}`, BUYING_MENTOR);
+  assert.equal(profileReads(), 1, 'opening the profile reads it once');
+  assert.match(bodyText(), /Paid quota14 hrs.*Remaining10 hrs/);
+
+  // Leaving for Finance reads nothing. A payment completes elsewhere, which Finance has not read: coming back to the
+  // Overview reads the profile, and the Overview keeps showing what it had, with no spinner, until the answer comes.
+  await showTab('Finance');
+  assert.equal(profileReads(), 1);
+  assert.equal(calls('GET', FINANCE).length, 1);
+  quota = 19;
+  let release;
+  gate = new Promise((resolve) => { release = resolve; });
+  await showTab('Overview');
+  assert.equal(profileReads(), 2, 'one read on coming back');
+  assert.equal(spinner(), null, 'no page spinner for a quiet read');
+  assert.ok(document.querySelector('[role="tablist"]'), 'the page stays up while it reads');
+  assert.match(bodyText(), /Paid quota14 hrs.*Remaining10 hrs/);
+  await act(async () => { release(); });
+  await settle();
+  gate = null;
+  assert.match(bodyText(), /Paid quota19 hrs.*Remaining15 hrs/);
+  assert.equal(profileReads(), 2);
+
+  // In Finance, a read that finds the quota moved tells the page at once; one that finds it unchanged tells it nothing.
+  await showTab('Finance');
+  assert.equal(profileReads(), 2);
+  quota = 24;
+  await click(button('Refresh'));
+  assert.equal(profileReads(), 3, 'a payment seen in Finance refreshes the profile while Finance is still open');
+  await click(button('Refresh'));
+  assert.equal(calls('GET', FINANCE).length, 4);
+  assert.equal(profileReads(), 3, 'the quota did not move again: no read');
+  await showTab('Overview');
+  assert.match(bodyText(), /Paid quota24 hrs.*Remaining20 hrs/);
+  await showTab('Overview');
+  await settle();
+  assert.equal(profileReads(), 4, 'the one read on coming back, and none for staying on the Overview');
+
+  // A quiet read that fails leaves the page as it was, not an error page.
+  await showTab('Finance');
+  failing = true;
+  await showTab('Overview');
+  assert.equal(profileReads(), 5);
+  assert.doesNotMatch(bodyText(), /Failed to load this student|could not be read/);
+  assert.match(bodyText(), /Paid quota24 hrs.*Remaining20 hrs/);
+});
+
+test('Profile: opening a student on the Finance tab reads the profile once; going back to the Overview from another tab reads nothing more', async () => {
+  const PROFILE = `/api/students/${PURCHASE_STUDENT}/profile/`;
+  serve({ [`GET ${PROFILE}`]: studentProfile(), [`GET ${STUDENT_PAYMENTS}`]: paymentsPage([]), [`GET ${FINANCE}`]: financeOverview() });
+  await open(financePath, BUYING_MENTOR);
+  assert.equal(calls('GET', PROFILE).length, 1);
+  assert.match(bodyText(), /Purchases overview/);
+  // Notes belongs to no one's money: the Overview does not read the profile again for it.
+  await showTab('Notes');
+  await showTab('Overview');
+  assert.equal(calls('GET', PROFILE).length, 1);
 });
 
 test('Additional hours: the profile says the class quota includes them, and how much is still to be paid for; no card for an account the API does not answer', async () => {
