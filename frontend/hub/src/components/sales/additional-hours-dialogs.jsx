@@ -7,7 +7,7 @@ import { PAYMENT_TYPES, wholeAed } from '@/lib/payments';
 import {
   DIRECT_METHODS, VOID_KINDS, additionalHoursEligibilityUrl, allocationPaymentsUrl, allocationStatus, allocationStripeLinksUrl, allocationUrl,
   allocationVoidUrl, chapterLabel,
-  classes, hours, requestKey, studentAdditionalHoursUrl, today,
+  classes, hours, isImportedHistory, planLabel, requestKey, studentAdditionalHoursUrl, today,
 } from '@/lib/additional-hours';
 import { formatDate } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -66,11 +66,24 @@ export function EligibilityProblems({ problems }) {
 }
 
 function PlanChoice({ plan, checked, onChange }) {
+  if (isImportedHistory(plan)) return <HistoryChoice plan={plan} checked={checked} onChange={onChange} />;
   return <label className="has-checked:border-primary flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm">
     <input type="radio" name="hours-plan" className="accent-primary mt-1" checked={checked} onChange={onChange} />
     <span className="min-w-0"><span className="block font-medium">{plan.kind_label} · {plan.quote_reference}</span>
       <span className="text-muted-foreground block text-xs">{plan.syllabus} · {plan.plan_type_label} · {classes(plan.classes)} · purchased {formatDate(plan.purchased_at)}</span>
       {Number(plan.additional_hours) > 0 ? <span className="text-muted-foreground block text-xs">{hours(plan.additional_hours)} already added against this plan</span> : null}</span>
+  </label>;
+}
+
+/** A prefilled student's imported history, in place of a plan: the payments brought over from the earlier records. */
+function HistoryChoice({ plan, checked, onChange }) {
+  const payments = Number(plan.imported_payments ?? 0);
+  return <label className="has-checked:border-primary flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-sm">
+    <input type="radio" name="hours-plan" className="accent-primary mt-1" checked={checked} onChange={onChange} />
+    <span className="min-w-0"><span className="block font-medium">{plan.kind_label}</span>
+      <span className="text-muted-foreground block text-xs">From the earlier records: {classes(plan.paid_classes)} paid · {payments} {payments === 1 ? 'payment' : 'payments'} imported</span>
+      <span className="text-muted-foreground block text-xs">For hours beyond those, such as hours already attended. No plan or chapter applies.</span>
+      {Number(plan.additional_hours) > 0 ? <span className="text-muted-foreground block text-xs">{hours(plan.additional_hours)} already added against the imported history</span> : null}</span>
   </label>;
 }
 
@@ -114,18 +127,22 @@ export function AddHoursDialog({ studentId, student, open, onOpenChange, onCreat
 
   const plan = eligibility?.plans.find((row) => row.id === form.plan) ?? null;
   const chapter = plan?.chapters.find((row) => row.id === form.chapter) ?? null;
+  // Against the imported history: no chapter, and no rate to guide the amount.
+  const history = isImportedHistory(plan);
+  // With no rate guide under the amount, the two cells differ in height: keep each field at the top of its cell.
+  const cell = history ? 'grid content-start gap-2' : 'grid gap-2';
   const set = (field) => (event) => setForm((value) => ({ ...value, [field]: event.target.value }));
   const filled = form.plan && form.hours && form.amount && form.due_date && form.reason.trim();
-  const guide = plan && Number(form.hours) > 0 ? Math.round(Number(plan.rate_per_class) * Number(form.hours)) : null;
+  const guide = plan && plan.rate_per_class != null && Number(form.hours) > 0 ? Math.round(Number(plan.rate_per_class) * Number(form.hours)) : null;
   const quotaAfter = eligibility?.quota && Number(form.hours) > 0 ? String(Number(eligibility.quota.quota) + Number(form.hours)) : null;
 
   const submit = async () => {
     setPending(true); setError('');
     try {
-      const { data } = await api.post(studentAdditionalHoursUrl(studentId), {
-        request_id: key, purchase: form.plan, chapter: form.chapter || null, hours: form.hours.trim(), amount: form.amount.trim(),
-        due_date: form.due_date, reason: form.reason.trim(), confirm_duplicate: further,
-      });
+      const figures = { hours: form.hours.trim(), amount: form.amount.trim(), due_date: form.due_date, reason: form.reason.trim(), confirm_duplicate: further };
+      const { data } = await api.post(studentAdditionalHoursUrl(studentId), history
+        ? { request_id: key, imported_history: form.plan, ...figures }
+        : { request_id: key, purchase: form.plan, chapter: form.chapter || null, ...figures });
       onOpenChange(false);
       onCreated?.(data);
     } catch (err) {
@@ -160,23 +177,24 @@ export function AddHoursDialog({ studentId, student, open, onOpenChange, onCreat
           {eligibility.plans.map((row) => <PlanChoice key={row.id} plan={row} checked={form.plan === row.id}
             onChange={() => setForm((value) => ({ ...value, plan: row.id, chapter: '' }))} />)}
         </div>
-        <FieldError message={errors.purchase} /></fieldset>
-      <div className="grid gap-2"><Label htmlFor="hours-chapter">Chapter (for reference)</Label>
+        <FieldError message={errors.purchase ?? errors.imported_history} /></fieldset>
+      {history ? null : <div className="grid gap-2"><Label htmlFor="hours-chapter">Chapter (for reference)</Label>
         <select id="hours-chapter" className={SELECT} value={form.chapter} onChange={set('chapter')} disabled={!plan}>
           <option value="">Not chapter-specific</option>
           {(plan?.chapters ?? []).map((row) => <option key={row.id} value={row.id}>{chapterLabel(row)}</option>)}
         </select>
         <p className="text-muted-foreground text-xs">Only records what the hours are for. They join the student’s overall quota, usable for any session.</p>
-        <FieldError message={errors.chapter} /></div>
+        <FieldError message={errors.chapter} /></div>}
       <div className="grid gap-4 sm:grid-cols-2">
-        <div className="grid gap-2"><Label htmlFor="hours-hours">Additional hours</Label>
+        <div className={cell}><Label htmlFor="hours-hours">Additional hours</Label>
           <Input id="hours-hours" type="number" inputMode="decimal" step="0.5" min="0.5" value={form.hours} onChange={set('hours')} aria-invalid={errors.hours ? true : undefined} />
           <p className="text-muted-foreground text-xs">Quota hours, in half hours. 1 plan class = 1 hour of quota.</p>
           <FieldError message={errors.hours} /></div>
-        <div className="grid gap-2"><Label htmlFor="hours-amount">Amount (whole AED)</Label>
+        <div className={cell}><Label htmlFor="hours-amount">Amount (whole AED)</Label>
           <Input id="hours-amount" type="number" inputMode="numeric" step="1" min="1" value={form.amount} onChange={set('amount')} aria-invalid={errors.amount ? true : undefined} />
           {guide != null ? <p className="text-muted-foreground text-xs">A guide only: at this plan’s {wholeAed(plan.rate_per_class)} a class, {wholeAed(guide)}.</p> : null}
           <FieldError message={errors.amount} /></div>
+        {history && plan.max_hours ? <p className="text-muted-foreground -mt-2 text-xs sm:col-span-2">Up to {hours(plan.max_hours)} at a time against the imported history.</p> : null}
       </div>
       <div className="grid gap-2"><Label htmlFor="hours-due">Payment due date</Label>
         <Input id="hours-due" type="date" min={today()} value={form.due_date} onChange={set('due_date')} aria-invalid={errors.due_date ? true : undefined} />
@@ -190,12 +208,13 @@ export function AddHoursDialog({ studentId, student, open, onOpenChange, onCreat
     body = <div className="grid gap-3">
       <dl className="grid grid-cols-[8rem_minmax(0,1fr)] gap-y-2 rounded-lg border px-3 py-3 text-sm">
         <dt className="text-muted-foreground">Student</dt><dd>{student ? `${student.full_name} · ${student.student_code}` : '—'}</dd>
-        <dt className="text-muted-foreground">Plan</dt><dd>{plan ? `${plan.quote_reference} · ${plan.syllabus} · ${plan.plan_type_label}` : '—'}</dd>
-        <dt className="text-muted-foreground">Chapter</dt><dd>{chapterLabel(chapter)}</dd>
+        <dt className="text-muted-foreground">Plan</dt><dd>{plan ? planLabel(plan) : '—'}</dd>
+        {history ? null : <><dt className="text-muted-foreground">Chapter</dt><dd>{chapterLabel(chapter)}</dd></>}
         <dt className="text-muted-foreground">Hours</dt><dd>{hours(form.hours)}{quotaAfter ? ` · quota ${hours(eligibility.quota.quota)} → ${hours(quotaAfter)} now` : ''}</dd>
         <dt className="text-muted-foreground">Amount</dt><dd className="font-medium">{wholeAed(form.amount)} due by {formatDate(form.due_date)}</dd>
         <dt className="text-muted-foreground">Reason</dt><dd className="break-words">{form.reason.trim()}</dd>
       </dl>
+      {history ? <p className="text-muted-foreground text-xs">Already paid? Once the hours are added, open them and record the payment with its receipt: it is recorded against these hours and never adds them to the quota again.</p> : null}
       {duplicate ? <div role="alert" className="border-warning/40 bg-warning/10 grid gap-2 rounded-lg border px-3 py-3 text-sm">
         <p className="flex items-center gap-2 font-medium"><AlertTriangleIcon className="text-warning size-4" aria-hidden="true" />Possible duplicate</p>
         <p>{duplicate}</p>
@@ -375,10 +394,10 @@ export function RecordHoursPaymentDialog({ allocation, open, onOpenChange, onSav
           ? 'A Stripe payment link is open for these hours. Choose Stripe above to share or expire it; another payment can be recorded once it is paid or expired.'
           : `${closedNote(allocation)}: no further payment can be recorded.`}</p> : null}
         <form id="hours-payment-form" className="grid gap-4" noValidate onSubmit={submit}>
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid items-start gap-4 sm:grid-cols-2">
             <div className="grid gap-2"><Label htmlFor="hours-payment-amount">Amount received (whole AED)</Label>
               <Input id="hours-payment-amount" type="number" inputMode="numeric" step="1" min="1" value={form.amount} onChange={set('amount')} aria-invalid={errors.amount ? true : undefined} />
-              <button type="button" className="text-link self-start text-xs underline-offset-4 hover:underline" onClick={() => setForm((value) => ({ ...value, amount: String(outstanding) }))}>
+              <button type="button" className="text-link justify-self-start text-left text-xs underline-offset-4 hover:underline" onClick={() => setForm((value) => ({ ...value, amount: String(outstanding) }))}>
                 Pay the full {wholeAed(outstanding)} still due</button>
               <FieldError message={errors.amount} /></div>
             <div className="grid gap-2"><Label htmlFor="hours-payment-date">Payment date</Label>

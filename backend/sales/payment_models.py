@@ -4,6 +4,7 @@ import uuid
 from django.conf import settings
 from django.db import models
 from django.db.models import Q
+from django.db.models.functions import Floor
 from django.utils import timezone
 
 
@@ -144,7 +145,9 @@ class Payment(models.Model):
     purpose = models.CharField(max_length=7, choices=[('TOKEN', 'Token'), ('TUITION', 'Tuition')])
     method = models.CharField(max_length=10, choices=PaymentMethod.choices)
     collection_mode = models.CharField(max_length=7, choices=CollectionMode.choices)
-    amount = models.DecimalField(max_digits=15, decimal_places=0)
+    # Whole AED for every payment collected here; an imported record keeps the fils its source sheet states
+    # (AED 892.50), never rounded (sales.0030, sales_payment_whole_aed_unless_imported).
+    amount = models.DecimalField(max_digits=15, decimal_places=2)
     currency = models.CharField(max_length=3, default='AED')
     classes = models.DecimalField(max_digits=9, decimal_places=1, default=0)
     status = models.CharField(max_length=10, choices=PaymentStatus.choices, default=PaymentStatus.PENDING)
@@ -179,6 +182,9 @@ class Payment(models.Model):
         ordering = ['created_at', 'id']
         constraints = [
             models.CheckConstraint(condition=Q(amount__gt=0, currency='AED', classes__gte=0), name='sales_payment_positive_aed'),
+            # Fils only on an imported record: a purchase, Stripe, AutoPay or a direct receipt is whole AED.
+            models.CheckConstraint(condition=Q(method='IMPORTED') | Q(amount=Floor('amount')),
+                                   name='sales_payment_whole_aed_unless_imported'),
             models.CheckConstraint(condition=Q(status__in=PaymentStatus.values), name='sales_payment_known_status'),
             models.CheckConstraint(condition=Q(method__in=PaymentMethod.values), name='sales_payment_known_method'),
             models.CheckConstraint(condition=Q(collection_mode__in=CollectionMode.values), name='sales_payment_collection_mode'),

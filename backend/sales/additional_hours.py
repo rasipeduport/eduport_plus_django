@@ -16,6 +16,15 @@ regular plan ledger is only read here, through its own functions
 (payments.received, payments.classes_credited, student_finance.payment_type);
 nothing in it is written.
 
+A student prefilled from earlier records (students.legacy_import) who has
+bought nothing in Eduport Plus has no plan to add hours against: their hours go
+against their imported history instead (legacy_history) -- the hours they
+attended beyond those paid, charged afterwards, or any agreed since. Such a
+student's hours are added whatever their status (an expired student is charged
+for hours already attended too), up to LEGACY_MAX_HOURS at a time; everything
+else is the same. Once they buy a plan, their hours go against a plan, as every
+student's.
+
 Every money figure is whole AED; hours are quota hours, in half hours.
 """
 import re
@@ -33,10 +42,10 @@ from students.models import Student
 
 from . import payments, quotes
 from .account_models import StudentAccount
-from .allocation_models import (LIVE_CHECKOUT, STRIPE, AdditionalHoursAllocation, AdditionalHoursCheckout, AdditionalHoursPayment,
-                                CheckoutStatus, VoidKind)
+from .allocation_models import (LEGACY_MAX_HOURS, LIVE_CHECKOUT, STRIPE, AdditionalHoursAllocation, AdditionalHoursCheckout,
+                                AdditionalHoursPayment, CheckoutStatus, VoidKind)
 from .autopay_models import AutopayAgreement, AutopayInstallment
-from .payment_models import INITIAL_KINDS, Payment, PaymentStatus, Purchase
+from .payment_models import INITIAL_KINDS, Payment, PaymentStatus, Purchase, Sale, SaleKind
 from .pricing import plain
 from .services import SalesError
 
@@ -175,6 +184,51 @@ def opening_paid_hours(student):
     return StudentOpeningBalance.objects.filter(student=student).values_list('paid_hours', flat=True).first() or ZERO
 
 
+def legacy_history(student):
+    """
+    A prefilled student's imported history (a HISTORICAL sale, students.legacy_import), when their additional hours
+    go against it: the student was prefilled (an opening balance from LEGACY_PREFILL) and has no purchase in Eduport
+    Plus. None for every other student -- including a prefilled one who has since bought a plan -- whose hours go
+    against a plan.
+    """
+    from students.legacy_import import SOURCE
+    from students.models import StudentOpeningBalance
+    if (not StudentOpeningBalance.objects.filter(student=student, source=SOURCE).exists()
+            or Purchase.objects.filter(student=student).exists()):
+        return None
+    return Sale.objects.filter(student=student, kind=SaleKind.HISTORICAL).first()
+
+
+def _history_plan(sale):
+    """The imported history as the form offers it, in place of a plan: what it paid and credited. No quote stands
+    behind it, so no chapters and no rate."""
+    from .student_finance import payment_type
+    tuition = _received_tuition(sale=sale)
+    credited, uncredited, installments = _credited(tuition)
+    paid = sum((row.classes for row in tuition), ZERO)
+    return {
+        'id': str(sale.pk), 'sale_id': str(sale.pk), 'kind': sale.kind, 'kind_label': sale.get_kind_display(),
+        'quote_reference': None, 'syllabus': None, 'revision': None, 'grade': None, 'board': None, 'plan_type': None,
+        'plan_type_label': None, 'class_mode': None, 'collection_mode': None, 'autopay_status': None,
+        'purchased_at': sale.created_at.isoformat(),
+        'imported_payments': sale.payments.count(),
+        'classes': plain(paid), 'paid_classes': plain(paid),
+        'credited_classes': plain(sum((row.classes for row in credited), ZERO)),
+        'uncredited_classes': plain(sum((row.classes for row in uncredited), ZERO)),
+        'unpaid_classes': '0',
+        'package_amount': plain(sale.payments.filter(status=PaymentStatus.SUCCEEDED).aggregate(n=Sum('amount'))['n'] or ZERO),
+        'outstanding_amount': '0', 'payment_link_pending': False, 'rate_per_class': None,
+        'additional_hours': plain(sale.additional_hours.filter(withdrawn_at__isnull=True).aggregate(n=Sum('hours'))['n'] or ZERO),
+        'max_hours': plain(LEGACY_MAX_HOURS),
+        'chapters': [],
+        'uncredited_payments': [{
+            'payment_id': str(row.pk), 'payment_date': row.payment_date.isoformat(), 'amount': plain(row.amount),
+            'classes': plain(row.classes), 'payment_type': payment_type(row, installments.get(row.pk)),
+            'quote_reference': 'Imported history',
+        } for row in uncredited],
+    }
+
+
 def active_hours(student):
     return student.additional_hours.filter(withdrawn_at__isnull=True).aggregate(n=Sum('hours'))['n'] or ZERO
 
@@ -193,12 +247,47 @@ def _problem(code, message, **extra):
     return {'code': code, 'message': message, **extra}
 
 
+def _uncredited_problem(uncredited):
+    classes = sum((Decimal(row['classes']) for row in uncredited), ZERO)
+    return _problem(
+        'PAID_CLASSES_NOT_CREDITED',
+        f'{plain(classes)} paid classes ({_hours(classes)}) were never added to this student’s quota. '
+        'Resolve this payment/quota mismatch before adding hours: additional hours are new hours with a new '
+        'charge, never classes that were already paid for.', payments=uncredited)
+
+
+def _mismatch_problem(student, quota):
+    return _problem(
+        'QUOTA_MISMATCH', f'The student’s quota is {_hours(student.total_class_quota)}, but their '
+                          f'{"opening hours, " if "opening_paid_hours" in quota else ""}credited plan '
+                          f'classes and additional hours add up to {quota["expected_quota"]} hrs. '
+                          'Resolve the mismatch before adding hours.', quota=quota)
+
+
+def _legacy_eligibility(student, history):
+    """
+    A prefilled student with no purchase: hours go against their imported history, whatever the student's status.
+    Refused only while a payment the history holds was never credited, or the quota does not add up.
+    """
+    plan = _history_plan(history)
+    problems = []
+    if plan['uncredited_payments']:
+        problems.append(_uncredited_problem(plan['uncredited_payments']))
+    quota = reconciliation(student)
+    if not quota['reconciles']:
+        problems.append(_mismatch_problem(student, quota))
+    return {'eligible': not problems, 'problems': problems, 'quota': quota, 'plans': [plan]}
+
+
 def eligibility(student):
     """Whether additional hours may be added for ``student`` now, and every reason they may not, most urgent first."""
     if student.quota_source != 'PAYMENTS':
         return {'eligible': False, 'plans': [], 'quota': None, 'problems': [_problem(
             'NOT_ELIGIBLE', 'Additional hours are only for students enrolled through Eduport Plus payments. '
                             'This student’s class quota comes from the enrolment sheet.')]}
+    history = legacy_history(student)
+    if history is not None:
+        return _legacy_eligibility(student, history)
     problems = []
     if student.status not in ELIGIBLE_STATUSES:
         problems.append(_problem('NOT_ELIGIBLE', 'Additional hours are not added for an expired student.'))
@@ -208,12 +297,7 @@ def eligibility(student):
         problems.append(_problem('NO_PLAN', 'This student has no plan to add hours against.'))
     uncredited = [row for plan in plans for row in plan['uncredited_payments']]
     if uncredited:
-        classes = sum((Decimal(row['classes']) for row in uncredited), ZERO)
-        problems.append(_problem(
-            'PAID_CLASSES_NOT_CREDITED',
-            f'{plain(classes)} paid classes ({_hours(classes)}) were never added to this student’s quota. '
-            'Resolve this payment/quota mismatch before adding hours: additional hours are new hours with a new '
-            'charge, never classes that were already paid for.', payments=uncredited))
+        problems.append(_uncredited_problem(uncredited))
     pending = [plan for plan in plans if plan['payment_link_pending']]
     if pending:
         problems.append(_problem(
@@ -231,11 +315,7 @@ def eligibility(student):
                    for plan in unpaid]))
     quota = reconciliation(student)
     if not quota['reconciles']:
-        problems.append(_problem(
-            'QUOTA_MISMATCH', f'The student’s quota is {_hours(student.total_class_quota)}, but their '
-                              f'{"opening hours, " if "opening_paid_hours" in quota else ""}credited plan '
-                              f'classes and additional hours add up to {quota["expected_quota"]} hrs. '
-                              'Resolve the mismatch before adding hours.', quota=quota))
+        problems.append(_mismatch_problem(student, quota))
     return {'eligible': not problems, 'problems': problems, 'quota': quota, 'plans': plans}
 
 
@@ -299,6 +379,19 @@ def _closing(at, by, reason):
     return {'at': at.isoformat(), 'by': _person(by), 'reason': reason} if at else None
 
 
+def _allocation_plan(allocation):
+    """What the hours were given against: one of the student's plans, or a prefilled student's imported history."""
+    purchase = allocation.purchase
+    if purchase is None:
+        history = allocation.imported_history
+        return {'purchase_id': None, 'sale_id': str(history.pk), 'kind': history.kind, 'kind_label': history.get_kind_display(),
+                'quote_reference': None, 'syllabus': None, 'plan_type': None, 'plan_type_label': None}
+    quote = purchase.quote
+    return {'purchase_id': str(purchase.pk), 'sale_id': str(purchase.sale_id), 'kind': purchase.sale.kind,
+            'quote_reference': quote.reference, 'syllabus': quote.revision.title, 'plan_type': quote.plan_type,
+            'plan_type_label': quote.get_plan_type_display()}
+
+
 def allocation_data(allocation, actor=None, request=None, paid=None, last_paid_on=None, rows=None):
     """One allocation as the Hub shows it: the hours, the plan they were given against, and their payment."""
     if rows is not None:
@@ -311,16 +404,14 @@ def allocation_data(allocation, actor=None, request=None, paid=None, last_paid_o
     figures = state(allocation, paid)
     checkouts = list(allocation.checkouts.all())
     live = next((checkout for checkout in checkouts if checkout.status in LIVE_CHECKOUT), None)
-    purchase, quote, chapter = allocation.purchase, allocation.purchase.quote, allocation.chapter
+    chapter = allocation.chapter
     manager = bool(actor) and is_manager(actor, request)
     closed = bool(allocation.waived_at or allocation.withdrawn_at)
     data = {
         'id': str(allocation.pk), 'reference': allocation.reference,
         'student': {'id': str(allocation.student_id), 'student_code': allocation.student.student_code,
                     'full_name': allocation.student.full_name},
-        'plan': {'purchase_id': str(purchase.pk), 'sale_id': str(purchase.sale_id), 'kind': purchase.sale.kind,
-                 'quote_reference': quote.reference, 'syllabus': quote.revision.title, 'plan_type': quote.plan_type,
-                 'plan_type_label': quote.get_plan_type_display()},
+        'plan': _allocation_plan(allocation),
         'chapter': {'id': str(chapter.pk), 'position': chapter.position, 'name': chapter.name} if chapter else None,
         'hours': plain(allocation.hours), 'hours_status': 'WITHDRAWN' if allocation.withdrawn_at else 'ACTIVE',
         'amount': plain(allocation.amount), 'currency': allocation.currency,
@@ -347,7 +438,8 @@ def allocation_data(allocation, actor=None, request=None, paid=None, last_paid_o
 
 def _allocations():
     return AdditionalHoursAllocation.objects.select_related(
-        'student', 'purchase__sale', 'purchase__quote__revision', 'chapter', 'created_by', 'waived_by', 'withdrawn_by').prefetch_related(
+        'student', 'purchase__sale', 'purchase__quote__revision', 'imported_history', 'chapter', 'created_by', 'waived_by',
+        'withdrawn_by').prefetch_related(
         Prefetch('checkouts', queryset=AdditionalHoursCheckout.objects.select_related('created_by')))
 
 
@@ -429,7 +521,8 @@ def _audit(action, allocation, actor, request=None, changes=None, **context):
 
 def _same_allocation(existing, student, actor, data):
     return (existing.student_id == student.pk and existing.created_by_id == actor.pk
-            and existing.purchase_id == data['purchase'] and existing.chapter_id == data.get('chapter')
+            and existing.purchase_id == data.get('purchase') and existing.imported_history_id == data.get('imported_history')
+            and existing.chapter_id == data.get('chapter')
             and existing.hours == data['hours'] and existing.amount == data['amount']
             and existing.due_date == data['due_date'] and existing.reason == data['reason'])
 
@@ -442,7 +535,11 @@ def _lock_student(student_id):
 
 
 def create(actor, student_id, data, request=None):
-    """Add hours to the student's quota now, owed for by ``data['due_date']``. Returns (allocation, created)."""
+    """
+    Add hours to the student's quota now, owed for by ``data['due_date']``: against one of their plans
+    (``data['purchase']``), or -- for a prefilled student with none -- their imported history
+    (``data['imported_history']``, no chapter). Returns (allocation, created).
+    """
     _require_manager(actor, request)
     if not Student.objects.filter(pk=student_id).exists():
         raise refusal('NOT_FOUND', 'No such student.', 404)
@@ -456,24 +553,31 @@ def create(actor, student_id, data, request=None):
         found = eligibility(student)
         if found['problems']:
             _refuse(found)
-        purchase = Purchase.objects.select_related('quote').filter(pk=data['purchase'], student=student).first()
-        if purchase is None:
-            raise refusal('PLAN_NOT_STUDENTS', 'Choose one of this student’s own plans.', 409)
-        chapter = None
-        if data.get('chapter'):
-            quoted = purchase.quote.chapters.select_related('chapter').filter(chapter_id=data['chapter']).first()
-            if quoted is None:
-                raise refusal('CHAPTER_NOT_IN_PLAN', 'Choose a chapter of the selected plan, or none.', 409)
-            chapter = quoted.chapter
+        purchase = history = chapter = None
+        if data.get('imported_history'):
+            history = legacy_history(student)
+            if history is None or history.pk != data['imported_history']:
+                raise refusal('PLAN_NOT_STUDENTS', 'Choose one of this student’s own plans.', 409)
+        else:
+            purchase = Purchase.objects.select_related('quote').filter(pk=data['purchase'], student=student).first()
+            if purchase is None:
+                raise refusal('PLAN_NOT_STUDENTS', 'Choose one of this student’s own plans.', 409)
+            if data.get('chapter'):
+                quoted = purchase.quote.chapters.select_related('chapter').filter(chapter_id=data['chapter']).first()
+                if quoted is None:
+                    raise refusal('CHAPTER_NOT_IN_PLAN', 'Choose a chapter of the selected plan, or none.', 409)
+                chapter = quoted.chapter
         if data['due_date'] < today():
             raise refusal('DUE_DATE_PAST', 'Choose today or a later due date.', 400)
         if not data.get('confirm_duplicate'):
             twin = (AdditionalHoursAllocation.objects.filter(
-                student=student, purchase=purchase, chapter=chapter, hours=data['hours'], withdrawn_at__isnull=True,
-                created_at__gte=timezone.now() - DUPLICATE_WINDOW).select_related('created_by').order_by('-created_at').first())
+                student=student, purchase=purchase, imported_history=history, chapter=chapter, hours=data['hours'],
+                withdrawn_at__isnull=True, created_at__gte=timezone.now() - DUPLICATE_WINDOW)
+                .select_related('created_by').order_by('-created_at').first())
             if twin is not None:
                 raise refusal('POSSIBLE_DUPLICATE',
-                              f'{_hours(twin.hours)} were already added against this plan'
+                              f'{_hours(twin.hours)} were already added against '
+                              f'{"the imported history" if history else "this plan"}'
                               f'{" and chapter" if chapter else ""} on {timezone.localtime(twin.created_at):%d %b %Y} '
                               f'by {twin.created_by.full_name or twin.created_by.username} ({twin.reference}). '
                               'Confirm only if these are further hours.', 409, allocation_id=str(twin.pk),
@@ -484,13 +588,14 @@ def create(actor, student_id, data, request=None):
         from .enrollment import next_number
         allocation = AdditionalHoursAllocation.objects.create(
             reference=f'AH-{next_number("ADDITIONAL_HOURS"):06d}', request_id=data['request_id'], student=student,
-            purchase=purchase, chapter=chapter, hours=data['hours'], amount=data['amount'], due_date=data['due_date'],
-            reason=data['reason'], quota_before=before, created_by=actor)
+            purchase=purchase, imported_history=history, chapter=chapter, hours=data['hours'], amount=data['amount'],
+            due_date=data['due_date'], reason=data['reason'], quota_before=before, created_by=actor)
         _audit('additional_hours.create', allocation, actor, request,
                changes={'total_class_quota': {'old': plain(before), 'new': plain(student.total_class_quota)}},
                hours=plain(allocation.hours), amount=plain(allocation.amount), due_date=allocation.due_date.isoformat(),
-               purchase=str(purchase.pk), quote=purchase.quote.reference, chapter=str(chapter.pk) if chapter else None,
-               reason=allocation.reason)
+               purchase=str(purchase.pk) if purchase else None, quote=purchase.quote.reference if purchase else None,
+               chapter=str(chapter.pk) if chapter else None, reason=allocation.reason,
+               **({'imported_history': str(history.pk)} if history else {}))
     return allocation, True
 
 

@@ -5,7 +5,9 @@ import { ClockPlusIcon, SearchXIcon, XIcon } from 'lucide-react';
 import api from '@/lib/api';
 import { salesError } from '@/lib/sales';
 import { wholeAed } from '@/lib/payments';
-import { ADDITIONAL_HOURS_URL, LIST_VIEWS, allocationPath, chapterLabel, dueLabel, hours, listQuery } from '@/lib/additional-hours';
+import {
+  ADDITIONAL_HOURS_URL, LIST_VIEWS, allocationPath, chapterLabel, dueLabel, hours, listQuery, planName, planReference,
+} from '@/lib/additional-hours';
 import { formatDate } from '@/lib/utils';
 import { useListParams } from '@/hooks/use-list-params';
 import { Button } from '@/components/ui/button';
@@ -78,7 +80,7 @@ export default function AdditionalHoursPage() {
       <Link to={allocationPath(row)} className="font-medium hover:underline">{row.student.full_name}</Link>
       <span className="text-muted-foreground block text-xs">{row.student.student_code}</span></span> },
     { key: 'reference', header: 'Reference', cell: (row) => <span className="tabular-nums">{row.reference}</span> },
-    { key: 'plan', header: 'Plan / chapter', className: 'min-w-44 whitespace-normal', cell: (row) => <span>{row.plan.quote_reference} · {row.plan.syllabus}
+    { key: 'plan', header: 'Plan / chapter', className: 'min-w-44 whitespace-normal', cell: (row) => <span>{planName(row.plan)}
       <span className="text-muted-foreground block text-xs">{chapterLabel(row.chapter)}</span></span> },
     { key: 'hours', header: 'Hours', cell: (row) => hours(row.hours) },
     { key: 'amount', header: 'Amount', headerClassName: 'text-right', className: 'text-right tabular-nums', cell: (row) => wholeAed(row.amount) },
@@ -95,7 +97,7 @@ export default function AdditionalHoursPage() {
         <p className="text-muted-foreground text-sm">{row.student.student_code} · {row.reference}</p></div>
       <AllocationBadges row={row} />
     </div>
-    <p className="text-sm">{hours(row.hours)} · {row.plan.quote_reference} · {chapterLabel(row.chapter)}</p>
+    <p className="text-sm">{hours(row.hours)} · {planReference(row.plan)} · {chapterLabel(row.chapter)}</p>
     <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-sm">
       <span><span className="font-semibold tabular-nums">{wholeAed(row.outstanding_amount)}</span> still due · <span className={row.overdue ? 'text-destructive' : 'text-muted-foreground'}>{dueLabel(row, formatDate)}</span></span>
       {open(row)}
