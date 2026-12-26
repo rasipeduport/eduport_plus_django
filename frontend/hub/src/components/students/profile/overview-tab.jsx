@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { CalendarCheck, CalendarClock, ClipboardList, Loader2, Mail, Phone, RefreshCw } from 'lucide-react';
+import { CalendarCheck, CalendarClock, ClipboardList, Loader2, Mail, Pencil, Phone, RefreshCw } from 'lucide-react';
 import { format } from 'date-fns';
 
 import { Button } from '@/components/ui/button';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import api from '@/lib/api';
 import { PERMISSIONS, can } from '@/lib/access';
 import { cn } from '@/lib/utils';
@@ -10,6 +11,8 @@ import { DEFAULT_TIMEZONE } from '@/lib/timezone';
 import { classMeetLink, classMeetMissing, examMeetLink, examMeetMissing } from '@/lib/meet-rooms';
 import { BLOCKED_STATUSES } from '@/lib/student-status';
 import { JoinMeetButton } from '@/components/bookings/meet-link';
+import { EditStudentProfileDialog } from '../edit-student-profile-dialog';
+import { ReassignStaffDialog } from '../reassign-staff-dialog';
 import { EMPTY, FieldCard, StatTile } from './profile-primitives';
 
 const DATE_TIME = "d MMM yyyy, h:mm a";
@@ -258,16 +261,40 @@ function StaffLine({ profile }) {
   );
 }
 
+/** A card's pencil: opens that card's own edit dialog. */
+function EditButton({ label, onClick }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button variant="ghost" size="icon" className="size-7" onClick={onClick} aria-label={label}>
+          <Pencil className="size-3.5" />
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 /**
  * Overview tab: the whole student on one screen, without becoming a
  * dashboard. Four counters, then the enrolment facts as definition lists,
  * then quota and what happens next. Fields the caller is not served (a tutor
  * gets no contact details or quota) are dropped, not blanked.
  */
-export function OverviewTab({ student, stats, highlights, user, onOpenTab, onSynced }) {
+export function OverviewTab({ student, stats, highlights, user, onOpenTab, onSynced, onChanged }) {
   // Email and state are oversight columns on the students table (view all
   // students); the profile keeps them so.
   const isAdmin = can(user, PERMISSIONS.viewAllStudents);
+  // Contact, Academic and Assigned staff each carry their own edit, behind the
+  // permission the API checks for it (the header menu's Edit Profile and
+  // Reassign Mentor / Tutor stay too). A tutor has neither.
+  const canEditDetails = can(user, PERMISSIONS.changeStudentDetails);
+  const canReassign = can(user, PERMISSIONS.reassignStudentStaff);
+  // Which card's editor is open: 'contact', 'academic' or 'staff'.
+  const [editing, setEditing] = useState(null);
+  const closeEditor = (open) => {
+    if (!open) setEditing(null);
+  };
   const has = (key) => key in student;
   const quota = stats.quota ?? null;
   const exams = stats.exams ?? null;
@@ -374,7 +401,7 @@ export function OverviewTab({ student, stats, highlights, user, onOpenTab, onSyn
             title="Contact"
             fields={contactFields}
             action={
-              student.mobile_number || student.profile?.email ? (
+              student.mobile_number || student.profile?.email || canEditDetails ? (
                 <div className="text-muted-foreground flex gap-1">
                   {student.profile?.email && isAdmin ? (
                     <Button variant="ghost" size="icon" className="size-7" asChild>
@@ -390,13 +417,34 @@ export function OverviewTab({ student, stats, highlights, user, onOpenTab, onSyn
                       </a>
                     </Button>
                   ) : null}
+                  {canEditDetails ? <EditButton label="Edit contact" onClick={() => setEditing('contact')} /> : null}
                 </div>
               ) : null
             }
           />
         ) : null}
-        <FieldCard title="Academic" fields={academicFields} />
-        <FieldCard title="Assigned staff" fields={staffFields} />
+        <FieldCard
+          title="Academic"
+          fields={academicFields}
+          action={
+            canEditDetails ? (
+              <div className="text-muted-foreground flex gap-1">
+                <EditButton label="Edit academic details" onClick={() => setEditing('academic')} />
+              </div>
+            ) : null
+          }
+        />
+        <FieldCard
+          title="Assigned staff"
+          fields={staffFields}
+          action={
+            canReassign ? (
+              <div className="text-muted-foreground flex gap-1">
+                <EditButton label="Reassign mentor / tutor" onClick={() => setEditing('staff')} />
+              </div>
+            ) : null
+          }
+        />
         {quota ? (
           <QuotaBar
             paymentManaged={student.quota_source === 'PAYMENTS'}
@@ -423,6 +471,28 @@ export function OverviewTab({ student, stats, highlights, user, onOpenTab, onSyn
           </FieldCard>
         ) : null}
       </div>
+
+      {canEditDetails ? (
+        <>
+          <EditStudentProfileDialog
+            student={student}
+            section="contact"
+            open={editing === 'contact'}
+            onOpenChange={closeEditor}
+            onSaved={onChanged}
+          />
+          <EditStudentProfileDialog
+            student={student}
+            section="academic"
+            open={editing === 'academic'}
+            onOpenChange={closeEditor}
+            onSaved={onChanged}
+          />
+        </>
+      ) : null}
+      {canReassign ? (
+        <ReassignStaffDialog student={student} open={editing === 'staff'} onOpenChange={closeEditor} onSaved={onChanged} />
+      ) : null}
     </div>
   );
 }
