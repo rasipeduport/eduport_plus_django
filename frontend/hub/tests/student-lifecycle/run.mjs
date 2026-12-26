@@ -109,6 +109,7 @@ const rows = () => [...document.querySelectorAll('tbody tr')];
 const codes = () => rows().map((tr) => (tr.textContent.match(/EDP\d+/) ?? [''])[0]);
 const headers = () => [...document.querySelectorAll('th')].map((th) => clean(th.textContent));
 const badgeOf = (tr) => tr.querySelector('[data-slot="badge"]');
+const searchBox = () => document.querySelector('input[placeholder^="Search by name"]');
 
 async function optionsOf(label) {
   const trigger = document.querySelector(`[aria-label="${label}"]`);
@@ -159,12 +160,21 @@ test('Students list: a Status column with one badge style per status; All includ
   serve(() => ({}));
   await open('students', { students: ROSTER, user: admin, onChanged() {}, path: '/students' });
   assert.ok(headers().includes('Status'), headers().join(', '));
+  assert.ok(!headers().includes('Email'), 'the always-blank Email column is hidden');
   assert.deepEqual(codes(), ['EDP1', 'EDP2', 'EDP3', 'EDP4']);
   const badges = Object.fromEntries(rows().map((tr) => [codes()[rows().indexOf(tr)], badgeOf(tr)]));
   assert.deepEqual(Object.fromEntries(Object.entries(badges).map(([code, el]) => [code, [clean(el.textContent), el.dataset.variant]])), {
     EDP1: ['Pending', 'info'], EDP2: ['Activated', 'success'], EDP3: ['Inactive', 'warning'], EDP4: ['Expired', 'secondary'],
   });
   assert.ok(!text().includes('Expired Students'), 'no separate expired section');
+});
+
+test('Students list: the columns in the agreed order (Country after Mobile, Remarks and Autopay before the dates)', async () => {
+  serve(() => ({}));
+  const seller = { ...admin, permissions: [...admin.permissions, 'accounts.manage_initial_sales'] };
+  await open('students', { students: ROSTER, user: seller, onChanged() {}, path: '/students' });
+  assert.deepEqual(headers().filter(Boolean), ['Student ID', 'Name', 'Status', 'Mobile', 'Country', 'Mentor', 'Tutor', 'Class Quota',
+    'State', 'School', 'Grade', 'Syllabus', 'Remarks for Mentor', 'Autopay', 'Admission Date', 'Joined At']);
 });
 
 test('Students list: the filter counts the rows it was given and narrows the list, kept in ?status=', async () => {
@@ -204,7 +214,7 @@ test('Students list: sorts by status both ways, and the sort, the filter and the
   assert.deepEqual(codes(), ['EDP4', 'EDP3', 'EDP2', 'EDP1', 'EDP5'], 'descending');
   await choose('Filter by status', 'Pending (2)');
   assert.deepEqual(codes(), ['EDP1', 'EDP5']);
-  await setValue(document.querySelector('input[placeholder="Filter by name..."]'), 'Two');
+  await setValue(searchBox(), 'Two');
   assert.deepEqual(codes(), ['EDP5'], 'search within the filter');
   await choose('Filter by status', 'All (5)');
   assert.deepEqual(codes(), ['EDP5'], 'the search stays when the filter changes');
@@ -216,6 +226,80 @@ test('Students list: tutors see the status, and no Expired filter (they are neve
   assert.ok(headers().includes('Status'), headers().join(', '));
   assert.deepEqual(await optionsOf('Filter by status'), ['All (3)', 'Pending (1)', 'Activated (1)', 'Inactive (1)']);
   assert.equal(document.querySelectorAll('tbody button[aria-haspopup="menu"]').length, 0, 'no admin row menu');
+});
+
+test('Students search: finds a student by name or by Student ID, any case, whole or part, spaces ignored', async () => {
+  serve(() => ({}));
+  const roster = [...ROSTER, student('EDP00046', 'Zayan Asif', 'pending'), student('EDP00146', 'Omar', 'activated')];
+  await open('students', { students: roster, user: admin, onChanged() {}, path: '/students' });
+  assert.equal(searchBox()?.placeholder, 'Search by name, Student ID or mobile...');
+  await setValue(searchBox(), 'EDP00046');
+  assert.deepEqual(codes(), ['EDP00046'], 'the full Student ID');
+  await setValue(searchBox(), '  edp00046 ');
+  assert.deepEqual(codes(), ['EDP00046'], 'lower case, with spaces around it');
+  await setValue(searchBox(), '0046');
+  assert.deepEqual(codes(), ['EDP00046'], 'part of the Student ID');
+  await setValue(searchBox(), '46');
+  assert.deepEqual(codes(), ['EDP00046', 'EDP00146'], 'every ID that contains it');
+  await setValue(searchBox(), 'zayan');
+  assert.deepEqual(codes(), ['EDP00046'], 'names still match');
+  await setValue(searchBox(), 'EDP99999');
+  assert.ok(text().includes('No students found.'));
+  await setValue(searchBox(), '');
+  assert.equal(codes().length, roster.length, 'clearing the box shows everyone');
+});
+
+test('Students search: the Student ID search works with the status filter, and for tutors', async () => {
+  serve(() => ({}));
+  await open('students', { students: ROSTER, user: admin, onChanged() {}, path: '/students?status=inactive' });
+  await setValue(searchBox(), 'EDP3');
+  assert.deepEqual(codes(), ['EDP3']);
+  await setValue(searchBox(), 'EDP2');
+  assert.ok(text().includes('No inactive students found.'), 'an ID outside the filter is not shown');
+  await cleanup(); cleanup = null;
+  await open('students', { students: ROSTER.filter((s) => s.status !== 'expired'), user: tutor, path: '/students' });
+  assert.equal(searchBox()?.placeholder, 'Search by name or Student ID...', 'tutors are not served mobiles, so not offered them');
+  await setValue(searchBox(), 'edp1');
+  assert.deepEqual(codes(), ['EDP1']);
+  await setValue(searchBox(), 'Bala');
+  assert.deepEqual(codes(), ['EDP3']);
+});
+
+test('Students search: finds a student by mobile number, however it is typed or pasted', async () => {
+  serve(() => ({}));
+  const roster = [...ROSTER, student('EDP00046', 'Zayan Asif', 'pending', { mobile_number: '+971562464411' }),
+    student('EDP00007', 'Advaith', 'activated', { mobile_number: '+919946121072' }),
+    student('EDP00008', 'Vaiga', 'inactive', { mobile_number: '971504614460' })];
+  await open('students', { students: roster, user: admin, onChanged() {}, path: '/students' });
+  for (const typed of ['+971562464411', '+971 56 246 4411', '+971-56-246-4411', '971562464411', '00971562464411',
+    '0562464411', '056 246 4411', '562464411', '(056) 246-4411']) {
+    await setValue(searchBox(), typed);
+    assert.deepEqual(codes(), ['EDP00046'], typed);
+  }
+  await setValue(searchBox(), '09946121072');
+  assert.deepEqual(codes(), ['EDP00007'], 'an Indian number with its trunk 0');
+  await setValue(searchBox(), '+971 50 461 4460');
+  assert.deepEqual(codes(), ['EDP00008'], 'a stored number without its +');
+  await setValue(searchBox(), '44114');
+  assert.ok(text().includes('No students found.'), 'five digits search mobiles, but only where they appear in order');
+  await setValue(searchBox(), '24644');
+  assert.deepEqual(codes(), ['EDP00046'], 'five digits from the middle of a mobile');
+  await setValue(searchBox(), '46');
+  assert.deepEqual(codes(), ['EDP00046'], 'a short number is a Student ID search: the mobiles containing 46 are left out');
+  await setValue(searchBox(), '0046');
+  assert.deepEqual(codes(), ['EDP00046'], 'its leading zeros are not dropped for the Student ID');
+  await setValue(searchBox(), 'Zayan 562464411');
+  assert.ok(text().includes('No students found.'), 'a name and digits together are not a phone number');
+});
+
+test('Students search: tutors cannot find a student by a mobile they are not served', async () => {
+  serve(() => ({}));
+  const roster = [student('EDP00046', 'Zayan Asif', 'pending', { mobile_number: '+971562464411' }), ...ROSTER.filter((s) => s.status !== 'expired')];
+  await open('students', { students: roster, user: tutor, path: '/students' });
+  await setValue(searchBox(), '+971562464411');
+  assert.ok(text().includes('No students found.'), 'the tutor columns ignore the number even if a row carried it');
+  await setValue(searchBox(), 'EDP00046');
+  assert.deepEqual(codes(), ['EDP00046']);
 });
 
 // ============================================================ Hub: the cards
@@ -260,7 +344,7 @@ test('Students cards: a card filters the table, another switches it, the same on
 test('Students toolbar: search, then Columns, then the status filter right after it', async () => {
   serve(() => ({}));
   await open('students', { students: ROSTER, user: admin, onChanged() {}, path: '/students' });
-  const search = document.querySelector('input[placeholder="Filter by name..."]');
+  const search = searchBox();
   const toolbar = [...search.parentElement.children];
   const columnsButton = toolbar.find((el) => clean(el.textContent) === 'Columns');
   assert.deepEqual([toolbar.indexOf(search), toolbar.indexOf(columnsButton), toolbar.indexOf(statusTrigger())], [0, 1, 2]);
@@ -272,9 +356,9 @@ test('Students: a card, the name search, sorting and hiding a column all work to
   const roster = [...ROSTER, student('EDP5', 'Cara Two', 'pending')];
   await open('students', { students: roster, user: admin, onChanged() {}, path: '/students' });
   await click(card('Pending'));
-  await setValue(document.querySelector('input[placeholder="Filter by name..."]'), 'Two');
+  await setValue(searchBox(), 'Two');
   assert.deepEqual(codes(), ['EDP5']);
-  await setValue(document.querySelector('input[placeholder="Filter by name..."]'), '');
+  await setValue(searchBox(), '');
   assert.deepEqual(codes(), ['EDP1', 'EDP5'], 'Student ID ascending, as the table opens');
   await click(button('Student ID', document.querySelector('thead')));
   assert.deepEqual(codes(), ['EDP5', 'EDP1'], 'sorted descending within the card');
@@ -285,6 +369,138 @@ test('Students: a card, the name search, sorting and hiding a column all work to
   assert.ok(!headers().includes('Grade'), headers().join(', '));
   assert.deepEqual(codes(), ['EDP5', 'EDP1'], 'hiding a column keeps the filter and the sort');
   assert.equal(card('Pending').getAttribute('aria-pressed'), 'true');
+});
+
+// ================================================ Hub: Overview card edits
+const reassigner = { ...admin, permissions: [...admin.permissions, 'accounts.reassign_student_staff'] };
+const INEZ = student('EDP00001', 'Inez Asif', 'expired', {
+  profile: { email: null }, mobile_number: '+971562464411', country: 'United Arab Emirates', state: 'Dubai',
+  school_name: 'TMS', grade: '10', syllabus: 'CBSE', admission_date: '2025-12-14', timezone: 'Asia/Dubai',
+  remarks_for_mentor: 'Prefers evenings', meet_link: null,
+  mentor_profile: { id: 'm1', full_name: 'Rahina', email: 'rahina@example.com' },
+  tutor_profile: { id: 't1', full_name: 'ABHIRAM SG', email: 'abhiram@example.com' },
+});
+const cardNamed = (title) => [...document.querySelectorAll('[data-slot="card"]')]
+  .find((el) => clean(el.querySelector('[data-slot="card-title"]')?.textContent) === title);
+const editIn = (title) => cardNamed(title)?.querySelector('button[aria-label^="Edit"], button[aria-label^="Reassign"]');
+const field = (id) => document.getElementById(id);
+const puts = () => calls().filter((c) => c.method === 'PUT');
+// Every editor is a centred dialog, as Reassign Mentor / Tutor is; none is a side sheet.
+const assertCentredDialog = (title) => {
+  const content = document.querySelector('[data-slot="dialog-content"]');
+  assert.ok(content, `${title}: a centred dialog`);
+  assert.equal(document.querySelector('[data-slot="sheet-content"]'), null, `${title}: not a side sheet`);
+  assert.equal(clean(content.querySelector('[data-slot="dialog-title"]')?.textContent), title);
+};
+
+test('Overview: Contact, Academic and Assigned staff each have an edit for whoever may change them', async () => {
+  serve(() => ({}));
+  await open('overview', { student: INEZ, user: reassigner, onChanged() {} });
+  assert.deepEqual(['Contact', 'Academic', 'Assigned staff'].map((t) => editIn(t)?.getAttribute('aria-label')),
+    ['Edit contact', 'Edit academic details', 'Reassign mentor / tutor']);
+  assert.ok(cardNamed('Contact').querySelector('a[aria-label="Call student"]'), 'the call button stays');
+  await cleanup(); cleanup = null;
+  // Mentors edit details but do not reassign staff; tutors change nothing.
+  await open('overview', { student: INEZ, user: mentor, onChanged() {} });
+  assert.deepEqual(['Contact', 'Academic', 'Assigned staff'].map((t) => editIn(t)?.getAttribute('aria-label') ?? null),
+    ['Edit contact', 'Edit academic details', null]);
+  await cleanup(); cleanup = null;
+  const { mobile_number, country, state, remarks_for_mentor, ...served } = INEZ;
+  await open('overview', { student: served, user: tutor, onChanged() {} });
+  assert.equal(document.querySelectorAll('button[aria-label^="Edit"], button[aria-label^="Reassign"]').length, 0);
+});
+
+test('Overview: Edit contact shows and sends only the contact fields, then the profile is read again', async () => {
+  serve(() => ({ status: 'updated' }));
+  let changed = 0;
+  await open('overview', { student: INEZ, user: admin, onChanged() { changed++; } });
+  await click(editIn('Contact'));
+  assertCentredDialog('Edit Contact');
+  assert.ok(text().includes('Update the contact details for EDP00001.'));
+  assert.deepEqual(['profile-mobile_number', 'profile-country', 'profile-state'].map((id) => field(id)?.value),
+    ['+971562464411', 'United Arab Emirates', 'Dubai']);
+  for (const id of ['profile-full_name', 'profile-school_name', 'profile-remarks', 'profile-timezone']) assert.equal(field(id), null, id);
+  await setValue(field('profile-mobile_number'), ' +971500000001 ');
+  await setValue(field('profile-state'), '');
+  await click(button('Save changes'));
+  assert.deepEqual(puts().map((c) => [c.url, c.data]), [['/api/students/',
+    { id: 'edp00001', mobile_number: '+971500000001', country: 'United Arab Emirates', state: null }]]);
+  assert.equal(changed, 1);
+  assert.equal(dialog(), null, 'the dialog closes');
+});
+
+test('Overview: Edit academic details sends its fields, and the time zone only when it changed', async () => {
+  serve(() => ({ status: 'updated' }));
+  await open('overview', { student: INEZ, user: admin, onChanged() {} });
+  await click(editIn('Academic'));
+  assertCentredDialog('Edit Academic Details');
+  assert.deepEqual(['profile-school_name', 'profile-grade', 'profile-syllabus', 'profile-admission_date'].map((id) => field(id)?.value),
+    ['TMS', '10', 'CBSE', '2025-12-14']);
+  assert.ok(field('profile-timezone'), 'the time zone the card shows');
+  assert.equal(field('profile-mobile_number'), null);
+  await setValue(field('profile-grade'), '11');
+  await click(button('Save changes'));
+  assert.deepEqual(puts().at(-1).data, { id: 'edp00001', school_name: 'TMS', grade: '11', syllabus: 'CBSE', admission_date: '2025-12-14' },
+    'an unchanged time zone is not sent');
+  await click(editIn('Academic'));
+  assert.equal(field('profile-grade').value, '10', 'reopened from the student as served, not the last form');
+  field('profile-timezone').focus();
+  await keyDown(field('profile-timezone'), 'Enter');
+  await click([...document.querySelectorAll('[role="option"]')].find((el) => clean(el.textContent) === 'Not set'));
+  await click(button('Save changes'));
+  assert.equal(puts().at(-1).data.timezone, null, '"Not set" clears it');
+});
+
+test('Overview: a refused save stays open with the message', async () => {
+  serve((entry) => (entry.method === 'PUT' ? fail(403, { message: 'You can only update details for your allocated students.' }) : {}));
+  let changed = 0;
+  await open('overview', { student: INEZ, user: mentor, onChanged() { changed++; } });
+  await click(editIn('Contact'));
+  await click(button('Save changes'));
+  assert.ok(dialog(), 'still open');
+  assert.ok(text().includes('You can only update details for your allocated students.'));
+  assert.equal(changed, 0);
+});
+
+test('Overview: the Assigned staff edit opens Reassign Mentor / Tutor and saves through it', async () => {
+  serve((entry) => entry.url === '/api/mentors/' ? { mentors: [{ id: 'm1', full_name: 'Rahina' }, { id: 'm2', full_name: 'Sana' }] }
+    : entry.url === '/api/tutors/' ? { tutors: [{ id: 't1', full_name: 'ABHIRAM SG' }] } : { success: true });
+  let changed = 0;
+  await open('overview', { student: INEZ, user: reassigner, onChanged() { changed++; } });
+  await click(editIn('Assigned staff'));
+  assertCentredDialog('Reassign Mentor / Tutor');
+  field('reassign-mentor').focus();
+  await keyDown(field('reassign-mentor'), 'Enter');
+  await click([...document.querySelectorAll('[role="option"]')].find((el) => clean(el.textContent) === 'Sana'));
+  await click(button('Save'));
+  assert.deepEqual(calls().filter((c) => c.method === 'POST').map((c) => [c.url, c.data]),
+    [['/api/students/reassign/', { id: 'edp00001', mentor: 'm2', tutor: 't1' }]]);
+  assert.equal(changed, 1);
+});
+
+test('Profile header: Edit Profile in the menu is the same centred dialog, with every field, sending them all', async () => {
+  serve(() => ({ status: 'updated' }));
+  let changed = 0;
+  await open('header', { student: INEZ, user: admin, onChanged() { changed++; }, path: '/students/edp00001' });
+  await menuItems();
+  await click(menuItem('Edit Profile'));
+  assertCentredDialog('Edit Profile');
+  assert.deepEqual(['profile-full_name', 'profile-mobile_number', 'profile-school_name', 'profile-remarks'].map((id) => field(id)?.value),
+    ['Inez Asif', '+971562464411', 'TMS', 'Prefers evenings']);
+  assert.equal(field('profile-timezone'), null, 'the time zone stays with the Academic card');
+  await setValue(field('profile-full_name'), '');
+  await click(button('Save changes'));
+  // The browser's own required check stops the save before it is sent.
+  assert.equal(field('profile-full_name').validity.valueMissing, true);
+  assert.equal(puts().length, 0, 'a blank name is not sent');
+  assert.ok(dialog(), 'still open');
+  await setValue(field('profile-full_name'), 'Inez  Asif ');
+  await click(button('Save changes'));
+  assert.deepEqual(puts().map((c) => c.data), [{ id: 'edp00001', full_name: 'Inez  Asif', mobile_number: '+971562464411',
+    country: 'United Arab Emirates', state: 'Dubai', school_name: 'TMS', grade: '10', syllabus: 'CBSE',
+    admission_date: '2025-12-14', remarks_for_mentor: 'Prefers evenings' }]);
+  assert.equal(changed, 1);
+  assert.equal(dialog(), null);
 });
 
 // ==================================================== Hub: profile actions

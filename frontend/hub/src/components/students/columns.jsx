@@ -6,6 +6,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { PERMISSIONS, can } from '@/lib/access';
+import { matchesStudentSearch } from '@/lib/student-search';
 import { formatDate, getInitials } from '@/lib/utils';
 import { ActionCell } from './action-cell';
 import { statusColumn } from './status-column';
@@ -78,15 +79,18 @@ export function createColumns(user, onChanged) {
       },
       enableHiding: false,
     },
-    ...(isAdmin
-      ? [
-          {
-            id: 'email',
-            header: 'Email',
-            accessorFn: (row) => row.profile?.email ?? '',
-          },
-        ]
-      : []),
+    // Email column hidden for now: it is the student's Learn sign-in email,
+    // which student accounts never have (they sign in with a username), so it
+    // was always blank. Kept here to bring back if students get an email.
+    // ...(isAdmin
+    //   ? [
+    //       {
+    //         id: 'email',
+    //         header: 'Email',
+    //         accessorFn: (row) => row.profile?.email ?? '',
+    //       },
+    //     ]
+    //   : []),
     {
       accessorKey: 'student_code',
       header: ({ column }) => (
@@ -104,14 +108,8 @@ export function createColumns(user, onChanged) {
     {
       accessorKey: 'full_name',
       header: 'Name',
+      filterFn: matchesStudentSearch,
     },
-    ...(isAdmin && can(user, PERMISSIONS.manageInitialSales) ? [{
-      id: 'autopay', header: 'Autopay',
-      cell: ({ row }) => {
-        const agreement = row.original.autopay;
-        return agreement ? <div className="space-y-1 text-xs"><Badge variant={agreement.setup_status === 'READY' && !agreement.attention_status ? 'success' : 'warning'}>{(agreement.attention_status || agreement.status).replaceAll('_', ' ')}</Badge><p>{agreement.creator} · {agreement.creator_role}</p>{agreement.collection_engine === 'STRIPE_BILLING' ? <p>Stripe Billing · {agreement.stripe_subscription_status || agreement.billing_status.replaceAll('_', ' ')}</p> : null}<p>{agreement.next_collection_at ? new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeZone: agreement.billing_timezone }).format(new Date(agreement.next_collection_at)) : 'No future collection'}</p></div> : '—';
-      },
-    }] : []),
     statusColumn,
     {
       accessorKey: 'mobile_number',
@@ -119,9 +117,9 @@ export function createColumns(user, onChanged) {
       cell: ({ row }) => row.getValue('mobile_number') || '—',
     },
     {
-      accessorKey: 'remarks_for_mentor',
-      header: 'Remarks for Mentor',
-      cell: ({ row }) => <RemarksCell remarks={row.getValue('remarks_for_mentor')} />,
+      accessorKey: 'country',
+      header: 'Country',
+      cell: ({ row }) => row.getValue('country') || '—',
     },
     ...(isAdmin
       ? [
@@ -138,9 +136,9 @@ export function createColumns(user, onChanged) {
       accessorFn: (row) => row.tutor_profile?.full_name || row.tutor_profile?.email || 'Not Assigned',
     },
     {
-      accessorKey: 'country',
-      header: 'Country',
-      cell: ({ row }) => row.getValue('country') || '—',
+      accessorKey: 'total_class_quota',
+      header: 'Class Quota',
+      cell: ({ row }) => row.getValue('total_class_quota') ?? 0,
     },
     ...(isAdmin
       ? [
@@ -167,6 +165,18 @@ export function createColumns(user, onChanged) {
       cell: ({ row }) => row.getValue('syllabus') || '—',
     },
     {
+      accessorKey: 'remarks_for_mentor',
+      header: 'Remarks for Mentor',
+      cell: ({ row }) => <RemarksCell remarks={row.getValue('remarks_for_mentor')} />,
+    },
+    ...(isAdmin && can(user, PERMISSIONS.manageInitialSales) ? [{
+      id: 'autopay', header: 'Autopay',
+      cell: ({ row }) => {
+        const agreement = row.original.autopay;
+        return agreement ? <div className="space-y-1 text-xs"><Badge variant={agreement.setup_status === 'READY' && !agreement.attention_status ? 'success' : 'warning'}>{(agreement.attention_status || agreement.status).replaceAll('_', ' ')}</Badge><p>{agreement.creator} · {agreement.creator_role}</p>{agreement.collection_engine === 'STRIPE_BILLING' ? <p>Stripe Billing · {agreement.stripe_subscription_status || agreement.billing_status.replaceAll('_', ' ')}</p> : null}<p>{agreement.next_collection_at ? new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeZone: agreement.billing_timezone }).format(new Date(agreement.next_collection_at)) : 'No future collection'}</p></div> : '—';
+      },
+    }] : []),
+    {
       accessorKey: 'admission_date',
       header: 'Admission Date',
       cell: ({ row }) => {
@@ -179,11 +189,6 @@ export function createColumns(user, onChanged) {
       accessorKey: 'created_at',
       header: 'Joined At',
       cell: ({ row }) => <span>{formatDate(row.getValue('created_at'))}</span>,
-    },
-    {
-      accessorKey: 'total_class_quota',
-      header: 'Class Quota',
-      cell: ({ row }) => row.getValue('total_class_quota') ?? 0,
     },
     {
       id: 'actions',
