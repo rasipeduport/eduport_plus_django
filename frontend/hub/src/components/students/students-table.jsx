@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom';
 import { DataTable } from '@/components/data-table';
 import { FilterSelect } from '@/components/page/list-toolbar';
 import { PERMISSIONS, can } from '@/lib/access';
+import { studentSearchPlaceholder } from '@/lib/student-search';
 import { STUDENT_STATUSES, studentStatus } from '@/lib/student-status';
 import { createColumns } from './columns';
 import { tutorColumns } from './tutor-columns';
@@ -58,8 +59,10 @@ export function StudentsTable({ students, user, onChanged }) {
       <DataTable
         columns={tableColumns}
         data={shown}
+        // The box filters the Name column, whose filterFn also matches the
+        // Student ID and (in the full record only) the mobile number.
         filterColumn="full_name"
-        filterPlaceholder="Filter by name..."
+        filterPlaceholder={studentSearchPlaceholder(fullRecord)}
         emptyMessage={status ? `No ${studentStatus(status).label.toLowerCase()} students found.` : 'No students found.'}
         initialSorting={[{ id: 'student_code', desc: false }]}
         initialColumnPinning={{ right: ['actions'] }}

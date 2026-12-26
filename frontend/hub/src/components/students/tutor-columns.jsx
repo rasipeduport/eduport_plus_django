@@ -2,6 +2,7 @@ import { ArrowUpDownIcon } from 'lucide-react';
 
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
+import { matchesNameOrStudentId } from '@/lib/student-search';
 import { getInitials } from '@/lib/utils';
 import { TutorActionCell } from './tutor-action-cell';
 import { statusColumn } from './status-column';
@@ -48,6 +49,7 @@ export const tutorColumns = [
   {
     accessorKey: 'full_name',
     header: 'Name',
+    filterFn: matchesNameOrStudentId,
   },
   statusColumn,
   {
