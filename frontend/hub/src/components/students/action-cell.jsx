@@ -14,7 +14,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { EXAM_VIEW, PERMISSIONS, SESSION_VIEW, can, canAny } from '@/lib/access';
 import { ACTION_LABELS, STATUS_ACTIONS, studentStatus } from '@/lib/student-status';
-import { EditStudentProfileSheet } from './edit-student-profile-sheet';
+import { EditStudentProfileDialog } from './edit-student-profile-dialog';
 import { StudentStatusDialog } from './student-status-dialog';
 import { ReassignStaffDialog } from './reassign-staff-dialog';
 import { StudentHistorySheet } from './student-history-sheet';
@@ -127,7 +127,7 @@ export function ActionCell({ student, user, onChanged, showProfileLink = true })
       </DropdownMenu>
 
       {canChange ? (
-        <EditStudentProfileSheet student={student} open={profileOpen} onOpenChange={setProfileOpen} onSaved={onChanged} />
+        <EditStudentProfileDialog student={student} open={profileOpen} onOpenChange={setProfileOpen} onSaved={onChanged} />
       ) : null}
       {canChangeStatus && statusAction ? (
         <StudentStatusDialog

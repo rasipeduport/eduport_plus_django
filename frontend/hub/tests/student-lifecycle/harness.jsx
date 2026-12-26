@@ -5,6 +5,7 @@ import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
 import { StudentsTable } from '@/components/students/students-table';
 import StudentsPage from '@/pages/StudentsPage';
 import { ProfileHeader } from '@/components/students/profile/profile-header';
+import { OverviewTab } from '@/components/students/profile/overview-tab';
 import { KpiCards } from '@/components/dashboard/kpi-cards';
 import { InvitationsTable } from '@/components/invitations/invitations-table';
 import InvitationsPage from '@/pages/InvitationsPage';
@@ -56,6 +57,7 @@ export async function mount(kind, props = {}) {
     kind === 'students' ? <StudentsTable {...rest} />
       : kind === 'students-page' ? <StudentsPage {...rest} />
       : kind === 'header' ? <ProfileHeader {...rest} />
+      : kind === 'overview' ? <OverviewTab stats={{}} highlights={{}} onOpenTab={() => {}} {...rest} />
       : kind === 'kpi' ? <KpiCards {...rest} />
       : kind === 'invitations' ? <InvitationsTable {...rest} />
       : kind === 'invitations-page' ? <InvitationsPage {...rest} />
