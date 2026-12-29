@@ -18,6 +18,7 @@ class RoleChoices(models.TextChoices):
     TUTOR = 'TUTOR', 'Tutor'
     BDE = 'BDE', 'BDE'
     SALES_TL = 'SALES_TL', 'Sales TL'
+    FINANCE = 'FINANCE', 'Finance'
     STUDENT = 'STUDENT', 'Student'
 
 
@@ -26,8 +27,13 @@ class RoleChoices(models.TextChoices):
 # never read from this list -- only from its group's permissions, within the
 # catalogue's ceiling (accounts.authz) -- so BDE and Sales TL, whose group is
 # empty and whose ceiling is empty, reach no data until permissions for their
-# own modules are added to the catalogue.
-HUB_ROLES = (RoleChoices.ADMIN, RoleChoices.MENTOR, RoleChoices.TUTOR, RoleChoices.BDE, RoleChoices.SALES_TL)
+# own modules are added to the catalogue. Finance reads every tutor's earnings
+# and processes the payment requests administrators send it (earnings app),
+# and reaches nothing else.
+HUB_ROLES = (
+    RoleChoices.ADMIN, RoleChoices.MENTOR, RoleChoices.TUTOR, RoleChoices.BDE, RoleChoices.SALES_TL,
+    RoleChoices.FINANCE,
+)
 
 
 USERNAME_MAX_LENGTH = 150
@@ -336,7 +342,7 @@ class RoleGroup(models.Model):
     The group's permissions are configured by superusers -- Django admin or
     ``manage.py role_permissions`` -- within the catalogue's per-role ceiling
     (accounts.permission_catalogue). Seeded by migrations 0008 (Admin, Mentor,
-    Tutor) and 0009 (BDE, Sales TL, empty).
+    Tutor), 0009 (BDE, Sales TL, empty) and 0036 (Finance).
     """
     role = models.CharField(max_length=20, choices=RoleChoices.choices, primary_key=True)
     group = models.OneToOneField('auth.Group', on_delete=models.PROTECT, related_name='role_link')

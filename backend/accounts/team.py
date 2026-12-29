@@ -1,5 +1,5 @@
 """
-Team Management API: the staff accounts (Admin, Mentor, Tutor, BDE, Sales TL)
+Team Management API: the staff accounts (Admin, Mentor, Tutor, BDE, Sales TL, Finance)
 that administrators create and look after. Mounted at /api/team/ (team_urls.py).
 
 The rules, enforced here whatever the client sends:
@@ -33,6 +33,11 @@ The rules, enforced here whatever the client sends:
 * A tutor's Tutor ID (tutor_code, EPT0001...) is issued by the account itself
   when it is saved as a tutor (accounts.tutor_codes) and is read-only
   everywhere: no endpoint accepts it, and a role change keeps it.
+* A new tutor may be given their Meet link and bank details with the account,
+  all of it optional. After that the bank details are read and changed through
+  the Tutor Earnings API (earnings.bank_details), never here, and no Team
+  answer carries them; a role change keeps them, since a former tutor may
+  still be owed money.
 """
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
@@ -53,6 +58,8 @@ from activity.utils import log_activity
 from bookings.booking_service import BookingBusy, NotATutor, set_tutor_meet_link, upcoming_assignments
 from communications import outbox
 from core.pagination import paginate_queryset
+from earnings import bank_details
+from earnings.values import EarningsError
 from invitations.models import Invitation, InvitationRoleChoices
 from students.models import ELIGIBLE_STATUSES, Student
 
@@ -383,7 +390,7 @@ def clean_meet_link(value, field):
 def clean_role(value):
     role = value.strip().upper() if isinstance(value, str) else None
     if role not in HUB_ROLES:
-        raise TeamError('INVALID_ROLE', 'role must be Admin, Mentor, Tutor, BDE or Sales TL.')
+        raise TeamError('INVALID_ROLE', 'role must be Admin, Mentor, Tutor, BDE, Sales TL or Finance.')
     return role
 
 
@@ -435,10 +442,13 @@ class TeamListView(TeamView):
     GET  /api/team/ -- staff accounts, newest first. Filters: ?role=,
          ?status=active|deactivated, ?q= (username, email, name or Tutor ID). Opt-in
          paging with ?page= (core.pagination).
-    POST /api/team/ -- create a staff account holding a temporary password.
+    POST /api/team/ -- create a staff account holding a temporary password. A
+         TUTOR's may also carry their Meet link and bank details, each
+         optional: they are saved with the account, or neither is.
     """
     permission_classes = [IsAuthenticated, TeamAccess]
     create_fields = ('username', 'email', 'full_name', 'role', 'mobile_number', 'temporary_password')
+    tutor_fields = ('tutor_meet_link', *bank_details.FIELDS)
 
     def get(self, request, *args, **kwargs):
         accounts = staff_accounts().select_related('invited_by').prefetch_related('user_permissions__content_type')
@@ -467,10 +477,11 @@ class TeamListView(TeamView):
     @sensitive_variables('data', 'temporary_password')
     def post(self, request, *args, **kwargs):
         data = request_fields(
-            request, self.create_fields,
+            request, self.create_fields + self.tutor_fields,
             required=('username', 'email', 'full_name', 'role', 'temporary_password'),
         )
         role = clean_role(data['role'])
+        meet_link, bank = self.clean_tutor_fields(request, role, data)
         temporary_password = data['temporary_password']
 
         with transaction.atomic():
@@ -481,6 +492,7 @@ class TeamListView(TeamView):
                 full_name=clean_full_name(data['full_name']),
                 mobile_number=clean_mobile_number(data.get('mobile_number')),
                 role=role,
+                tutor_meet_link=meet_link,
                 invited_by=request.user,
                 is_staff=False,
                 must_change_password=True,
@@ -491,6 +503,7 @@ class TeamListView(TeamView):
                 account.save()
             except IntegrityError:
                 raise TeamError('CONFLICT', 'That username or email was just taken.', status.HTTP_409_CONFLICT)
+            bank_change = bank_details.write(request.user, account, bank) if bank else None
 
         log_activity(
             action='staff.create',
@@ -502,10 +515,28 @@ class TeamListView(TeamView):
                 "username": account.username,
                 # The Tutor ID the new tutor was issued (accounts.tutor_codes).
                 **({"tutor_code": account.tutor_code} if account.tutor_code else {}),
+                # That they were given a Meet link, never the link.
+                **({"meet_link_set": True} if meet_link else {}),
             },
             request=request,
         )
+        if bank_change is not None:
+            bank_details.log_change(request.user, account, bank_change, request=request)
         return Response(member_payload(account), status=status.HTTP_201_CREATED)
+
+    def clean_tutor_fields(self, request, role, data):
+        """The (Meet link, bank details given) of a new account: only a tutor has either."""
+        meet_link = clean_meet_link(data.get('tutor_meet_link'), 'tutor_meet_link')
+        try:
+            bank = {field: value for field, value in bank_details.clean(data).items() if value}
+        except EarningsError as exc:
+            raise TeamError('INVALID_BANK_DETAILS', exc.message, fields=[exc.extra['field']])
+        given = [*(['tutor_meet_link'] if meet_link else []), *bank]
+        if given and role != RoleChoices.TUTOR:
+            raise TeamError('NOT_A_TUTOR', 'Only a tutor has a Meet link and bank details here.', fields=given)
+        if bank and not has_app_permission(request.user, 'accounts.manage_tutor_bank_details', request):
+            raise TeamError('FORBIDDEN', "You cannot set a tutor's bank details.", status.HTTP_403_FORBIDDEN, fields=list(bank))
+        return meet_link, bank
 
 
 class TeamMemberView(TeamView):

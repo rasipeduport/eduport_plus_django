@@ -23,7 +23,16 @@ from pathlib import Path
 from django.test import SimpleTestCase, TestCase, override_settings
 
 from core.phase1_authz_expectations import BDE_TRANSPORTS, apply_reviewed_changes
-from core.authz_matrix import NEW_ROLES, add_new_role_accounts, api_routes, build_world, exercised_routes, run_matrix
+from core.authz_matrix import (
+    NEW_ROLES,
+    SCENARIOS,
+    add_new_role_accounts,
+    api_routes,
+    build_world,
+    exercised_routes,
+    run_matrix,
+    run_scenario,
+)
 
 DATA_DIR = Path(__file__).resolve().parent / 'authz_matrix_data'
 BASELINE = DATA_DIR / 'baseline.json'
@@ -282,6 +291,17 @@ BDE_WORKSPACE['sales.quote_create']['fields'] = sorted([
 ])
 
 
+# Finance's: every tutor's earnings, the payment requests and where tutors are paid (accounts.0036). In each it is
+# answered exactly as an administrator is; in every other scenario -- sending or cancelling a request, a direct
+# payment, a void, the rates and corrections among them -- as the account whose role nothing knows.
+FINANCE_PERMISSIONS = ['accounts.manage_tutor_bank_details', 'accounts.process_tutor_payments', 'accounts.view_tutor_earnings']
+FINANCE_WORKSPACE = {
+    'earnings.overview', 'earnings.rates', 'earnings.review', 'earnings.tutor', 'earnings.tutor_entries', 'earnings.dashboard',
+    'earnings.payment_requests', 'earnings.payment_request', 'earnings.payment_request_review',
+    'earnings.payment_request_record', 'earnings.bank_details', 'earnings.bank_details_change',
+}
+
+
 @override_settings(STRIPE_WEBHOOK_SECRET='whsec_matrix_only')
 @override_settings(LEARN_INVITATION_KEYS=['MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA='])
 class AuthorizationMatrixTests(TestCase):
@@ -317,11 +337,13 @@ class AuthorizationMatrixTests(TestCase):
         # Sales TL's catalogue permissions (0015) open no endpoint yet: in every
         # scenario open to signed-in accounts it must be answered as the
         # account whose role nothing knows -- no data and no action -- but for
-        # the permissions /me lists. So must BDE, except where its own
-        # workspace shows (BDE_WORKSPACE above). This is the Sales TL ceiling.
+        # the permissions /me lists. So must BDE and Finance, except where their
+        # own workspaces show (BDE_WORKSPACE, FINANCE_WORKSPACE above).
         world = build_world()
         add_new_role_accounts(world)
         results = self.run_quietly(world, like_unknown=tuple(NEW_ROLES))
+        as_admin = {scenario.sid: run_scenario(world, scenario, 'admin') for scenario in SCENARIOS
+                    if scenario.sid in FINANCE_WORKSPACE}
 
         def as_anyone(result, caller):
             # The caller's own account (in /me, say) is the one thing that may differ.
@@ -335,13 +357,17 @@ class AuthorizationMatrixTests(TestCase):
                 return {**unknown, 'capture': {**unknown['capture'], 'permissions': BDE_PERMISSIONS}}
             if caller == 'sales_tl' and scenario == 'auth.me':
                 return {**unknown, 'capture': {**unknown['capture'], 'permissions': SALES_TL_PERMISSIONS}}
+            if caller == 'finance' and scenario == 'auth.me':
+                return {**unknown, 'capture': {**unknown['capture'], 'permissions': FINANCE_PERMISSIONS}}
+            if caller == 'finance' and scenario in FINANCE_WORKSPACE:
+                return as_anyone(as_admin[scenario], 'admin')
             if caller == 'bde' and scenario in BDE_WORKSPACE:
                 return BDE_WORKSPACE[scenario]
             return unknown
 
         scenarios = sorted({key.split(' @ ')[0] for key in results})
         self.assertGreater(len(scenarios), 100)
-        self.assertLessEqual(set(BDE_WORKSPACE), set(scenarios))
+        self.assertLessEqual(set(BDE_WORKSPACE) | FINANCE_WORKSPACE, set(scenarios))
         for scenario in scenarios:
             unknown = as_anyone(results[f'{scenario} @ unknown'], 'unknown')
             for caller in NEW_ROLES:

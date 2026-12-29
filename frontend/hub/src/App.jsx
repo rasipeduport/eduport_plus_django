@@ -26,6 +26,7 @@ import TutorMainDashboardPage from './pages/TutorMainDashboardPage';
 import TutorAdmissionsDashboardPage from './pages/TutorAdmissionsDashboardPage';
 import TutorReportPage from './pages/TutorReportPage';
 import BdeDashboardPage from './pages/BdeDashboardPage';
+import FinanceDashboardPage from './pages/FinanceDashboardPage';
 import EnquiriesPage from './pages/EnquiriesPage';
 import EnquiryPage from './pages/EnquiryPage';
 import LeadsPage from './pages/LeadsPage';
@@ -48,7 +49,7 @@ import TutorEarningsPage from './pages/TutorEarningsPage';
 import TutorEarningsDetailPage from './pages/TutorEarningsDetailPage';
 import AdditionalHoursPage from './pages/AdditionalHoursPage';
 import MyEarningsPage from './pages/MyEarningsPage';
-import { canOpenPage, homePage, isAdmin, isBde, isTutor } from './lib/access';
+import { canOpenPage, homePage, isAdmin, isBde, isFinance, isTutor } from './lib/access';
 import { legacyBookingsPath, legacyTutorBookingsPath } from './lib/bookings';
 
 /** A link to the former single Bookings page, sent on to its type's page (lib/bookings legacyBookingsPath). */
@@ -88,7 +89,8 @@ function HubRoutes({ user, logout }) {
             the Admin Hub's common dashboard, still to come (their academics
             dashboard is /academics-dashboard); a tutor's the Tutor Hub's Main
             Dashboard, across their admissions and academic work (each with its
-            own dashboard too, below); everyone else's the staff one. */}
+            own dashboard too, below); Finance's what waits to be paid to tutors;
+            everyone else's the staff one. */}
         <Route
           path="/dashboard"
           element={page(
@@ -99,6 +101,8 @@ function HubRoutes({ user, logout }) {
               <ComingSoonPage module="dashboard" />
             ) : isTutor(user) ? (
               <TutorMainDashboardPage user={user} />
+            ) : isFinance(user) ? (
+              <FinanceDashboardPage user={user} />
             ) : (
               <DashboardPage user={user} />
             )
@@ -259,9 +263,9 @@ function HubRoutes({ user, logout }) {
           element={page('/sales-syllabus', <SalesSyllabusEditorPage key="edit" />)}
         />
         <Route path="/sales-pricing" element={page('/sales-pricing', <SalesPricingPage />)} />
-        {/* Tutor Earnings, for administrators: every tutor's earnings and balance, the rates, and
-            each tutor's own page -- earnings, ledger, payments and corrections. The API checks
-            each action's own permission. */}
+        {/* Tutor Earnings, for administrators and Finance: every tutor's earnings and balance, the
+            requests to pay them, the rates, and each tutor's own page -- earnings, ledger, payments,
+            bank details and corrections. The API checks each action's own permission. */}
         <Route path="/tutor-earnings" element={page('/tutor-earnings', <TutorEarningsPage user={user} />)} />
         <Route path="/tutor-earnings/:tutorId" element={page('/tutor-earnings', <TutorEarningsDetailPage user={user} />)} />
         <Route path="/additional-hours" element={page('/additional-hours', <AdditionalHoursPage />)} />

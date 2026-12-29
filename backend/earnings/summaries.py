@@ -38,7 +38,9 @@ from .models import (
     EarningsSyncRun,
     EntryKind,
     TutorEarningsPricing,
+    OPEN_REQUESTS,
     TutorPayment,
+    TutorPaymentRequest,
 )
 from .rates import RateBook, pricing
 from .values import india_today, month_of
@@ -51,6 +53,12 @@ NONE_COUNTED = (0, ZERO, ZERO)
 # A Demo Conversion's source is the enrollment's sale: an administrator reads its id, a tutor never does --
 # not as the row's source_id, nor in its details (on the conversion, its reversal, an adjustment about it).
 ADMIN_ONLY_CONVERSION_DETAILS = ('sale_id',)
+# What a ledger row's details say about the class and its money, not about the student: all that is served to
+# someone who may not read students' records.
+CLASS_DETAILS = frozenset({
+    'started_at', 'completed_at', 'converted_at', 'demo_started_at', 'is_redemo', 'demo_amount', 'demo_rate',
+    'conversion_rate', 'incentive', 'final_amount',
+})
 BOOKING_MODELS = ((ClassType.DIAGNOSTIC, DiagnosticBooking), (ClassType.DEMO, DemoBooking))
 
 
@@ -70,6 +78,17 @@ def name_of(user):
 
 def person(user):
     return {'id': str(user.pk), 'name': name_of(user)} if user else None
+
+
+def account(user, role=None):
+    """
+    Who did something, for a history: their name and the username they sign in
+    with, so two people are never mistaken for each other -- and, given, the
+    ``role`` they held when they did it.
+    """
+    if user is None:
+        return None
+    return {**person(user), 'username': user.username, **({'role': role} if role else {})}
 
 
 def month_key(month):
@@ -186,6 +205,7 @@ def overview(month=None, search='', balance='', rate='', now=None):
     earned, paid = _sum_by(period_entries, 'tutor_id'), _sum_by(period_payments, 'tutor_id')
     counts = class_counts(period_entries)
     own_rates = RateBook.load().tutors_with_own_rates(now)
+    asked = {row.tutor_id: row for row in TutorPaymentRequest.objects.filter(status__in=OPEN_REQUESTS)}
 
     rows = []
     for tutor in tutor_accounts():
@@ -203,6 +223,9 @@ def overview(month=None, search='', balance='', rate='', now=None):
             'outstanding': money(owed),
             'balance_state': balance_state(owed, earned_all.get(tutor.pk), paid_all.get(tutor.pk)),
             'own_rates': tutor.pk in own_rates,
+            # Asked of Finance and not paid yet: no part of what is paid or owed.
+            'open_request': {'id': str(asked[tutor.pk].pk), 'status': asked[tutor.pk].status,
+                             'amount': money(asked[tutor.pk].amount)} if tutor.pk in asked else None,
         })
     owed_all = [Decimal(row['outstanding']) for row in rows]
     totals_counts = defaultdict(lambda: NONE_COUNTED)
@@ -271,8 +294,26 @@ def payment_row(payment, admin):
         'void_reason': payment.void_reason or None,
     }
     if admin:
-        row['recorded_by'] = person(payment.recorded_by)
-        row['voided_by'] = person(payment.voided_by)
+        row['recorded_by'] = account(payment.recorded_by)
+        row['voided_by'] = account(payment.voided_by)
+        # The request it was made for, if it came through Finance (earnings.payment_requests).
+        asked = getattr(payment, 'payment_request', None)
+        row['payment_request'] = {
+            'id': str(asked.id), 'amount': money(asked.amount), 'difference_reason': asked.difference_reason or None,
+            'requested_by': account(asked.requested_by),
+        } if asked is not None else None
+    return row
+
+
+def without_students(row):
+    """
+    A ledger row or a class not counted yet, for someone who may not read
+    students' records (Finance): the class, its times, rate and amount, and
+    never whose class it was.
+    """
+    row = {key: value for key, value in row.items() if key not in ('title', 'student_name', 'student_id')}
+    if 'details' in row:
+        row['details'] = {key: value for key, value in row['details'].items() if key in CLASS_DETAILS}
     return row
 
 
@@ -382,17 +423,19 @@ def _rates_for(tutor, book, now, admin):
     return out
 
 
-def tutor_earnings(tutor, month=None, admin=True, now=None):
+def tutor_earnings(tutor, month=None, admin=True, now=None, students=True):
     """
     One tutor's earnings for the period: what they earned and were paid, what
     they are owed, the breakdown by class type and by month, their rates, the
     classes not counted yet and every payment. An administrator also reads
     where each rate came from, the rate history and what needs review; the
-    tutor reads their own figures only.
+    tutor reads their own figures only. Without ``students``, no class says
+    whose it was (without_students).
     """
     now = now or timezone.now()
     entries = EarningEntry.objects.filter(tutor=tutor)
-    payments = TutorPayment.objects.filter(tutor=tutor).select_related('recorded_by', 'voided_by')
+    payments = TutorPayment.objects.filter(tutor=tutor).select_related(
+        'recorded_by', 'voided_by', 'payment_request__requested_by')
     live_payments = payments.filter(voided_at__isnull=True)
     period_entries, period_payments = _period(entries, live_payments, month)
     period_voided = _period(entries, payments.filter(voided_at__isnull=False), month)[1]
@@ -427,7 +470,7 @@ def tutor_earnings(tutor, month=None, admin=True, now=None):
         'adjustments': money(earned - counted),
         'months_breakdown': _months(entries),
         'rates': _rates_for(tutor, book, now, admin),
-        'not_counted': not_counted(tutor, now, admin=admin),
+        'not_counted': [item if students else without_students(item) for item in not_counted(tutor, now, admin=admin)],
         'payments': [payment_row(payment, admin) for payment in payments],
     }
     if admin:
@@ -436,7 +479,7 @@ def tutor_earnings(tutor, month=None, admin=True, now=None):
             'tutor': [rate_row(version) for version in book.history(tutor.pk)],
             'global': [rate_row(version) for version in book.history(None)],
         }
-        data['review'] = review_items(tutor_id=tutor.pk)
+        data['review'] = review_page(tutor_id=tutor.pk, students=students)
     return data
 
 
@@ -612,6 +655,12 @@ def review_items(tutor_id=None):
             continue
         items.append({**problem, 'entry': entry_row(entry, admin=True), 'tutor': person(entry.tutor)})
     return sorted(items, key=lambda item: item['entry']['class_end'] or '')
+
+
+def review_page(tutor_id=None, students=True):
+    """review_items as served: without ``students``, no class says whose it was."""
+    items = review_items(tutor_id)
+    return items if students else [{**item, 'entry': without_students(item['entry'])} for item in items]
 
 
 def review_item(entry):

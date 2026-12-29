@@ -232,7 +232,7 @@ class StaffDirectoryAuthorizationTests(APITestCase):
                 self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
     def test_roles_without_the_permission_cannot_read_directories(self):
-        for role in ('BDE', 'SALES_TL'):
+        for role in ('BDE', 'SALES_TL', 'FINANCE'):
             account = User.objects.create_user(
                 email=f"dir_{role.lower()}@eduport.com", password="password123", full_name=role, role=role
             )

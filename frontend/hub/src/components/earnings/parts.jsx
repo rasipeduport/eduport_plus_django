@@ -40,6 +40,7 @@ import {
   unitsLabel,
   whyItCounts,
 } from '@/lib/earnings';
+import { accountLabel } from '@/lib/tutor-payments';
 import { cn } from '@/lib/utils';
 
 /**
@@ -471,7 +472,7 @@ function notCountedAction(item) {
 }
 
 /** The classes not counted yet that may still count, and why; a tutor gets a way to act on their own. */
-export function NotCountedCard({ items, tutorView = false }) {
+export function NotCountedCard({ items, tutorView = false, students = true }) {
   return (
     <Panel
       icon={CalendarClockIcon}
@@ -492,7 +493,8 @@ export function NotCountedCard({ items, tutorView = false }) {
                 <div className="min-w-0">
                   <p className="font-medium">
                     {classTypeLabel(item.class_type, { singular: true })}
-                    {item.is_redemo ? ' (Re-Demo)' : ''} · {classSubject(item)} · {dayLabel(item.class_start)},{' '}
+                    {item.is_redemo ? ' (Re-Demo)' : ''}
+                    {students ? ` · ${classSubject(item)}` : ''} · {dayLabel(item.class_start)},{' '}
                     {timeLabel(item.class_start)}
                   </p>
                   <p className="text-muted-foreground">
@@ -524,7 +526,7 @@ const KIND_LABEL = { EARNING: 'Earning', REVERSAL: 'Reversal', ADJUSTMENT: 'Adju
  * marked so. `onReverse(entry)` offers the administrator's reversal of an
  * earning or adjustment not reversed yet.
  */
-export function LedgerCard({ title = 'Earned classes', data, admin, classType, onClassType, onPage, onReverse, pending }) {
+export function LedgerCard({ title = 'Earned classes', data, admin, students = true, classType, onClassType, onPage, onReverse, pending }) {
   const rows = data?.results || [];
   return (
     <Panel
@@ -551,7 +553,7 @@ export function LedgerCard({ title = 'Earned classes', data, admin, classType, o
                 <TableRow>
                   <TableHead>Class date</TableHead>
                   <TableHead>Type</TableHead>
-                  <TableHead>Student / lead</TableHead>
+                  {students ? <TableHead>Student / lead</TableHead> : null}
                   <TableHead className="text-right">Units</TableHead>
                   <TableHead className="text-right">Rate</TableHead>
                   {admin ? <TableHead>Rate source</TableHead> : null}
@@ -591,7 +593,7 @@ export function LedgerCard({ title = 'Earned classes', data, admin, classType, o
                         </Badge>
                       ) : null}
                     </TableCell>
-                    <TableCell>{entry.class_type ? classSubject(entry) : '—'}</TableCell>
+                    {students ? <TableCell>{entry.class_type ? classSubject(entry) : '—'}</TableCell> : null}
                     <TableCell className="text-right whitespace-nowrap tabular-nums">{unitsLabel(entry.units, entry.unit)}</TableCell>
                     <TableCell className="text-right whitespace-nowrap tabular-nums">
                       {entry.rate ? rateLabel(entry.rate, entry.unit) : '—'}
@@ -679,6 +681,7 @@ export function PaymentsCard({ payments, admin, onVoid, action }) {
                 <TableHead>Method</TableHead>
                 <TableHead>Reference</TableHead>
                 <TableHead>Notes</TableHead>
+                {admin ? <TableHead>Status</TableHead> : null}
                 {admin ? <TableHead>Recorded by</TableHead> : null}
                 {onVoid ? (
                   <TableHead>
@@ -697,20 +700,33 @@ export function PaymentsCard({ payments, admin, onVoid, action }) {
                   <TableCell>{payment.method_label}</TableCell>
                   <TableCell className="font-mono text-xs">{payment.reference}</TableCell>
                   <TableCell className="min-w-48 text-sm">
-                    {payment.notes || (payment.voided ? null : '—')}
+                    {payment.notes || (payment.voided || payment.payment_request ? null : '—')}
+                    {admin && payment.payment_request ? (
+                      <span className="text-muted-foreground block text-xs">
+                        For the {formatInr(payment.payment_request.amount)} {accountLabel(payment.payment_request.requested_by)} requested
+                        {payment.payment_request.difference_reason ? `. Paid less: ${payment.payment_request.difference_reason}` : ''}
+                      </span>
+                    ) : null}
                     {payment.voided ? (
                       <span className="block text-xs">
-                        <Badge variant="secondary" className="mr-1">
-                          Voided
-                        </Badge>
-                        {admin && payment.voided_by ? `by ${payment.voided_by.name}, ${stampLabel(payment.voided_at)}: ` : ''}
+                        {admin ? null : (
+                          <Badge variant="secondary" className="mr-1">
+                            Voided
+                          </Badge>
+                        )}
+                        {admin && payment.voided_by ? `Voided by ${accountLabel(payment.voided_by)}, ${stampLabel(payment.voided_at)}: ` : ''}
                         {payment.void_reason}
                       </span>
                     ) : null}
                   </TableCell>
                   {admin ? (
+                    <TableCell>
+                      {payment.voided ? <Badge variant="secondary">Voided</Badge> : <Badge variant="success">Paid</Badge>}
+                    </TableCell>
+                  ) : null}
+                  {admin ? (
                     <TableCell className="text-sm">
-                      {payment.recorded_by?.name}
+                      {accountLabel(payment.recorded_by)}
                       <span className="text-muted-foreground block text-xs">{stampLabel(payment.recorded_at)}</span>
                     </TableCell>
                   ) : null}
@@ -737,7 +753,7 @@ export function PaymentsCard({ payments, admin, onVoid, action }) {
               <TableRow>
                 <TableCell>Total paid</TableCell>
                 <TableCell className="text-right tabular-nums">{formatInr(total)}</TableCell>
-                <TableCell colSpan={(admin ? 4 : 3) + (onVoid ? 1 : 0)} className="text-muted-foreground text-xs font-normal">
+                <TableCell colSpan={(admin ? 5 : 3) + (onVoid ? 1 : 0)} className="text-muted-foreground text-xs font-normal">
                   Voided payments are not counted.
                 </TableCell>
               </TableRow>

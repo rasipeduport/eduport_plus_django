@@ -616,8 +616,12 @@ class ConversionMigrationTests(TransactionTestCase):
     while one does, rather than drop them.
     """
 
-    LATEST = [('earnings', '0003_demo_conversion')]
     BEFORE = [('earnings', '0002_rates_ledger_payments')]
+
+    def restore(self):
+        """Every earnings migration applied again, whatever is the latest: the tests after this one need them all."""
+        executor = MigrationExecutor(connection)
+        executor.migrate(executor.loader.graph.leaf_nodes('earnings'))
 
     def rate(self, class_type):
         admin = person(f'migration_admin_{class_type.lower()}', role='ADMIN')
@@ -635,7 +639,7 @@ class ConversionMigrationTests(TransactionTestCase):
             with self.assertRaises(IntegrityError), transaction.atomic():
                 self.rate('DEMO_CONVERSION')
         finally:
-            MigrationExecutor(connection).migrate(self.LATEST)
+            self.restore()
         self.rate('DEMO_CONVERSION')
         self.assertTrue(EarningsRate.objects.filter(class_type=CONVERSION).exists())
 
@@ -645,7 +649,7 @@ class ConversionMigrationTests(TransactionTestCase):
             with self.assertRaises(DatabaseError):
                 MigrationExecutor(connection).migrate(self.BEFORE)
         finally:
-            MigrationExecutor(connection).migrate(self.LATEST)
+            self.restore()
         self.assertTrue(EarningsRate.objects.filter(class_type=CONVERSION).exists())
 
 
@@ -669,7 +673,7 @@ class ConversionVisibilityTests(ConversionWorld):
     # A Demo earning's link to its conversion.
     CONVERSION_LINK = {'id', 'amount', 'month', 'converted_at', 'reversed'}
     # Fields of one tutor's earnings that only an administrator reads (earnings.summaries.tutor_earnings).
-    ADMIN_ONLY = ('own_rates', 'rate_history', 'review', 'pricing.started_by', 'last_sync.status',
+    ADMIN_ONLY = ('own_rates', 'rate_history', 'review', 'payment_requests', 'pricing.started_by', 'last_sync.status',
                   'last_sync.earned_count', 'last_sync.waiting_count', 'breakdown[].lines[].rate_source',
                   'rates[].source', 'rates[].global_amount', 'rates[].effective_from')
     # ... and of a ledger row (earnings.summaries.entry_row).
@@ -759,7 +763,7 @@ class ConversionVisibilityTests(ConversionWorld):
         tutor = str(self.tutor.pk)
         mine, theirs = self.get(self.tutor, 'me').data, self.get(self.admin, 'tutor', tutor).data
         self.assertEqual(self.paths(mine), self.without(self.paths(theirs), self.ADMIN_ONLY))
-        for field in ('own_rates', 'rate_history', 'review'):
+        for field in ('own_rates', 'rate_history', 'review', 'payment_requests'):
             self.assertNotIn(field, mine)
         self.assertEqual((mine['summary']['conversions'], mine['summary']['conversion_earned']),
                          (theirs['summary']['conversions'], theirs['summary']['conversion_earned']))

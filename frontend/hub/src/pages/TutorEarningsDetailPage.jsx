@@ -7,8 +7,10 @@ import {
   HandCoinsIcon,
   HistoryIcon,
   HourglassIcon,
+  InboxIcon,
   ListChecksIcon,
   PlusIcon,
+  SendIcon,
   SlidersHorizontalIcon,
   WalletIcon,
 } from 'lucide-react';
@@ -27,11 +29,13 @@ import {
   CONVERSION,
   rateLabel,
   reviewDetail,
+  stampLabel,
 } from '@/lib/earnings';
+import { accountLabel, isOpenRequest } from '@/lib/tutor-payments';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Panel } from '@/components/dashboard/dashboard-primitives';
+import { Panel, PanelEmpty } from '@/components/dashboard/dashboard-primitives';
 import { Tile } from '@/components/dashboard/kpi-cards';
 import { Page, PageHeader } from '@/components/page/page';
 import { AccessDeniedState, ErrorState, Notice } from '@/components/page/states';
@@ -53,6 +57,9 @@ import {
   TutorRatesDialog,
   VoidPaymentDialog,
 } from '@/components/earnings/dialogs';
+import { BankDetailsCard } from '@/components/earnings/bank-details';
+import { PaymentRequestFlow, SendToFinanceDialog } from '@/components/earnings/payment-request-dialogs';
+import { RequestStatusBadge, RequestsList } from '@/components/earnings/payment-requests';
 import { PeriodFilter } from '@/components/earnings/period-filter';
 
 // What the period filters -- and what it never does.
@@ -114,12 +121,15 @@ function RatesPanel({ data, onEdit, onHistory, historyRef }) {
 }
 
 /**
- * One tutor's earnings, for administrators (Tutor Earnings): the period's
- * totals and outstanding balance, the breakdown by class type with the rate
- * applied and where it came from, the rates and their history, the classes
- * not counted yet, the ledger, the payments and the months. The actions --
- * the tutor's rates, an adjustment, recording or voiding a payment, reversing
- * an entry -- are each offered on their own permission; the API checks them all.
+ * One tutor's earnings, for administrators and Finance (Tutor Earnings): the
+ * period's totals and outstanding balance, the breakdown by class type with
+ * the rate applied and where it came from, the rates and their history, the
+ * requests to pay the tutor and where they are paid, the classes not counted
+ * yet, the ledger, the payments and the months. The actions -- asking Finance
+ * to pay, reviewing that and recording its payment, the bank details, the
+ * tutor's rates, an adjustment, recording a payment directly or voiding one,
+ * reversing an entry -- are each offered on their own permission; the API
+ * checks them all.
  */
 export default function TutorEarningsDetailPage({ user }) {
   const { tutorId } = useParams();
@@ -140,6 +150,10 @@ export default function TutorEarningsDetailPage({ user }) {
   const canRates = can(user, PERMISSIONS.manageTutorRates);
   const canPay = can(user, PERMISSIONS.manageTutorPayments);
   const canCorrect = can(user, PERMISSIONS.correctTutorEarnings);
+  const canRequest = can(user, PERMISSIONS.requestTutorPayments);
+  const canProcess = can(user, PERMISSIONS.processTutorPayments);
+  // Whose classes they were is served only to those who may read students' records.
+  const canStudents = can(user, PERMISSIONS.viewAllStudents);
   const query = month ? { month } : {};
 
   useEffect(() => {
@@ -182,6 +196,15 @@ export default function TutorEarningsDetailPage({ user }) {
     setPage(1);
   };
 
+  const requests = data?.payment_requests || [];
+  const openRequest = requests.find(isOpenRequest) || null;
+  const outstanding = data ? Number(data.summary.outstanding) : 0;
+  const nothingToPay = data && (!data.pricing ? 'Pricing has not started.' : outstanding <= 0 ? 'Nothing is outstanding.' : null);
+  // One payment is asked for at a time, and while it is, it is recorded through its request.
+  const requestDisabledWhy = openRequest ? 'A request is already open with Finance.' : nothingToPay;
+  const payDisabledWhy = openRequest ? 'A request is open with Finance: record its payment there, or cancel it first.' : nothingToPay;
+  const openFlow = (asked) => setDialog({ kind: 'request', id: asked.id });
+
   let content;
   if (failure?.status === 403) {
     content = <AccessDeniedState title="You don't have access to Tutor Earnings." message={failure.message} />;
@@ -202,7 +225,7 @@ export default function TutorEarningsDetailPage({ user }) {
     );
   } else {
     const summary = data.summary;
-    const owed = Number(summary.outstanding);
+    const owed = outstanding;
     const overpaid = summary.balance_state === 'overpaid';
     const period = month ? monthLabel(month) : 'All time';
     content = (
@@ -213,6 +236,26 @@ export default function TutorEarningsDetailPage({ user }) {
           <p role="status" className="border-warning/40 bg-warning/10 rounded-xl border px-4 py-3 text-sm">
             Pricing has not started: this tutor's eligible classes are counted but not priced, and nothing is owed yet.
           </p>
+        ) : null}
+
+        {openRequest ? (
+          <section
+            aria-label="Open payment request"
+            className="border-info/40 bg-info/5 flex flex-wrap items-center gap-3 rounded-xl border px-4 py-3 text-sm"
+          >
+            <InboxIcon className="text-info size-4 shrink-0" aria-hidden="true" />
+            <p className="min-w-0 flex-1 basis-64">
+              <strong>{formatInr(openRequest.amount)} requested from Finance</strong>{' '}
+              <RequestStatusBadge status={openRequest.status} />
+              <span className="text-muted-foreground block text-xs">
+                By {accountLabel(openRequest.requested_by)}, {stampLabel(openRequest.requested_at)}. Not paid yet: the outstanding
+                balance has not changed.
+              </span>
+            </p>
+            <Button size="sm" variant={canProcess ? 'default' : 'outline'} onClick={() => openFlow(openRequest)}>
+              {canProcess ? 'Review request' : 'View request'}
+            </Button>
+          </section>
         ) : null}
 
         <div className="flex flex-wrap items-center gap-3">
@@ -250,7 +293,8 @@ export default function TutorEarningsDetailPage({ user }) {
             {data.review.map((item) => (
               <div key={item.entry.id} className="flex flex-wrap items-center justify-between gap-2">
                 <span>
-                  {classTypeLabel(item.entry.class_type, { singular: true })} · {classSubject(item.entry)} ·{' '}
+                  {classTypeLabel(item.entry.class_type, { singular: true })}
+                  {canStudents ? ` · ${classSubject(item.entry)}` : ''} ·{' '}
                   {dayLabel(item.entry.class_start)} · earned {formatInr(item.entry.amount)}. {reviewDetail(item)}
                 </span>
                 {canCorrect ? (
@@ -280,11 +324,27 @@ export default function TutorEarningsDetailPage({ user }) {
           />
         </div>
 
-        <NotCountedCard items={data.not_counted} />
+        <div className="grid gap-4 xl:grid-cols-3">
+          <div className="min-w-0 xl:col-span-2">
+            <Panel icon={InboxIcon} title="Payment requests" subtitle="Asked of Finance: not payments until one is recorded.">
+              {requests.length ? (
+                <RequestsList rows={requests} canProcess={canProcess} onOpen={openFlow} pending={pending} />
+              ) : (
+                <PanelEmpty icon={InboxIcon} message="Finance has not been asked to pay this tutor yet." />
+              )}
+            </Panel>
+          </div>
+          {can(user, PERMISSIONS.manageTutorBankDetails) ? (
+            <BankDetailsCard tutor={data.tutor} refreshKey={reloadKey} onSaved={() => reload(`Bank details of ${data.tutor.name} saved.`)} />
+          ) : null}
+        </div>
+
+        <NotCountedCard items={data.not_counted} students={canStudents} />
 
         <LedgerCard
           data={entries}
           admin
+          students={canStudents}
           classType={classType}
           onClassType={(value) => {
             setClassType(value);
@@ -301,7 +361,13 @@ export default function TutorEarningsDetailPage({ user }) {
           onVoid={canPay ? (payment) => setDialog({ kind: 'void', payment }) : null}
           action={
             canPay ? (
-              <Button size="sm" variant="outline" onClick={() => setDialog({ kind: 'pay' })} disabled={!data.pricing || owed <= 0}>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setDialog({ kind: 'pay' })}
+                disabled={Boolean(payDisabledWhy)}
+                title={payDisabledWhy || undefined}
+              >
                 Record payment
               </Button>
             ) : null
@@ -313,9 +379,6 @@ export default function TutorEarningsDetailPage({ user }) {
       </div>
     );
   }
-
-  const owed = data ? Number(data.summary.outstanding) : 0;
-  const payDisabledWhy = data && (!data.pricing ? 'Pricing has not started.' : owed <= 0 ? 'Nothing is outstanding.' : null);
 
   return (
     <Page>
@@ -350,9 +413,24 @@ export default function TutorEarningsDetailPage({ user }) {
                 </Button>
               ) : null}
               {canPay ? (
-                <Button onClick={() => setDialog({ kind: 'pay' })} disabled={Boolean(payDisabledWhy)} title={payDisabledWhy || undefined}>
+                <Button
+                  variant={canRequest ? 'outline' : 'default'}
+                  onClick={() => setDialog({ kind: 'pay' })}
+                  disabled={Boolean(payDisabledWhy)}
+                  title={payDisabledWhy || undefined}
+                >
                   <PlusIcon />
                   Record payment
+                </Button>
+              ) : null}
+              {canRequest ? (
+                <Button
+                  onClick={() => setDialog({ kind: 'send' })}
+                  disabled={Boolean(requestDisabledWhy)}
+                  title={requestDisabledWhy || undefined}
+                >
+                  <SendIcon />
+                  Send to Finance
                 </Button>
               ) : null}
             </>
@@ -362,6 +440,21 @@ export default function TutorEarningsDetailPage({ user }) {
       {content}
       {data ? (
         <>
+          <SendToFinanceDialog
+            tutor={data.tutor}
+            outstanding={data.summary.outstanding}
+            open={dialog?.kind === 'send'}
+            onOpenChange={(next) => !next && setDialog(null)}
+            onSaved={(answer) =>
+              reload(`Finance was asked to pay ${formatInr(answer.request.amount)} to ${data.tutor.name}. Nothing is paid until they record it.`)
+            }
+          />
+          <PaymentRequestFlow
+            requestId={dialog?.kind === 'request' ? dialog.id : null}
+            user={user}
+            onClose={() => setDialog(null)}
+            onChanged={reload}
+          />
           <RecordPaymentDialog
             tutor={data.tutor}
             outstanding={data.summary.outstanding}
