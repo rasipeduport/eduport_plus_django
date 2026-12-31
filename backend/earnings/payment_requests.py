@@ -390,7 +390,11 @@ def dashboard():
         },
         'this_month': {'payments': month['count'], 'paid': money(month['amount'])},
         'requests': status_totals(),
-        'open_requests': [request_row(asked) for asked in requests(OPEN)[:DASHBOARD_ROWS]],
+        # Each with what its tutor is owed now, the requested amount included.
+        'open_requests': [
+            {**request_row(asked), 'outstanding': money(earned.get(asked.tutor_id, ZERO) - paid.get(asked.tutor_id, ZERO))}
+            for asked in requests(OPEN)[:DASHBOARD_ROWS]
+        ],
         'recent_payments': [
             {**payment_row(payment, admin=True),
              'tutor': {'id': str(payment.tutor_id), 'name': name_of(payment.tutor), 'tutor_code': payment.tutor.tutor_code}}

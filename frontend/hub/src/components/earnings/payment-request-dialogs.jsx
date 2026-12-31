@@ -2,13 +2,14 @@ import { useEffect, useState } from 'react';
 import { AlertTriangleIcon, ArrowLeftIcon, HistoryIcon, InfoIcon } from 'lucide-react';
 
 import api from '@/lib/api';
-import { PERMISSIONS, can } from '@/lib/access';
+import { PERMISSIONS, can, isFinance } from '@/lib/access';
 import { dayLabel, earningsError, formatInr, requestKey, stampLabel } from '@/lib/earnings';
 import {
   accountLabel,
   bankDetailsUrl,
   hasBankDetails,
   isOpenRequest,
+  leftAfter,
   requestAmountProblem,
   requestUrl,
   tutorRequestsUrl,
@@ -244,7 +245,7 @@ function RequestDetails({ asked, canBank, bank, bankFailure, onEditBank }) {
       <dl className="grid grid-cols-[9.5rem_minmax(0,1fr)] gap-y-2 rounded-lg border px-3 py-3 text-sm">
         {row('Requested amount', <strong>{formatInr(asked.amount)}</strong>)}
         {row('Outstanding now', formatInr(asked.outstanding))}
-        {row('When requested', `${formatInr(asked.outstanding_at_request)} outstanding`)}
+        {open ? row('Left after this', formatInr(leftAfter(asked.outstanding, asked.amount))) : null}
         {row('Requested by', `${accountLabel(asked.requested_by)}, ${stampLabel(asked.requested_at)}`)}
         {asked.reviewed_by ? row('Reviewed by', `${accountLabel(asked.reviewed_by)}, ${stampLabel(asked.reviewed_at)}`) : null}
         {asked.notes ? row('Notes', asked.notes) : null}
@@ -452,7 +453,7 @@ export function PaymentRequestFlow({ requestId, user, onClose, onChanged }) {
           <DialogHeader>
             <DialogTitle className="flex flex-wrap items-center gap-2 pr-16">
               {asked ? `Pay ${asked.tutor.name}` : 'Payment request'}
-              {asked ? <RequestStatusBadge status={status} /> : null}
+              {asked ? <RequestStatusBadge status={status} finance={isFinance(user)} /> : null}
             </DialogTitle>
             <DialogDescription>
               {asked ? [asked.tutor.tutor_code && `Tutor ID ${asked.tutor.tutor_code}`, `${formatInr(asked.amount)} requested`].filter(Boolean).join(' · ') : 'Loading the request.'}

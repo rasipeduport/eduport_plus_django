@@ -62,10 +62,10 @@ function notCountedLine(counts) {
 const ALL_REQUESTS = 'all';
 
 /**
- * Tutor Earnings, for administrators (Sales & Finance) and Finance: every
- * tutor's eligible classes, earnings, payments and balance for the period (all
- * time, or a month), the requests to pay them, the global rates, what needs
- * review, and each tutor's own page. In Indian rupees. The API
+ * Tutor Earnings, for administrators (Sales & Finance; Finance's own is
+ * FinanceTutorEarningsPage): every tutor's eligible classes, earnings, payments
+ * and balance for the period (all time, or a month), the requests to pay them,
+ * the global rates, what needs review, and each tutor's own page. In Indian rupees. The API
  * (accounts.view_tutor_earnings) serves the figures -- the sync adds earnings
  * every 10 minutes; each action is offered on its own permission.
  */

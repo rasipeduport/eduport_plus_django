@@ -121,7 +121,7 @@ function RatesPanel({ data, onEdit, onHistory, historyRef }) {
 }
 
 /**
- * One tutor's earnings, for administrators and Finance (Tutor Earnings): the
+ * One tutor's earnings, for administrators (Finance's own is FinanceTutorPage): the
  * period's totals and outstanding balance, the breakdown by class type with
  * the rate applied and where it came from, the rates and their history, the
  * requests to pay the tutor and where they are paid, the classes not counted

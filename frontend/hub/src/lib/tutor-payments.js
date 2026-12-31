@@ -12,8 +12,9 @@ export const requestUrl = (id, step = '') => `${PAYMENT_REQUESTS_API}/${id}/${st
 export const tutorRequestsUrl = (tutorId) => `${EARNINGS_API}/tutors/${tutorId}/payment-requests/`;
 export const bankDetailsUrl = (tutorId) => `${EARNINGS_API}/tutors/${tutorId}/bank-details/`;
 
+// `financeLabel`: Finance's own word for it, where it differs -- a request nobody has started is new to them.
 export const REQUEST_STATUSES = [
-  { value: 'PENDING_FINANCE', label: 'Pending Finance review', variant: 'warning' },
+  { value: 'PENDING_FINANCE', label: 'Pending Finance review', financeLabel: 'New', variant: 'warning' },
   { value: 'UNDER_REVIEW', label: 'Under review', variant: 'info' },
   { value: 'PAID', label: 'Paid', variant: 'success' },
   { value: 'CANCELLED', label: 'Cancelled', variant: 'secondary' },
@@ -24,10 +25,25 @@ export const REQUEST_FILTERS = [
   { value: 'open', label: 'Waiting for payment' },
   ...REQUEST_STATUSES.map((status) => ({ value: status.value.toLowerCase(), label: status.label })),
 ];
+export const FINANCE_REQUEST_FILTERS = [
+  { value: 'open', label: 'To pay' },
+  ...REQUEST_STATUSES.map((status) => ({ value: status.value.toLowerCase(), label: status.financeLabel || status.label })),
+];
 
 /** Whether `asked`, a payment request, still waits to be paid. */
 export function isOpenRequest(asked) {
   return asked?.status === 'PENDING_FINANCE' || asked?.status === 'UNDER_REVIEW';
+}
+
+/** What Finance does next with `asked`: review a new one, carry on with their own, or look at any other. */
+export function financeAction(asked, user) {
+  if (asked.status === 'PENDING_FINANCE') return 'Review';
+  return asked.status === 'UNDER_REVIEW' && asked.reviewed_by?.id === user?.id ? 'Continue' : 'View';
+}
+
+/** What a tutor owed `outstanding` is still owed once `amount` of it is paid. */
+export function leftAfter(outstanding, amount) {
+  return Math.max(Number(outstanding) - Number(amount), 0);
 }
 
 /** "Farah Finance (finance_01)": who did something, by name and the username they sign in with. */

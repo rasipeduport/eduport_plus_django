@@ -27,6 +27,8 @@ import TutorAdmissionsDashboardPage from './pages/TutorAdmissionsDashboardPage';
 import TutorReportPage from './pages/TutorReportPage';
 import BdeDashboardPage from './pages/BdeDashboardPage';
 import FinanceDashboardPage from './pages/FinanceDashboardPage';
+import FinanceTutorEarningsPage from './pages/FinanceTutorEarningsPage';
+import FinanceTutorPage from './pages/FinanceTutorPage';
 import EnquiriesPage from './pages/EnquiriesPage';
 import EnquiryPage from './pages/EnquiryPage';
 import LeadsPage from './pages/LeadsPage';
@@ -263,11 +265,18 @@ function HubRoutes({ user, logout }) {
           element={page('/sales-syllabus', <SalesSyllabusEditorPage key="edit" />)}
         />
         <Route path="/sales-pricing" element={page('/sales-pricing', <SalesPricingPage />)} />
-        {/* Tutor Earnings, for administrators and Finance: every tutor's earnings and balance, the
-            requests to pay them, the rates, and each tutor's own page -- earnings, ledger, payments,
-            bank details and corrections. The API checks each action's own permission. */}
-        <Route path="/tutor-earnings" element={page('/tutor-earnings', <TutorEarningsPage user={user} />)} />
-        <Route path="/tutor-earnings/:tutorId" element={page('/tutor-earnings', <TutorEarningsDetailPage user={user} />)} />
+        {/* Tutor Earnings, for administrators: every tutor's earnings and balance, the requests to pay
+            them, the rates, and each tutor's own page -- earnings, ledger, payments, bank details and
+            corrections. Finance's are simpler: what was asked, paid and is still owed, and to whom.
+            The API checks each action's own permission. */}
+        <Route
+          path="/tutor-earnings"
+          element={page('/tutor-earnings', isFinance(user) ? <FinanceTutorEarningsPage user={user} /> : <TutorEarningsPage user={user} />)}
+        />
+        <Route
+          path="/tutor-earnings/:tutorId"
+          element={page('/tutor-earnings', isFinance(user) ? <FinanceTutorPage user={user} /> : <TutorEarningsDetailPage user={user} />)}
+        />
         <Route path="/additional-hours" element={page('/additional-hours', <AdditionalHoursPage />)} />
         <Route path="*" element={<Navigate to={home} replace />} />
       </Routes>

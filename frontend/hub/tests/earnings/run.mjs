@@ -1984,17 +1984,39 @@ test('Payment history: Paid or Voided, who recorded each by name and username, a
   for (const words of ['Voided', 'Omar Finance (finance_02)', 'Voided by Asha Admin (asha)', 'Typed wrongly']) assert.ok(second.includes(words), `${words}: ${second}`);
 });
 
-test("Tutor page for Finance: the earnings, requests and bank details -- no administrator control, no student, no Meet link", async () => {
+test("Tutor page for Finance: what to pay, what is still owed, where and what was paid -- how it was earned only once opened, nothing an administrator's, no student, no Meet link", async () => {
   // As the API answers Finance: no class says whose it was.
   const { student_name: _name, student_id: _id, title: _title, ...due } = detail(true).not_counted[0];
   const ledger = ENTRIES.map((row) => ({ ...row, details: { started_at: row.details.started_at, completed_at: row.details.completed_at } }));
-  servePaying(FINANCE, [asking()], { [`GET ${DETAIL_URL}`]: detail(true, { payment_requests: [asking()], not_counted: [due] }), [`GET ${DETAIL_URL}entries/`]: page(ledger) });
+  const asked = { id: 'req-2', amount: '600.00', difference_reason: 'Bank limit', requested_by: ASHA };
+  const forRequest = payment('pay-2', { amount: '500.00', recorded_by: FARAH, payment_request: asked });
+  const direct = payment('pay-1', { recorded_by: ASHA, payment_request: null });
+  const requests = [asking(), asking({ id: 'req-2', status: 'PAID', amount: '600.00', payment: forRequest, difference_reason: 'Bank limit' }),
+    asking({ id: 'req-3', status: 'CANCELLED', amount: '50.00', cancelled_by: ASHA, cancelled_at: '2026-12-09T05:00:00+00:00', cancel_reason: 'Wrong tutor' })];
+  servePaying(FINANCE, requests, { [`GET ${DETAIL_URL}`]: detail(true, { payment_requests: requests, payments: [forRequest, direct], not_counted: [due] }), [`GET ${DETAIL_URL}entries/`]: page(ledger) });
   await open('detail', { user: FINANCE, tutorId: TUTOR_ID });
-  for (const label of ['Send to Finance', 'Record payment', 'Edit tutor rates', 'Add adjustment']) assert.equal(buttons(label).length, 0, label);
+  const { summary } = detail(true);
+  const banner = labelled('Open payment request').textContent.replace(/\s+/g, ' ');
+  for (const words of ['₹400 to pay', 'New', 'Requested 10 Dec 2026', 'by Asha Admin (asha)', `${earnings.formatInr(Number(summary.outstanding) - 400)} is still owed after it`]) assert.ok(banner.includes(words), `${words}: ${banner}`);
+  for (const words of [`Earned${earnings.formatInr(summary.earned_all_time)}`, `Paid${earnings.formatInr(summary.paid_all_time)}`, `Still owed${earnings.formatInr(summary.outstanding)}`,
+    'Includes the ₹400 requested', 'Bank details', 'HDFC0001234', '0012345678']) assert.ok(text().includes(words), `${words}: ${text()}`);
+  // One history: each payment once -- with its request, or recorded without one -- and the request cancelled; the open one is above it.
+  const rows = [...document.querySelectorAll('table[aria-label="Payment history"] tbody tr')].map((row) => row.textContent.replace(/\s+/g, ' '));
+  assert.equal(rows.length, 3, rows.join('\n'));
+  const [paidFor, alone, cancelled] = [rows.find((row) => row.includes('UTR pay-2')), rows.find((row) => row.includes('UTR pay-1')), rows.find((row) => row.includes('Cancelled'))];
+  for (const words of ['₹600', '₹500', 'Paid less: Bank limit', 'Farah Finance (finance_01)', 'View']) assert.ok(paidFor.includes(words), `${words}: ${paidFor}`);
+  assert.ok(alone.startsWith('No request') && alone.includes('Asha Admin (asha)') && !alone.includes('View'), alone);
+  for (const words of ['₹50', 'Not paid', 'Wrong tutor']) assert.ok(cancelled.includes(words), `${words}: ${cancelled}`);
+  // Nothing of an administrator's, and no detail of the classes until it is asked for.
+  for (const label of ['Send to Finance', 'Record payment', 'Edit tutor rates', 'Add adjustment', 'Edit rates']) assert.equal(buttons(label).length, 0, label);
+  for (const words of ['Earned classes', 'Rates for', 'Rate history', 'need review', 'not counted yet', 'By month']) assert.ok(!text().includes(words), words);
+  assert.equal(calls('GET', `${DETAIL_URL}entries/`).length, 0, 'the classes are read only once opened');
+  await click(document.querySelector('[aria-controls="how-earned"]'));
+  for (const words of ['Earnings by class type', 'Earned classes']) assert.ok(text().includes(words), words);
+  assert.equal(calls('GET', `${DETAIL_URL}entries/`).length, 1);
   assert.equal(document.querySelectorAll('button[aria-label^="Actions for"]').length, 0, 'nothing to void or reverse');
   assert.ok(![...document.querySelectorAll('th')].some((th) => /Student/.test(th.textContent)), 'no student column');
   assert.ok(!/meet link|meet\.google/i.test(text()), 'no Meet link');
-  for (const words of ['Outstanding balance', 'Bank details', 'HDFC0001234', '0012345678', 'Payment history', 'Earned classes']) assert.ok(text().includes(words), words);
   assert.deepEqual([...new Set(globalThis.__earningsApi.calls.map((call) => call.url))].filter((url) => !url.startsWith('/api/earnings/')), [], 'reads nothing but the earnings');
   assert.equal(buttons('Review request').length, 1);
 });
@@ -2148,35 +2170,70 @@ test('Bank details: corrected from the ones read, a refused one under its field,
   assert.ok(text().includes('Bank details of Tutor A saved.'), text());
 });
 
-test('Finance dashboard: earned, owed, requests by where they stand and payments made; a request is opened and reviewed from it', async () => {
+test('Finance dashboard: what to pay and what of it is new, what was paid this month and is still owed; each request says how much, when and what is left after it, and is opened and reviewed from it', async () => {
+  const mine = reviewing({ ...FARAH, id: FINANCE.id }, { id: 'req-2', amount: '250.00', outstanding: '250.00' });
+  const theirs = reviewing(OMAR, { id: 'req-3', amount: '500.00', outstanding: '450.00' });
   serve({ 'GET /api/earnings/dashboard/': { currency: 'INR', totals: { earned: '111425.00', paid: '82900.00', outstanding: '28525.00', tutors_with_balance: 1, payments: 11 },
     this_month: { payments: 2, paid: '5000.00' },
-    requests: { PENDING_FINANCE: { count: 2, amount: '900.00' }, UNDER_REVIEW: { count: 1, amount: '250.00' }, PAID: { count: 4, amount: '4000.00' }, CANCELLED: { count: 0, amount: '0.00' } },
-    open_requests: [asking()], recent_payments: [{ ...payment('pay-1', { recorded_by: FARAH }), tutor: BANK.tutor }] },
+    requests: { PENDING_FINANCE: { count: 2, amount: '900.00' }, UNDER_REVIEW: { count: 2, amount: '750.00' }, PAID: { count: 4, amount: '4000.00' }, CANCELLED: { count: 0, amount: '0.00' } },
+    open_requests: [asking(), mine, theirs], recent_payments: [{ ...payment('pay-1', { recorded_by: FARAH }), tutor: BANK.tutor }] },
   [`GET ${REQUEST_URL}`]: asking(), [`GET ${BANK_URL}`]: BANK });
   await open('finance', { user: FINANCE });
-  for (const words of ['Total tutor earnings₹1,11,425', 'Total outstanding₹28,525', 'Owed to 1 tutor', 'Pending requests2₹900 requested', 'Under review1₹250',
-    'Payments completed₹82,900', '11 payments · ₹5,000 this month', 'Waiting for payment · 3', 'Recorded by Farah Finance (finance_01)']) assert.ok(text().includes(words), `${words}: ${text()}`);
+  for (const words of ['To pay₹1,6504 requests · 2 new', 'Paid this month₹5,0002 payments', 'Still owed to tutors₹28,5251 tutor · ₹1,11,425 earned, ₹82,900 paid in all',
+    'To pay · 4', 'View all 4', 'recorded by Farah Finance (finance_01)']) assert.ok(text().includes(words), `${words}: ${text()}`);
+  const [fresh, own, other] = [...document.querySelectorAll('table[aria-label="Payment requests"] tbody tr')].map((row) => row.textContent.replace(/\s+/g, ' '));
+  for (const words of ['Tutor A', '₹400', '10 Dec 2026', 'by Asha Admin (asha)', '₹75of ₹475 owed now', 'New', 'Review']) assert.ok(fresh.includes(words), `${words}: ${fresh}`);
+  assert.ok(own.includes('Under review') && own.endsWith('Continue') && own.includes('₹0of ₹250 owed now'), own);
+  assert.ok(other.includes('Omar Finance (finance_02)') && other.endsWith('View') && other.includes('₹0of ₹450'), other);
   const links = [...document.querySelectorAll('a')].map((link) => link.getAttribute('href'));
   assert.ok(links.every((href) => href.startsWith('/tutor-earnings')), links.join(' '));
   await click(labelled('Review the request of ₹400 for Tutor A'));
-  assert.ok(shownDialog().includes('Pay Tutor A') && buttons('Start review').length === 1, shownDialog());
+  for (const words of ['Pay Tutor A', 'New', 'Outstanding now₹475', 'Left after this₹75']) assert.ok(shownDialog().includes(words), `${words}: ${shownDialog()}`);
+  assert.equal(buttons('Start review').length, 1);
   assert.deepEqual([...new Set(globalThis.__earningsApi.calls.map((call) => call.url))], ['/api/earnings/dashboard/', REQUEST_URL, BANK_URL]);
 });
 
-test('The overview lists the requests waiting for payment, those of another status when asked, and no Sessions link for Finance', async () => {
+test('Tutor Earnings for Finance: a row a tutor, those a payment is asked for first; found by name or by what they are owed; every request on a tab of its own', async () => {
   const list = '/api/earnings/payment-requests/';
-  serve({ 'GET /api/earnings/overview/': { ...OVERVIEW, review_count: 0, tutors: OVERVIEW.tutors.map((row, i) => ({ ...row, open_request: i ? null : { id: 'req-1', status: 'PENDING_FINANCE', amount: '400.00' } })) },
+  // The tutor asked for is the one the API lists last.
+  const tutors = OVERVIEW.tutors.map((row, i, all) => ({ ...row, open_request: i === all.length - 1 ? { id: 'req-1', status: 'PENDING_FINANCE', amount: '400.00', requested_at: '2026-12-10T05:00:00+00:00' } : null }));
+  serve({ 'GET /api/earnings/overview/': { ...OVERVIEW, tutors }, [`GET ${REQUEST_URL}`]: asking(), [`GET ${BANK_URL}`]: BANK,
     [`GET ${list}`]: { ...NO_REQUESTS, count: 1, results: [asking()], totals: { ...NO_REQUESTS.totals, PENDING_FINANCE: { count: 1, amount: '400.00' } } } });
   await open('overview', { user: FINANCE });
-  assert.ok(text().includes('Payment requests · 1 waiting') && text().includes('₹400 requested'), text());
+  const headers = [...document.querySelectorAll('th')].map((th) => th.textContent);
+  assert.deepEqual(headers, ['Tutor', 'Earned', 'Paid', 'Still owed', 'Requested now', 'Open']);
+  const names = () => [...document.querySelectorAll('table[aria-label="Tutor earnings"] tbody tr')].map((row) => row.textContent.replace(/\s+/g, ' '));
+  const last = tutors.at(-1);
+  assert.equal(names().length, tutors.length);
+  for (const words of [last.name, '₹400', 'New', '10 Dec 2026', 'Review']) assert.ok(names()[0].includes(words), `${words}: ${names()[0]}`);
+  assert.ok(names()[1].includes('No request'), names()[1]);
+  for (const words of ['Global rates', 'Needs review', 'Demo conversions', 'Not counted yet', 'Review in Sessions']) assert.ok(!text().includes(words), words);
+  assert.equal(calls('GET', list).length, 0, 'the requests are read on their own tab');
+  await click(labelled(`Review the request of ₹400 for ${last.name}`));
+  assert.ok(shownDialog().includes('Requested amount₹400') && buttons('Start review').length === 1, shownDialog());
+  await cleanup(); cleanup = null;
+  await open('overview', { user: FINANCE, path: `/tutor-earnings?q=${encodeURIComponent(tutors[0].name)}` });
+  assert.deepEqual(names().map((row) => row.includes(tutors[0].name)), [true]);
+  await cleanup(); cleanup = null;
+  await open('overview', { user: FINANCE, path: '/tutor-earnings?balance=requested' });
+  assert.deepEqual(names().map((row) => row.includes(last.name)), [true]);
+  await cleanup(); cleanup = null;
+  // As the dashboard's "To pay" opens it.
+  await open('overview', { user: FINANCE, path: '/tutor-earnings?requests=open' });
+  assert.ok(text().includes('Payment requests · 1 waiting') && labelled('Review the request of ₹400 for Tutor A'), text());
   assert.deepEqual(calls('GET', list).map((call) => call.params), [{ status: 'open', page: 1, page_size: 10 }]);
-  assert.ok(text().includes('Not counted yet') && !text().includes('Review in Sessions'));
+});
+
+test('The overview for an administrator lists the requests waiting for payment, and those of another status when asked', async () => {
+  const list = '/api/earnings/payment-requests/';
+  serve({ 'GET /api/earnings/overview/': OVERVIEW, [`GET ${list}`]: { ...NO_REQUESTS, count: 1, results: [asking()], totals: { ...NO_REQUESTS.totals, PENDING_FINANCE: { count: 1, amount: '400.00' } } } });
+  await open('overview', { user: ADMIN });
+  assert.ok(text().includes('Payment requests · 1 waiting') && text().includes('Pending Finance review') && text().includes('Review in Sessions'), text());
+  assert.deepEqual(calls('GET', list).map((call) => call.params), [{ status: 'open', page: 1, page_size: 10 }]);
   await cleanup(); cleanup = null;
   serve({ 'GET /api/earnings/overview/': OVERVIEW, [`GET ${list}`]: NO_REQUESTS });
   await open('overview', { user: ADMIN, path: '/tutor-earnings?requests=under_review' });
   assert.equal(calls('GET', list)[0].params.status, 'under_review');
-  assert.ok(text().includes('Review in Sessions'));
   await cleanup(); cleanup = null;
   serve({ 'GET /api/earnings/overview/': OVERVIEW, [`GET ${list}`]: NO_REQUESTS });
   await open('overview', { user: ADMIN, path: '/tutor-earnings?requests=all' });

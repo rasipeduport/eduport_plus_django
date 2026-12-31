@@ -5,7 +5,17 @@ import { ArrowLeftRightIcon, CheckIcon, EyeIcon, HistoryIcon, InboxIcon, Landmar
 import api from '@/lib/api';
 import { PERMISSIONS, can } from '@/lib/access';
 import { PAYMENT_METHODS, dayLabel, earningsError, formatInr, stampLabel } from '@/lib/earnings';
-import { BANK_FIELDS, PAYMENT_REQUESTS_API, REQUEST_FILTERS, REQUEST_STATUSES, accountLabel, isOpenRequest } from '@/lib/tutor-payments';
+import {
+  BANK_FIELDS,
+  FINANCE_REQUEST_FILTERS,
+  PAYMENT_REQUESTS_API,
+  REQUEST_FILTERS,
+  REQUEST_STATUSES,
+  accountLabel,
+  financeAction,
+  isOpenRequest,
+  leftAfter,
+} from '@/lib/tutor-payments';
 import { roleLabel } from '@/lib/team';
 import { useLiveRefresh } from '@/hooks/use-live-refresh';
 import { Badge } from '@/components/ui/badge';
@@ -24,10 +34,10 @@ import { cn } from '@/lib/utils';
  * is one column, and what was actually paid -- once recorded -- another.
  */
 
-/** Where a request stands. */
-export function RequestStatusBadge({ status }) {
+/** Where a request stands; `finance` words it as Finance reads it, a request nobody has started being New. */
+export function RequestStatusBadge({ status, finance = false }) {
   const known = REQUEST_STATUSES.find((item) => item.value === status);
-  return <Badge variant={known?.variant || 'outline'}>{known?.label || status}</Badge>;
+  return <Badge variant={known?.variant || 'outline'}>{(finance && known?.financeLabel) || known?.label || status}</Badge>;
 }
 
 /** What was actually paid for `asked`: nothing until it is recorded, and nothing again once that is voided. */
@@ -154,12 +164,114 @@ export function RequestsList({ rows, withTutor = false, canProcess, onOpen, pend
 }
 
 /**
+ * Requests as Finance reads them, one row each: how much was asked, when and
+ * by whom, whether it is new, and either what the tutor is still owed after it
+ * (`withBalance`: rows served with `outstanding`) or what was paid for it.
+ * `onOpen(asked)` opens one.
+ */
+export function FinanceRequestsList({ rows, user, withBalance = false, onOpen, pending }) {
+  const openButton = (asked) => {
+    const action = financeAction(asked, user);
+    return (
+      <Button
+        size="sm"
+        variant={action === 'View' ? 'outline' : 'default'}
+        onClick={() => onOpen(asked)}
+        aria-label={`${action} the request of ${formatInr(asked.amount)} for ${asked.tutor.name}`}
+      >
+        {action}
+      </Button>
+    );
+  };
+  const tutor = (asked) => (
+    <>
+      <Link to={`/tutor-earnings/${asked.tutor.id}`} className="font-medium underline-offset-4 hover:underline">
+        {asked.tutor.name}
+      </Link>
+      <span className="text-muted-foreground block text-xs">{asked.tutor.tutor_code}</span>
+    </>
+  );
+  const status = (asked) => (
+    <>
+      <RequestStatusBadge status={asked.status} finance />
+      {asked.status === 'PENDING_FINANCE' ? null : (
+        <span className="text-muted-foreground mt-1 block text-xs">
+          <HandledBy asked={asked} />
+        </span>
+      )}
+    </>
+  );
+  const balance = (asked) => (
+    <>
+      <span className="tabular-nums">{formatInr(leftAfter(asked.outstanding, asked.amount))}</span>
+      <span className="text-muted-foreground block text-xs">of {formatInr(asked.outstanding)} owed now</span>
+    </>
+  );
+  const columns = [
+    { key: 'tutor', header: 'Tutor', cell: tutor },
+    {
+      key: 'amount',
+      header: 'Requested',
+      cell: (asked) => formatInr(asked.amount),
+      className: 'text-right text-base font-semibold tabular-nums',
+      headerClassName: 'text-right',
+    },
+    {
+      key: 'when',
+      header: 'When',
+      cell: (asked) => (
+        <>
+          {stampLabel(asked.requested_at)}
+          <span className="text-muted-foreground block text-xs">by {accountLabel(asked.requested_by)}</span>
+        </>
+      ),
+    },
+    withBalance
+      ? { key: 'left', header: 'Left after this', cell: balance }
+      : { key: 'paid', header: 'Paid', cell: (asked) => <PaidFor asked={asked} /> },
+    { key: 'status', header: 'Status', cell: status },
+    { key: 'open', header: { srOnly: 'Open' }, cell: openButton, className: 'text-right' },
+  ];
+
+  return (
+    <ResponsiveList
+      label="Payment requests"
+      columns={columns}
+      rows={rows}
+      pending={pending}
+      minTableWidth={820}
+      renderCard={(asked) => (
+        <div className="bg-card flex h-full flex-col gap-3 rounded-xl border p-4 text-sm">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">{tutor(asked)}</div>
+            <div className="shrink-0 text-right">{status(asked)}</div>
+          </div>
+          <div>
+            <p className="text-xl font-semibold tabular-nums">{formatInr(asked.amount)}</p>
+            <p className="text-muted-foreground text-xs">
+              Requested {stampLabel(asked.requested_at)} by {accountLabel(asked.requested_by)}
+            </p>
+          </div>
+          <div className="mt-auto flex items-end justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-muted-foreground text-xs">{withBalance ? 'Left after this' : 'Paid'}</p>
+              {withBalance ? balance(asked) : <PaidFor asked={asked} />}
+            </div>
+            {openButton(asked)}
+          </div>
+        </div>
+      )}
+    />
+  );
+}
+
+/**
  * Every tutor's payment requests (GET /api/earnings/payment-requests/), those
  * waiting for payment first: `status` is the filter in effect, '' for all, and
- * `onStatus` changes it. Read again whenever `refreshKey` changes, and when
- * the reader comes back to the tab.
+ * `onStatus` changes it. `finance` lists them as Finance reads them. Read again
+ * whenever `refreshKey` changes, and when the reader comes back to the tab.
  */
-export function RequestsPanel({ user, status, onStatus, onOpen, refreshKey }) {
+export function RequestsPanel({ user, status, onStatus, onOpen, refreshKey, finance = false }) {
   const [page, setPage] = useState(1);
   const [data, setData] = useState(null);
   const [failure, setFailure] = useState(null);
@@ -190,11 +302,14 @@ export function RequestsPanel({ user, status, onStatus, onOpen, refreshKey }) {
   }, [status, page, refreshKey, readKey]);
 
   const waiting = data ? data.totals.PENDING_FINANCE.count + data.totals.UNDER_REVIEW.count : 0;
+  const list = { rows: data?.results, onOpen, pending };
   return (
     <Panel
       icon={InboxIcon}
       title={waiting ? `Payment requests · ${waiting} waiting` : 'Payment requests'}
-      subtitle="Asked of Finance. No balance changes until a payment is recorded."
+      subtitle={
+        finance ? 'Every payment Admin asked for, and what was paid.' : 'Asked of Finance. No balance changes until a payment is recorded.'
+      }
       action={
         <FilterSelect
           label="Request status"
@@ -204,7 +319,7 @@ export function RequestsPanel({ user, status, onStatus, onOpen, refreshKey }) {
             onStatus(value);
             setPage(1);
           }}
-          options={REQUEST_FILTERS}
+          options={finance ? FINANCE_REQUEST_FILTERS : REQUEST_FILTERS}
         />
       }
     >
@@ -213,18 +328,18 @@ export function RequestsPanel({ user, status, onStatus, onOpen, refreshKey }) {
       {data && data.results.length === 0 ? (
         <PanelEmpty
           icon={InboxIcon}
-          message={status === 'open' ? 'No payment is waiting on Finance.' : 'No payment requests here.'}
+          message={
+            status !== 'open' ? 'No payment requests here.' : finance ? 'Nothing to pay now.' : 'No payment is waiting on Finance.'
+          }
         />
       ) : null}
       {data?.results.length ? (
         <div className="flex flex-col gap-3">
-          <RequestsList
-            rows={data.results}
-            withTutor
-            canProcess={can(user, PERMISSIONS.processTutorPayments)}
-            onOpen={onOpen}
-            pending={pending}
-          />
+          {finance ? (
+            <FinanceRequestsList {...list} user={user} />
+          ) : (
+            <RequestsList {...list} withTutor canProcess={can(user, PERMISSIONS.processTutorPayments)} />
+          )}
           {data.count > data.page_size ? (
             <Pagination page={data.page} pageSize={data.page_size} total={data.count} pending={pending} onPageChange={setPage} />
           ) : null}

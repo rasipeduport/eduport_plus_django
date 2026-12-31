@@ -225,7 +225,8 @@ def overview(month=None, search='', balance='', rate='', now=None):
             'own_rates': tutor.pk in own_rates,
             # Asked of Finance and not paid yet: no part of what is paid or owed.
             'open_request': {'id': str(asked[tutor.pk].pk), 'status': asked[tutor.pk].status,
-                             'amount': money(asked[tutor.pk].amount)} if tutor.pk in asked else None,
+                             'amount': money(asked[tutor.pk].amount),
+                             'requested_at': iso(asked[tutor.pk].requested_at)} if tutor.pk in asked else None,
         })
     owed_all = [Decimal(row['outstanding']) for row in rows]
     totals_counts = defaultdict(lambda: NONE_COUNTED)

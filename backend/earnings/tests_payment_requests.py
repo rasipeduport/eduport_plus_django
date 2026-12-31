@@ -521,7 +521,10 @@ class FinanceApiTests(FinanceWorld):
         overview = self.call(self.finance, 'get', 'overview').data
         row = next(row for row in overview['tutors'] if row['id'] == tutor)
         self.assertEqual((row['open_request'], row['outstanding'], row['paid']),
-                         ({'id': asked, 'status': 'PENDING_FINANCE', 'amount': '500.00'}, '600.00', '0.00'))
+                         ({'id': asked, 'status': 'PENDING_FINANCE', 'amount': '500.00',
+                           'requested_at': res.data['request']['requested_at']}, '600.00', '0.00'))
+        to_pay = self.call(self.finance, 'get', 'dashboard').data['open_requests']
+        self.assertEqual([(row['id'], row['amount'], row['outstanding']) for row in to_pay], [(asked, '500.00', '600.00')])
         waiting = self.call(self.finance2, 'get', 'payment-requests', params={'status': 'open'}).data
         self.assertEqual((waiting['count'], waiting['results'][0]['id']), (1, asked))
 
