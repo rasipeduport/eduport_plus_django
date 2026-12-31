@@ -20,6 +20,7 @@ from rest_framework import status
 from rest_framework.test import APIClient, APITestCase
 
 from activity.models import ActivityLog
+from earnings.models import TutorBankDetails, TutorBankDetailsChange
 from invitations.models import Invitation, InvitationRoleChoices, InvitationStatusChoices
 from students.models import StatusChoices, Student
 
@@ -203,6 +204,57 @@ class TeamCreateTests(TeamTestCase):
         row = ActivityLog.objects.get(action='staff.create')
         self.assertEqual((row.actor, row.entity_id, row.context['role']), (self.admin, str(created.pk), 'MENTOR'))
         self.assert_no_secret_logged(TEMPORARY)
+
+    TUTOR = {'username': 'new.tutor', 'email': 'new.tutor@eduport.com', 'role': 'TUTOR'}
+    MEET = 'https://meet.google.com/abc-defg-hij'
+    BANK = {'bank_holder_name': 'New Tutor', 'bank_name': 'Federal Bank', 'ifsc_code': 'fdrl0001234', 'account_number': '0012 3456 7890'}
+
+    def test_a_tutor_is_created_with_or_without_a_meet_link_and_bank_details(self):
+        plain = self.client.post(TEAM_URL, self.create_payload(**self.TUTOR), format='json')
+        self.assertEqual((plain.status_code, plain.json()['tutor_meet_link']), (status.HTTP_201_CREATED, None))
+        self.assertFalse(TutorBankDetails.objects.exists())
+        blank = self.client.post(TEAM_URL, self.create_payload(
+            username='blank.tutor', email='blank.tutor@eduport.com', role='TUTOR', tutor_meet_link='', **dict.fromkeys(self.BANK, ''),
+        ), format='json')
+        self.assertEqual(blank.status_code, status.HTTP_201_CREATED)
+        self.assertFalse(TutorBankDetails.objects.exists())
+
+        full = self.client.post(TEAM_URL, self.create_payload(
+            username='full.tutor', email='full.tutor@eduport.com', role='TUTOR', tutor_meet_link=self.MEET, **self.BANK,
+        ), format='json')
+        self.assertEqual((full.status_code, full.json()['tutor_meet_link']), (status.HTTP_201_CREATED, self.MEET))
+        # Bank details have their own endpoint: no Team answer carries them.
+        self.assertFalse(set(self.BANK) & set(full.json()))
+        self.assertNotIn('001234567890', full.content.decode())
+        saved = TutorBankDetails.objects.get(tutor__username='full.tutor')
+        self.assertEqual((saved.ifsc_code, saved.account_number, saved.updated_by), ('FDRL0001234', '001234567890', self.admin))
+        change = TutorBankDetailsChange.objects.get(tutor=saved.tutor)
+        self.assertEqual((change.actor, change.changes['bank_name']), (self.admin, {'old': '', 'new': 'Federal Bank'}))
+        self.assert_no_secret_logged('001234567890', self.MEET)
+        self.assertEqual(ActivityLog.objects.get(action='earnings.update_bank_details').actor, self.admin)
+
+    def test_a_tutors_details_are_refused_whole(self):
+        before = User.objects.count()
+        for overrides, error, field in (
+            ({**self.TUTOR, 'ifsc_code': 'NOPE'}, 'INVALID_BANK_DETAILS', 'ifsc_code'),
+            ({**self.TUTOR, 'account_number': '12'}, 'INVALID_BANK_DETAILS', 'account_number'),
+            ({**self.TUTOR, 'tutor_meet_link': 'https://zoom.us/j/1'}, 'INVALID_MEET_LINK', 'tutor_meet_link'),
+            ({'bank_name': 'SBI'}, 'NOT_A_TUTOR', 'bank_name'),
+            ({'tutor_meet_link': self.MEET}, 'NOT_A_TUTOR', 'tutor_meet_link'),
+            ({'role': 'FINANCE', 'bank_name': 'SBI'}, 'NOT_A_TUTOR', 'bank_name'),
+        ):
+            with self.subTest(overrides=overrides):
+                response = self.client.post(TEAM_URL, self.create_payload(**overrides), format='json')
+                self.assert_refused(response, status.HTTP_400_BAD_REQUEST, error)
+                self.assertEqual(response.json()['fields'], [field])
+        self.assertEqual((User.objects.count(), TutorBankDetails.objects.count()), (before, 0))
+
+    def test_a_role_change_keeps_the_bank_details(self):
+        tutor = self.make('leaving', 'TUTOR')
+        TutorBankDetails.objects.create(tutor=tutor, bank_name='SBI', updated_by=self.admin)
+        response = self.client.patch(member_url(tutor), {'role': 'FINANCE'}, format='json')
+        self.assertEqual((response.status_code, response.json()['role']), (status.HTTP_200_OK, 'FINANCE'))
+        self.assertTrue(TutorBankDetails.objects.filter(tutor=tutor, bank_name='SBI').exists())
 
     def test_the_temporary_password_must_be_changed_before_anything_else(self):
         self.client.post(TEAM_URL, self.create_payload(), format='json')

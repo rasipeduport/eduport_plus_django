@@ -5,9 +5,11 @@ from .models import (
     EarningReview,
     EarningsRate,
     EarningsSyncRun,
+    PaymentRequestEvent,
     TutorEarningsActivation,
     TutorEarningsPricing,
     TutorPayment,
+    TutorPaymentRequest,
 )
 
 
@@ -58,6 +60,20 @@ class EarningReviewAdmin(ReadOnlyAdmin):
 class TutorPaymentAdmin(ReadOnlyAdmin):
     list_display = ('tutor', 'amount', 'paid_on', 'method', 'reference', 'recorded_by', 'voided_at')
     list_filter = ('method',)
+
+
+@admin.register(TutorPaymentRequest)
+class TutorPaymentRequestAdmin(ReadOnlyAdmin):
+    list_display = ('tutor', 'amount', 'status', 'requested_by', 'requested_at', 'reviewed_by', 'payment')
+    list_filter = ('status',)
+
+
+@admin.register(PaymentRequestEvent)
+class PaymentRequestEventAdmin(ReadOnlyAdmin):
+    # Without the details, which hold the bank account a payment was made to.
+    list_display = ('payment_request', 'kind', 'actor', 'actor_role', 'created_at')
+    list_filter = ('kind',)
+    exclude = ('details',)
 
 
 @admin.register(EarningsSyncRun)

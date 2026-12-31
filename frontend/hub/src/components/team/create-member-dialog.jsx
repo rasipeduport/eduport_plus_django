@@ -7,12 +7,16 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import api from '@/lib/api';
 import { EMAIL_RE } from '@/lib/utils';
 import { passwordPolicyError } from '@/lib/password-policy';
-import { TEAM_ROLES, TEAM_URL, roleLabel, teamError } from '@/lib/team';
+import { MEET_LINK_EXAMPLE, TEAM_ROLES, TEAM_URL, meetLinkProblem, roleLabel, teamError } from '@/lib/team';
+import { NO_BANK_DETAILS, bankProblems, bankValues } from '@/lib/tutor-payments';
+import { BankFields } from '@/components/earnings/bank-details';
 import { TemporaryPasswordFields } from './temporary-password-fields';
 
 const FORM_ID = 'create-team-member';
 const EMPTY = { full_name: '', username: '', email: '', role: '', mobile_number: '' };
-const FORM_FIELDS = new Set([...Object.keys(EMPTY), 'temporary_password']);
+// A tutor's own, each optional: sent only when given, and only for a tutor.
+const NO_TUTOR_DETAILS = { tutor_meet_link: '', ...NO_BANK_DETAILS };
+const FORM_FIELDS = new Set([...Object.keys(EMPTY), ...Object.keys(NO_TUTOR_DETAILS), 'temporary_password']);
 
 // The form field each refusal belongs to; anything else is shown above the
 // buttons.
@@ -29,11 +33,13 @@ function FieldError({ message }) {
 
 /**
  * Creates a staff account holding a temporary password the administrator
- * types. Every staff role, Admin included, is offered; each refusal comes back
+ * types. Every staff role, Admin included, is offered; a tutor's bank details
+ * and Meet link may be given at once, or added later. Each refusal comes back
  * from the API.
  */
 export function CreateMemberDialog({ open, onOpenChange, onCreated }) {
   const [form, setForm] = useState(EMPTY);
+  const [tutor, setTutor] = useState(NO_TUTOR_DETAILS);
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [fieldErrors, setFieldErrors] = useState({});
@@ -49,6 +55,7 @@ export function CreateMemberDialog({ open, onOpenChange, onCreated }) {
     setConfirm('');
     if (open) {
       setForm(EMPTY);
+      setTutor(NO_TUTOR_DETAILS);
       setFieldErrors({});
       setPasswordDetails([]);
       setError('');
@@ -70,8 +77,14 @@ export function CreateMemberDialog({ open, onOpenChange, onCreated }) {
     if (!password) errors.temporary_password = 'Set a temporary password.';
     else if (passwordPolicyError(password)) errors.temporary_password = passwordPolicyError(password);
     else if (password !== confirm) errors.temporary_password = 'The two passwords do not match.';
+    const isTutor = form.role === 'TUTOR';
+    if (isTutor) {
+      Object.assign(errors, bankProblems(tutor));
+      if (meetLinkProblem(tutor.tutor_meet_link)) errors.tutor_meet_link = meetLinkProblem(tutor.tutor_meet_link);
+    }
     setFieldErrors(errors);
     if (Object.keys(errors).length) return;
+    const tutorDetails = isTutor ? { ...bankValues(tutor), tutor_meet_link: tutor.tutor_meet_link.trim() } : {};
 
     setPending(true);
     try {
@@ -82,6 +95,7 @@ export function CreateMemberDialog({ open, onOpenChange, onCreated }) {
         role: form.role,
         ...(form.mobile_number.trim() ? { mobile_number: form.mobile_number.trim() } : {}),
         temporary_password: password,
+        ...Object.fromEntries(Object.entries(tutorDetails).filter(([, value]) => value)),
       });
       const member = response.data;
       setPassword('');
@@ -97,7 +111,9 @@ export function CreateMemberDialog({ open, onOpenChange, onCreated }) {
       const failure = teamError(err, 'Could not create the account.');
       const field =
         FIELD_FOR_CODE[failure.code] ??
-        (failure.code === 'INVALID_INPUT' && failure.fields.length === 1 ? failure.fields[0] : null);
+        (['INVALID_INPUT', 'INVALID_BANK_DETAILS', 'INVALID_MEET_LINK'].includes(failure.code) && failure.fields.length === 1
+          ? failure.fields[0]
+          : null);
       if (field && FORM_FIELDS.has(field)) {
         setFieldErrors({ [field]: failure.message });
         if (failure.code === 'PASSWORD_POLICY') setPasswordDetails(failure.details);
@@ -217,6 +233,36 @@ export function CreateMemberDialog({ open, onOpenChange, onCreated }) {
             <FieldError message={fieldErrors.mobile_number} />
           </div>
         </div>
+        {form.role === 'TUTOR' ? (
+          <fieldset className="grid gap-4 rounded-lg border px-4 pt-3 pb-4">
+            <legend className="px-1 text-sm font-medium">Tutor details (optional)</legend>
+            <p className="text-muted-foreground -mt-1 text-xs">
+              Where the tutor is paid, seen by Admin and Finance only, and their permanent Meet link, which Finance never sees. All of
+              it can be added later.
+            </p>
+            <BankFields
+              idPrefix="team-create"
+              values={tutor}
+              onChange={(field, value) => setTutor((current) => ({ ...current, [field]: value }))}
+              errors={fieldErrors}
+              disabled={pending}
+            />
+            <div className="grid gap-2">
+              <Label htmlFor="team-create-meet-link">Google Meet link</Label>
+              <Input
+                id="team-create-meet-link"
+                value={tutor.tutor_meet_link}
+                onChange={(event) => setTutor((current) => ({ ...current, tutor_meet_link: event.target.value }))}
+                placeholder={MEET_LINK_EXAMPLE}
+                inputMode="url"
+                autoComplete="off"
+                disabled={pending}
+                aria-invalid={fieldErrors.tutor_meet_link ? true : undefined}
+              />
+              <FieldError message={fieldErrors.tutor_meet_link} />
+            </div>
+          </fieldset>
+        ) : null}
         <TemporaryPasswordFields
           idPrefix="team-create"
           password={password}

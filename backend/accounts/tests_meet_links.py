@@ -139,7 +139,7 @@ class SettingTests(TeamMeetLinkTestCase):
                 self.assertEqual(self.stored(), LINK)
 
     def test_only_a_tutor_has_a_link(self):
-        for role in ('MENTOR', 'BDE', 'SALES_TL'):
+        for role in ('MENTOR', 'BDE', 'SALES_TL', 'FINANCE'):
             with self.subTest(role=role):
                 other = account(f'someone_{role.lower()}', role)
                 response = self.put(other, LINK)
@@ -333,7 +333,7 @@ class MentorMeetLinkTests(TeamMeetLinkTestCase):
                 self.assertEqual(self.mentor_link(), LINK)
 
     def test_only_a_mentor_has_a_mentor_link_and_only_a_tutor_a_tutor_link(self):
-        for role in ('TUTOR', 'BDE', 'SALES_TL'):
+        for role in ('TUTOR', 'BDE', 'SALES_TL', 'FINANCE'):
             with self.subTest(role=role):
                 other = account(f'someone_{role.lower()}', role)
                 response = self.put_mentor(other, LINK)
