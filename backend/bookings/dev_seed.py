@@ -9,7 +9,8 @@ made the way the application makes them -- never written around its rules:
   Hub's own endpoints, called in-process as the configured administrator
   (AdminApi), so their permission checks, validation and audit all apply.
 * Each booking goes through the public booking pages' path: the page's
-  payload through BookingRequestSerializer, then booking_service.create_booking
+  payload through BookingRequestSerializer (less its letters-only names:
+  SeedBookingSerializer), then booking_service.create_booking
   with the BDE's link token as ``ref`` -- slot capacity, the booking window,
   lead matching, BDE attribution, time zones and communication planning are
   that function's. A booking it refuses is reported, never forced.
@@ -79,6 +80,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.urls import reverse
+from rest_framework import serializers
 
 from accounts.authz import has_app_permission
 from accounts.meet_links import InvalidMeetLink, canonical_meet_link
@@ -178,6 +180,12 @@ BAHRAIN = Region(
     '8 digits starting with 3, 63 or 66', (), (), (),
 )
 BATCH_COUNTRIES = (INDIA, UAE, OMAN, BAHRAIN)
+
+
+class SeedBookingSerializer(BookingRequestSerializer):
+    """The booking pages' own checks, less their letters-only names: a batch numbers its students ("Test Student 12")."""
+    parent_name = serializers.CharField(max_length=255)
+    student_name = serializers.CharField(max_length=255)
 
 
 @dataclass(frozen=True)
@@ -1227,7 +1235,7 @@ def _ensure_booking(spec, tokens, tutors, report, book, assign, batch=None):
     """
     payload = spec.payload(tokens[spec.booking_type])
     # The public booking endpoint's own steps (public_views.PublicBookingCreateView), less its service key and rate limit.
-    serializer = BookingRequestSerializer(data=payload, context={'booking_type': spec.booking_type})
+    serializer = SeedBookingSerializer(data=payload, context={'booking_type': spec.booking_type})
     if not serializer.is_valid():
         report.fail(spec.label, 'VALIDATION_ERROR', json.dumps(serializer.errors))
         return
