@@ -373,8 +373,9 @@ dry run prints it slot by slot.
 ### How it books
 
 A batch books through the same path as the normal mode
-(`BookingRequestSerializer`, then `create_booking`, with the BDE's link
-token). It assigns tutors through the Hub's Assign endpoint, as the config's
+(`BookingRequestSerializer`, less its letters-only names because a batch
+numbers its students, then `create_booking`, with the BDE's link token). It
+assigns tutors through the Hub's Assign endpoint, as the config's
 admin, by the real clock.
 
 With `--historical`, it books and assigns as of 12:00 noon IST on the day

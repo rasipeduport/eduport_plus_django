@@ -12,6 +12,7 @@ from rest_framework.test import APITestCase
 
 from .booking_service import BookingBusy
 from .models import BookingSlot, BookingStatus, BookingType, DemoBooking, Lead, ReferralStatus
+from .public_serializers import MOBILE_DIGITS, BookingRequestSerializer
 from .scheduling import booking_window
 from .tests_booking import account, booking_count, get_booking, link, schedule
 from .throttles import BookingCreateThrottle
@@ -160,6 +161,46 @@ class BookingTests(PublicApiTestCase):
         # The Diagnostic page offers more syllabi than the Demo page.
         self.assertEqual(self.post('diagnostic', syllabus='IB').status_code, 201)
         self.assertEqual(booking_count(), 1)
+
+    def test_a_phone_number_has_its_countrys_length(self):
+        for dial, number in [
+            ('+91', '123456789'), ('+91', '98765432101'), ('+91', '987654321012345'),
+            ('+91', '919876543210'),  # +91 typed again inside the number
+            ('+91', '0987654321'), ('+971', '50123456'), ('+971', '5012345678'),
+        ]:
+            with self.subTest(dial=dial, number=number):
+                res = self.post(phone={'dial_code': dial, 'number': number})
+                self.assertEqual((res.status_code, res.json()['error']), (400, 'VALIDATION_ERROR'))
+                self.assertEqual(list(res.json()['fields']), ['phone'])
+        self.assertFalse(Lead.objects.exists())
+        # Every country the pages offer, at each length; a leading 0 is not counted.
+        for dial, lengths in MOBILE_DIGITS.items():
+            for length in lengths:
+                for number in ('5' * length, '0' + '5' * length):
+                    data = self.body(phone={'dial_code': dial, 'number': number})
+                    serializer = BookingRequestSerializer(data=data, context={'booking_type': BookingType.DEMO})
+                    self.assertTrue(serializer.is_valid(), (dial, number, serializer.errors))
+
+    def test_names_are_letters_only(self):
+        res = self.post(student_name='12345', parent_name='1234567890-=')
+        self.assertEqual((res.status_code, res.json()['error']), (400, 'VALIDATION_ERROR'))
+        self.assertEqual(set(res.json()['fields']), {'student_name', 'parent_name'})
+        self.assertFalse(Lead.objects.exists())
+
+        def refused(name):
+            serializer = BookingRequestSerializer(
+                data=self.body(student_name=name, parent_name=name), context={'booking_type': BookingType.DEMO},
+            )
+            serializer.is_valid()
+            return set(serializer.errors)
+
+        for name in ('12345', 'Rahul123', '@#$%', '<b>Rahul</b>', 'Rahul!', '1234567890-=', 'asdfghjkl;', '.', "- '",
+                     'Rahul 😀', '١٢٣'):
+            with self.subTest(name=name):
+                self.assertEqual(refused(name), {'student_name', 'parent_name'})
+        for name in ('Rahul', 'K. Rahul', "O'Brien", 'O’Brien', 'Al-Farsi', 'José', 'രാഹുൽ', 'രാഹുല്\u200d', 'रानी', 'محمد علي'):
+            with self.subTest(name=name):
+                self.assertEqual(refused(name), set())
 
     def test_the_error_codes(self):
         today = self.post(date=(self.window[0] - timedelta(days=1)).isoformat())
