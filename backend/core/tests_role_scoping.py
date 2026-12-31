@@ -7,7 +7,8 @@ everything whatever their role (decision D1), BDE only its own booking links
 and enquiries, and every other role -- Sales TL, whose permissions open no route yet, a future one, or a bad
 value in the column -- nothing. These tests pin both halves: the scope helpers
 give each existing role exactly what it had, and a role without permissions is
-refused by every API route (a BDE by every one but its own workspace). Every
+refused by every API route (a BDE by every one but its own workspace, Finance
+by every one but Tutor Earnings). Every
 API view must also say which permission guards it. What each kind of caller
 gets from each endpoint -- lists, profiles, file downloads -- is the
 authorization matrix's job (core.tests_authz_matrix).
@@ -83,6 +84,18 @@ BDE_PERMISSIONS = [
     'accounts.view_own_lead_reports',
     'accounts.view_sales_catalogue',
 ]
+# Finance reads every tutor's earnings, the payment requests and its dashboard, and nothing more; a tutor's or a
+# request's own routes take one that exists, so the sweep's made-up one is not found.
+ALLOWED_FOR_FINANCE = ALLOWED_FOR_ANY_ACCOUNT | {
+    ('api/earnings/overview/', 'get'),
+    ('api/earnings/rates/', 'get'),
+    ('api/earnings/review/', 'get'),
+    ('api/earnings/dashboard/', 'get'),
+    ('api/earnings/payment-requests/', 'get'),
+}
+FINANCE_PERMISSIONS = [
+    'accounts.manage_tutor_bank_details', 'accounts.process_tutor_payments', 'accounts.view_tutor_earnings',
+]
 SALES_TL_PERMISSIONS = ['accounts.manage_team_conversion', 'accounts.view_conversion_tracker']
 METHODS = ('get', 'post', 'put', 'patch', 'delete')
 _ROUTE_PARAM = re.compile(r'<(?:(\w+):)?\w+>')
@@ -140,6 +153,7 @@ class RoleScopingFixture(APITestCase):
             # Staff roles with no permission yet, and roles nothing knows.
             'bde': account('bde', 'BDE'),
             'sales_tl': account('sales_tl', 'SALES_TL'),
+            'finance': account('finance', 'FINANCE'),
             'unknown': account('unknown', 'UNASSIGNED'),
             'blank': account('blank', ''),
         }
@@ -195,7 +209,7 @@ class ScopeHelperTests(RoleScopingFixture):
     """core.querysets: each existing role keeps its rows, every role without permissions gets none."""
 
     ADMIN_LIKE = ('admin', 'superuser', 'super_mentor', 'super_tutor', 'super_unknown')
-    NOBODY = ('parent', 'bde', 'sales_tl', 'unknown', 'blank')
+    NOBODY = ('parent', 'bde', 'sales_tl', 'finance', 'unknown', 'blank')
 
     def assertScoped(self, scope, queryset, rows, expected):
         expected = {**{key: set(rows) for key in self.ADMIN_LIKE}, **{key: set() for key in self.NOBODY}, **expected}
@@ -259,7 +273,7 @@ class ApiSweepTests(RoleScopingFixture):
         for route in ('api/students/', 'api/sessions/files/<uuid:file_id>/', 'api/team/<uuid:pk>/permissions/',
                       'api/homework/files/<uuid:file_id>/', 'api/dashboard/stats/', 'api/student/scorecard/'):
             self.assertIn(route, routes)
-        for route, _method in ALLOWED_FOR_BDE:
+        for route, _method in ALLOWED_FOR_BDE | ALLOWED_FOR_FINANCE:
             self.assertIn(route, routes)
 
     def leaks(self, account, allowed):
@@ -293,10 +307,32 @@ class ApiSweepTests(RoleScopingFixture):
         self.assertEqual(res.status_code, 200)
         self.assertEqual([link['booking_type'] for link in res.data['links']], ['DEMO', 'DIAGNOSTIC'])
 
+    def test_finance_gets_nothing_but_tutor_earnings(self):
+        finance = self.accounts['finance']
+        self.assertEqual(self.leaks(finance, ALLOWED_FOR_FINANCE), [])
+        self.client.force_authenticate(user=finance)
+        for route, method in ALLOWED_FOR_FINANCE - ALLOWED_FOR_ANY_ACCOUNT:
+            with self.subTest(route=route):
+                self.assertEqual(getattr(self.client, method)(concrete_path(route)).status_code, 200)
+
+    def test_finance_is_refused_by_name_outside_tutor_earnings(self):
+        # Not merely not found: every route outside the earnings and the account basics says no, whichever id is asked for.
+        self.client.force_authenticate(user=self.accounts['finance'])
+        student, session = self.students['a'].pk, self.sessions['a'].pk
+        for path in ('/api/team/', f"/api/team/{self.accounts['tutor'].pk}/", '/api/students/', f'/api/students/{student}/',
+                     '/api/sessions/', f'/api/sessions/{session}/', '/api/homework/', '/api/exams/', '/api/invitations/',
+                     '/api/activity/', '/api/dashboard/stats/', '/api/bookings/', '/api/leads/', '/api/sales/quotes/',
+                     '/api/sales/catalogue/'):
+            with self.subTest(path=path):
+                self.assertIn(self.client.get(path).status_code, (403, 404))
+        for path in ('/api/team/', '/api/students/', '/api/sessions/', '/api/activity/', '/api/dashboard/stats/'):
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get(path).status_code, 403)
+
     def test_the_account_basics_answer_only_about_the_caller(self):
         accounts = [
             (self.accounts['sales_tl'], SALES_TL_PERMISSIONS), (self.accounts['unknown'], []), (self.accounts['blank'], []),
-            (self.accounts['bde'], BDE_PERMISSIONS),
+            (self.accounts['bde'], BDE_PERMISSIONS), (self.accounts['finance'], FINANCE_PERMISSIONS),
         ]
         for account, permissions in accounts:
             with self.subTest(role=account.role):

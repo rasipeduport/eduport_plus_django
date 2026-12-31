@@ -38,6 +38,8 @@ import {
   stampLabel,
   unitPhrase,
 } from '@/lib/earnings';
+import { AMOUNT_RE, requestUrl } from '@/lib/tutor-payments';
+import { useOnOpen } from '@/hooks/use-on-open';
 import { RateChangeList, RateFieldError, RateSourceBadge } from '@/components/earnings/parts';
 import { FormDialog } from '@/components/form-dialog';
 import { Badge } from '@/components/ui/badge';
@@ -57,24 +59,12 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 
-// An amount in rupees as typed: digits, and at most two decimals.
-const AMOUNT_RE = /^\s*\d+(\.\d{1,2})?\s*$/;
-
-/** Reset a dialog's state each time it opens (not on every render). */
-function useOnOpen(open, reset) {
-  const [prevOpen, setPrevOpen] = useState(open);
-  if (open !== prevOpen) {
-    setPrevOpen(open);
-    if (open) reset();
-  }
-}
-
 function FieldError({ message }) {
   return message ? <p className="text-destructive text-sm">{message}</p> : null;
 }
 
 // `error`: under the reason -- left empty (`onBlur` says when it is left), or refused by the API.
-function ReasonField({ id, value, onChange, onBlur, disabled, label = 'Reason', hint, error }) {
+export function ReasonField({ id, value, onChange, onBlur, disabled, label = 'Reason', hint, error }) {
   return (
     <div className="grid gap-2">
       <Label htmlFor={id} required>
@@ -117,9 +107,14 @@ const nameOf = (tutor) => tutor?.name || tutor?.email || 'this tutor';
  * submission record it once. The API refuses a reference another payment
  * still counting has, and asks for a confirmation when the same amount was
  * recorded for the tutor that day. `onSaved(answer)` gets the API's answer.
+ *
+ * With `asked`, a payment request under the reader's review, it records the
+ * payment made for that request (POST
+ * /api/earnings/payment-requests/<id>/record/): at most what was asked, and
+ * with a reason when it is less.
  */
-export function RecordPaymentDialog({ tutor, outstanding, open, onOpenChange, onSaved }) {
-  const blank = { amount: '', paid_on: indiaToday(), method: 'ACCOUNT_TRANSFER', reference: '', notes: '' };
+export function RecordPaymentDialog({ tutor, outstanding, asked, open, onOpenChange, onSaved }) {
+  const blank = { amount: '', paid_on: indiaToday(), method: 'ACCOUNT_TRANSFER', reference: '', notes: '', difference_reason: '' };
   const [form, setForm] = useState(blank);
   const [key, setKey] = useState(requestKey);
   const [step, setStep] = useState('form');
@@ -139,15 +134,25 @@ export function RecordPaymentDialog({ tutor, outstanding, open, onOpenChange, on
   });
 
   const owed = Number(outstanding);
+  const requested = asked ? Number(asked.amount) : null;
+  // The whole of what is being paid: the request, unless less than it is owed now.
+  const full = asked ? Math.min(requested, owed) : owed;
+  const typed = AMOUNT_RE.test(form.amount) && Number(form.amount) > 0 ? Number(form.amount) : null;
+  // Less than was asked: said why, and what is left stays owed.
+  const paidLess = asked && typed !== null && typed < requested;
   const set = (field) => (event) => setForm((value) => ({ ...value, [field]: event.target.value }));
 
   const check = () => {
     const found = {};
-    if (!AMOUNT_RE.test(form.amount) || !(Number(form.amount) > 0)) found.amount = 'Enter the amount in rupees, such as 7625 or 7625.50.';
+    if (typed === null) found.amount = 'Enter the amount in rupees, such as 7625 or 7625.50.';
+    else if (asked && typed > requested) {
+      found.amount = `At most the ${formatInr(requested)} requested can be recorded. If more was paid, an administrator must cancel this request and send one for the full amount.`;
+    }
     else if (Number(form.amount) > owed) found.amount = `The payment can be at most the ${formatInr(owed)} outstanding.`;
     if (!form.paid_on) found.paid_on = 'Enter the payment date.';
     else if (form.paid_on > indiaToday()) found.paid_on = 'The payment date cannot be in the future.';
     if (!/[A-Za-z0-9]/.test(form.reference)) found.reference = 'Enter the bank UTR or the UPI transaction ID.';
+    if (paidLess && !form.difference_reason.trim()) found.difference_reason = `Say why less than the ${formatInr(requested)} requested was paid.`;
     return found;
   };
 
@@ -168,7 +173,7 @@ export function RecordPaymentDialog({ tutor, outstanding, open, onOpenChange, on
     setPending(true);
     setError('');
     try {
-      const response = await api.post(`${EARNINGS_API}/tutors/${tutor.id}/payments/`, {
+      const response = await api.post(asked ? requestUrl(asked.id, 'record/') : `${EARNINGS_API}/tutors/${tutor.id}/payments/`, {
         request_id: key,
         amount: form.amount.trim(),
         paid_on: form.paid_on,
@@ -176,6 +181,7 @@ export function RecordPaymentDialog({ tutor, outstanding, open, onOpenChange, on
         reference: form.reference.trim(),
         notes: form.notes.trim(),
         confirm_duplicate: separate,
+        ...(paidLess ? { difference_reason: form.difference_reason.trim() } : {}),
       });
       onOpenChange(false);
       onSaved?.(response.data);
@@ -183,7 +189,7 @@ export function RecordPaymentDialog({ tutor, outstanding, open, onOpenChange, on
       const refused = earningsError(err, 'Could not record the payment.');
       if (refused.code === 'POSSIBLE_DUPLICATE') {
         setDuplicate(refused.message);
-      } else if (refused.code === 'DUPLICATE_REFERENCE' || (refused.code === 'INVALID_INPUT' && refused.field)) {
+      } else if (refused.code === 'DUPLICATE_REFERENCE' || (['INVALID_INPUT', 'EXCEEDS_REQUEST'].includes(refused.code) && refused.field)) {
         setStep('form');
         setErrors({ [refused.field || 'reference']: refused.message });
         setError('Check the highlighted fields.');
@@ -206,7 +212,7 @@ export function RecordPaymentDialog({ tutor, outstanding, open, onOpenChange, on
           <DialogTitle>{step === 'form' ? 'Record payment' : `Record ${formatInr(form.amount)} for ${nameOf(tutor)}?`}</DialogTitle>
           <DialogDescription>
             {step === 'form'
-              ? `${nameOf(tutor)} · ${formatInr(owed)} outstanding. Record a payment already made; nothing is transferred from here.`
+              ? `${nameOf(tutor)} · ${asked ? `${formatInr(requested)} requested, ` : ''}${formatInr(owed)} outstanding. Record a payment already made; nothing is transferred from here.`
               : 'A recorded payment cannot be edited or deleted; one recorded by mistake is voided, with a reason.'}
           </DialogDescription>
         </DialogHeader>
@@ -215,7 +221,7 @@ export function RecordPaymentDialog({ tutor, outstanding, open, onOpenChange, on
           <form id="record-payment-form" onSubmit={review} className="grid gap-4" noValidate>
             <div className="grid gap-2">
               <Label htmlFor="payment-amount" required>
-                Amount (₹)
+                {asked ? 'Amount actually paid (₹)' : 'Amount (₹)'}
               </Label>
               <Input
                 id="payment-amount"
@@ -228,12 +234,23 @@ export function RecordPaymentDialog({ tutor, outstanding, open, onOpenChange, on
               <button
                 type="button"
                 className="text-link justify-self-start text-left text-xs underline-offset-4 hover:underline"
-                onClick={() => setForm((value) => ({ ...value, amount: owed.toFixed(2).replace(/\.00$/, '') }))}
+                onClick={() => setForm((value) => ({ ...value, amount: full.toFixed(2).replace(/\.00$/, '') }))}
               >
-                Pay the full outstanding balance ({formatInr(owed)})
+                {asked && full === requested ? 'The full requested amount was paid' : asked ? 'All that is outstanding was paid' : 'Pay the full outstanding balance'} (
+                {formatInr(full)})
               </button>
               <FieldError message={errors.amount} />
             </div>
+            {paidLess ? (
+              <ReasonField
+                id="payment-difference"
+                label={`Why less than the ${formatInr(requested)} requested was paid`}
+                value={form.difference_reason}
+                onChange={(value) => setForm((current) => ({ ...current, difference_reason: value }))}
+                hint={`This closes the request. The ${formatInr(requested - typed)} not paid stays outstanding.`}
+                error={errors.difference_reason}
+              />
+            ) : null}
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="grid gap-2">
                 <Label htmlFor="payment-date" required>
@@ -296,6 +313,20 @@ export function RecordPaymentDialog({ tutor, outstanding, open, onOpenChange, on
         ) : (
           <div className="grid gap-3">
             <dl className="grid grid-cols-[8rem_minmax(0,1fr)] gap-y-2 rounded-lg border px-3 py-3 text-sm">
+              {asked ? (
+                <>
+                  <dt className="text-muted-foreground">Requested</dt>
+                  <dd>{formatInr(requested)}</dd>
+                  <dt className="text-muted-foreground">Actually paid</dt>
+                  <dd className="font-medium">{formatInr(form.amount)}</dd>
+                </>
+              ) : null}
+              {paidLess ? (
+                <>
+                  <dt className="text-muted-foreground">Why less</dt>
+                  <dd className="break-words">{form.difference_reason.trim()}</dd>
+                </>
+              ) : null}
               <dt className="text-muted-foreground">Payment date</dt>
               <dd>{dayLabel(form.paid_on)}</dd>
               <dt className="text-muted-foreground">Method</dt>

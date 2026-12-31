@@ -22,6 +22,7 @@ const FIELD_LABELS = {
   offer_fee: 'Offer fee',
   single_payment_percent: 'Single-payment %',
   single_payment_plan_types: 'Single-payment plans',
+  ifsc_code: 'IFSC code',
 };
 
 function fieldLabel(key) {

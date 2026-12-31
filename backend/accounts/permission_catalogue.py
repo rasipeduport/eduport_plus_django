@@ -32,6 +32,7 @@ SALES_TL_ONLY = ('SALES_TL',)
 BDE_AND_ADMIN = ('BDE', 'ADMIN')
 MENTOR_AND_ADMIN = ('MENTOR', 'ADMIN')
 ADMIN_AND_SALES_TL = ('ADMIN', 'SALES_TL')
+ADMIN_AND_FINANCE = ('ADMIN', 'FINANCE')
 
 VIEW_TEAM = 'accounts.view_team'
 
@@ -187,8 +188,9 @@ CATALOGUE = {
     # Tutor Earnings (earnings app), accounts.0030: every tutor's earnings, the
     # rates, payments to tutors and corrections to the ledger are the
     # administrators' -- each its own permission; a tutor reads their own
-    # earnings only. None is individually grantable.
-    'accounts.view_tutor_earnings': _entry("View every tutor's earnings", 'Earnings', ADMIN_ONLY),
+    # earnings only. Finance reads every tutor's too (accounts.0036). None is
+    # individually grantable.
+    'accounts.view_tutor_earnings': _entry("View every tutor's earnings", 'Earnings', ADMIN_AND_FINANCE),
     'accounts.manage_tutor_rates': _entry('Set the tutor earning rates', 'Earnings', ADMIN_ONLY),
     'accounts.manage_tutor_payments': _entry('Record and void payments to tutors', 'Earnings', ADMIN_ONLY),
     'accounts.correct_tutor_earnings': _entry('Correct tutor earnings', 'Earnings', ADMIN_ONLY),
@@ -204,6 +206,16 @@ CATALOGUE = {
     # administrators activate, inactivate, expire, reactivate and restore a
     # student's account. Mentors keep changing a student's details, not this.
     'accounts.change_student_status': _entry("Change a student's account status", 'Students', ADMIN_ONLY),
+    # Paying tutors through Finance (earnings.payment_requests, earnings.bank_details),
+    # accounts.0036: an administrator asks Finance to pay a tutor, and may cancel
+    # the request; Finance -- or an administrator, by the same steps -- reviews it
+    # and records the payment made for it; both read and correct the bank details
+    # tutors are paid to. Recording a payment without a request and voiding one
+    # stay the administrators' (manage_tutor_payments).
+    'accounts.request_tutor_payments': _entry('Send tutor payment requests to Finance', 'Earnings', ADMIN_ONLY),
+    'accounts.process_tutor_payments': _entry('Review payment requests and record their payments', 'Earnings',
+                                              ADMIN_AND_FINANCE),
+    'accounts.manage_tutor_bank_details': _entry("View and correct tutors' bank details", 'Earnings', ADMIN_AND_FINANCE),
 }
 
 

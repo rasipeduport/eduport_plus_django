@@ -5,7 +5,7 @@
 // page). Every other role keeps the current look until its own redesign adds it
 // here; once every role is listed, the refreshed values become the defaults and
 // this switch goes.
-export const REFRESHED_ROLES = new Set(['BDE', 'ADMIN', 'TUTOR']);
+export const REFRESHED_ROLES = new Set(['BDE', 'ADMIN', 'TUTOR', 'FINANCE']);
 
 export const REFRESH_ATTRIBUTE_VALUE = 'refresh';
 

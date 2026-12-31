@@ -10,7 +10,9 @@ import { MemberActivityTab } from '@/components/team/member-activity-tab';
 import { MemberBadges } from '@/components/team/member-badges';
 import { MemberDetailsForm } from '@/components/team/member-details-form';
 import { MemberStatusDialog } from '@/components/team/member-status-dialog';
+import { BankDetailsCard } from '@/components/earnings/bank-details';
 import { Page } from '@/components/page/page';
+import { PERMISSIONS, can } from '@/lib/access';
 import { getInitials } from '@/lib/utils';
 import {
   TEAM_PERMISSIONS_URL,
@@ -229,6 +231,14 @@ export default function TeamMemberPage({ user }) {
               onRetryCatalogue={retryCatalogue}
             />
           </div>
+          {/* A tutor's bank details, saved on their own: not part of the account the form edits. */}
+          {shown.role === 'TUTOR' && can(user, PERMISSIONS.manageTutorBankDetails) ? (
+            <BankDetailsCard
+              tutor={{ id: shown.id, name }}
+              className="mt-6 h-auto max-w-2xl"
+              onSaved={() => handleSaved(`Bank details of ${name} saved.`)}
+            />
+          ) : null}
         </TabsContent>
 
         {canManage ? (

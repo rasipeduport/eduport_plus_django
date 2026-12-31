@@ -65,8 +65,8 @@ SIGNED_IN = tuple(caller for caller in CALLERS if caller != 'anon')
 # callers list -- so tests_authz_matrix adds them to a world of their own
 # (add_new_role_accounts) and checks that each is answered exactly as the
 # account with an unknown role is: no data, no action. The one exception is
-# what BDE holds, its own workspace (tests_authz_matrix lists it).
-NEW_ROLES = {'bde': 'BDE', 'sales_tl': 'SALES_TL'}
+# what BDE and Finance hold, their own workspaces (tests_authz_matrix lists them).
+NEW_ROLES = {'bde': 'BDE', 'sales_tl': 'SALES_TL', 'finance': 'FINANCE'}
 
 
 def fixed_id(label):
@@ -964,7 +964,7 @@ SCENARIOS += [
 ]
 
 
-# Tutor Earnings (earnings app): every tutor's earnings, the rates, payments
+# Tutor Earnings (earnings app), for the callers here: every tutor's earnings, the rates, payments
 # and ledger corrections are the administrators' (and the superusers'); a
 # tutor reads their own under /me/. The matrix world has the activation (its
 # migration) but no pricing and no earning, so the rate, payment and tutor-rate
@@ -990,6 +990,22 @@ SCENARIOS += [
     Scenario('earnings.payment_void', 'post', f'/api/earnings/payments/{EARNINGS_MISSING}/void/', {'reason': 'Matrix'}),
     Scenario('earnings.entry_reverse', 'post', f'/api/earnings/entries/{EARNINGS_MISSING}/reverse/', {'reason': 'Matrix'}),
     Scenario('earnings.entry_keep', 'post', f'/api/earnings/entries/{EARNINGS_MISSING}/keep/', {'reason': 'Matrix'}),
+    # Paying through Finance: with nothing priced a request is refused and there is none to review; the
+    # reads, and correcting the bank details (rolled back), go through.
+    Scenario('earnings.dashboard', 'get', '/api/earnings/dashboard/'),
+    Scenario('earnings.payment_requests', 'get', '/api/earnings/payment-requests/'),
+    Scenario('earnings.payment_request', 'get', f'/api/earnings/payment-requests/{EARNINGS_MISSING}/'),
+    Scenario('earnings.payment_request_send', 'post', '/api/earnings/tutors/{tutor_a}/payment-requests/', lambda w: {
+        'request_key': str(fixed_id('earnings_payment_request_key')), 'amount': '100'}),
+    Scenario('earnings.payment_request_review', 'post', f'/api/earnings/payment-requests/{EARNINGS_MISSING}/review/', {}),
+    Scenario('earnings.payment_request_record', 'post', f'/api/earnings/payment-requests/{EARNINGS_MISSING}/record/', lambda w: {
+        'request_id': str(fixed_id('earnings_request_payment')), 'amount': '100', 'paid_on': india_today().isoformat(),
+        'method': 'UPI', 'reference': 'UPI MATRIX 2'}),
+    Scenario('earnings.payment_request_cancel', 'post', f'/api/earnings/payment-requests/{EARNINGS_MISSING}/cancel/',
+             {'reason': 'Matrix'}),
+    Scenario('earnings.bank_details', 'get', '/api/earnings/tutors/{tutor_a}/bank-details/'),
+    Scenario('earnings.bank_details_change', 'put', '/api/earnings/tutors/{tutor_a}/bank-details/',
+             {'bank_name': 'Matrix Bank', 'seen': None}),
     Scenario('earnings.me', 'get', '/api/earnings/me/'),
     Scenario('earnings.me_entries', 'get', '/api/earnings/me/entries/'),
 ]

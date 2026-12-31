@@ -43,6 +43,11 @@ export const ACTION_LABELS = {
   'earnings.reverse_entry': 'Earning reversed',
   'earnings.keep_entry': 'Earning kept as earned',
   'earnings.add_adjustment': 'Earnings adjusted',
+  // Paying tutors through Finance (backend earnings.payment_requests and earnings.bank_details).
+  'earnings.request_payment': 'Tutor payment requested',
+  'earnings.review_payment_request': 'Payment request under review',
+  'earnings.cancel_payment_request': 'Payment request cancelled',
+  'earnings.update_bank_details': 'Tutor bank details changed',
   // Additional hours with deferred payment (backend sales.additional_hours).
   'additional_hours.create': 'Additional hours added',
   'additional_hours.update': 'Additional hours changed',
@@ -198,6 +203,7 @@ export const ENTITY_NOUN = {
   pricing_version: 'Pricing',
   quote: 'Quote',
   additional_hours: 'Additional hours',
+  tutor_payment_request: 'Payment request for',
 };
 
 /** Who made an entry: their name or email -- or, with no account behind it, the page a parent used. */
@@ -428,7 +434,8 @@ export function describeActivity(row) {
     }
     case 'staff.create': {
       const role = row.context?.role;
-      return role ? `Created the staff account as ${formatRole(role)}` : 'Created the staff account';
+      const created = role ? `Created the staff account as ${formatRole(role)}` : 'Created the staff account';
+      return row.context?.meet_link_set ? `${created}, with their Meet link` : created;
     }
     case 'user.role_change': {
       const r = c.role;
@@ -638,6 +645,16 @@ export function describeActivity(row) {
       return `Changed ${row.entity_label ?? "a tutor"}'s rates`;
     case 'earnings.record_payment':
       return `Recorded a payment of ${formatInr(row.changes?.paid?.new)} to ${row.entity_label ?? 'a tutor'}`;
+    case 'earnings.request_payment':
+      return `Asked Finance to pay ${formatInr(row.context?.amount)} to ${row.entity_label ?? 'a tutor'}`;
+    case 'earnings.review_payment_request':
+      return row.context?.taken_over_from
+        ? `Took over the review of the ${formatInr(row.context?.amount)} requested for ${row.entity_label ?? 'a tutor'} from ${row.context.taken_over_from}`
+        : `Started reviewing the ${formatInr(row.context?.amount)} requested for ${row.entity_label ?? 'a tutor'}`;
+    case 'earnings.cancel_payment_request':
+      return `Cancelled the request to pay ${row.entity_label ?? 'a tutor'} ${formatInr(row.context?.amount)}${row.context?.reason ? ` — ${row.context.reason}` : ''}`;
+    case 'earnings.update_bank_details':
+      return `Changed ${row.entity_label ?? 'a tutor'}'s bank details`;
     case 'earnings.void_payment':
       return `Voided a payment of ${formatInr(row.changes?.paid?.old)} to ${row.entity_label ?? 'a tutor'}`;
     case 'earnings.reverse_entry':

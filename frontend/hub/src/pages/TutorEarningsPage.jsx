@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 
 import api from '@/lib/api';
-import { PERMISSIONS, can } from '@/lib/access';
+import { PERMISSIONS, SESSION_VIEW, can, canAny } from '@/lib/access';
 import {
   EARNINGS_API,
   NOT_COUNTED_REASONS,
@@ -31,8 +31,10 @@ import { Tile } from '@/components/dashboard/kpi-cards';
 import { EmptyState, Page, PageHeader } from '@/components/page/page';
 import { FilterSelect, SearchField } from '@/components/page/list-toolbar';
 import { ResponsiveList } from '@/components/page/responsive-list';
-import { AccessDeniedState, ErrorState } from '@/components/page/states';
+import { AccessDeniedState, ErrorState, Notice } from '@/components/page/states';
 import { BalanceBadge, DemoConversionCard, RateSourceBadge, SyncNote } from '@/components/earnings/parts';
+import { PaymentRequestFlow } from '@/components/earnings/payment-request-dialogs';
+import { RequestsPanel } from '@/components/earnings/payment-requests';
 import { PeriodFilter } from '@/components/earnings/period-filter';
 import { RatesSheet } from '@/components/earnings/rates-sheet';
 import { ReviewSheet } from '@/components/earnings/review-sheet';
@@ -56,12 +58,16 @@ function notCountedLine(counts) {
   return parts.length ? parts.join(', ') : null;
 }
 
+// ?requests= shows every payment request; without it, those waiting for payment.
+const ALL_REQUESTS = 'all';
+
 /**
- * Tutor Earnings, for administrators (Sales & Finance): every tutor's
- * eligible classes, earnings, payments and balance for the period (all time,
- * or a month), with the global rates, what needs review, and each tutor's
- * own page. In Indian rupees. The API (accounts.view_tutor_earnings) serves
- * the figures; this page only reads -- the sync adds earnings every 10 minutes.
+ * Tutor Earnings, for administrators (Sales & Finance; Finance's own is
+ * FinanceTutorEarningsPage): every tutor's eligible classes, earnings, payments
+ * and balance for the period (all time, or a month), the requests to pay them,
+ * the global rates, what needs review, and each tutor's own page. In Indian rupees. The API
+ * (accounts.view_tutor_earnings) serves the figures -- the sync adds earnings
+ * every 10 minutes; each action is offered on its own permission.
  */
 export default function TutorEarningsPage({ user }) {
   const [params, setParams] = useSearchParams();
@@ -75,9 +81,13 @@ export default function TutorEarningsPage({ user }) {
   const [reloadKey, setReloadKey] = useState(0);
   const [ratesOpen, setRatesOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [requestId, setRequestId] = useState(null);
+  const [notice, setNotice] = useState('');
 
   const canRates = can(user, PERMISSIONS.manageTutorRates);
   const canCorrect = can(user, PERMISSIONS.correctTutorEarnings);
+  const canProcess = can(user, PERMISSIONS.processTutorPayments);
+  const requests = params.get('requests') || 'open';
 
   useEffect(() => {
     let active = true;
@@ -183,7 +193,14 @@ export default function TutorEarningsPage({ user }) {
       {
         key: 'pending',
         header: 'Pending',
-        cell: (row) => <BalanceBadge state={row.balance_state} outstanding={row.outstanding} />,
+        cell: (row) => (
+          <>
+            <BalanceBadge state={row.balance_state} outstanding={row.outstanding} />
+            {row.open_request ? (
+              <span className="text-muted-foreground block text-xs">{formatInr(row.open_request.amount)} requested</span>
+            ) : null}
+          </>
+        ),
         className: 'text-right',
         headerClassName: 'text-right',
       },
@@ -243,6 +260,16 @@ export default function TutorEarningsPage({ user }) {
           <Tile icon={ListChecksIcon} label="Eligible classes" value={totals.classes} hint={countsLine(totals)} />
         </div>
 
+        {canProcess ? (
+          <RequestsPanel
+            user={user}
+            status={requests === ALL_REQUESTS ? '' : requests}
+            onStatus={(value) => update({ requests: value === 'open' ? '' : value || ALL_REQUESTS })}
+            onOpen={(asked) => setRequestId(asked.id)}
+            refreshKey={reloadKey}
+          />
+        ) : null}
+
         <DemoConversionCard counts={totals} total={totals.earned} period={period} />
 
         <div className="flex flex-wrap items-center gap-2">
@@ -292,6 +319,7 @@ export default function TutorEarningsPage({ user }) {
                 <p className="text-muted-foreground text-xs">{countsLine(row)}</p>
                 <p className="text-sm">
                   Earned <strong>{formatInr(row.earned)}</strong> · paid {formatInr(row.paid)}
+                  {row.open_request ? ` · ${formatInr(row.open_request.amount)} requested` : ''}
                 </p>
               </Link>
             )}
@@ -311,9 +339,11 @@ export default function TutorEarningsPage({ user }) {
               <InfoIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
               <span>
                 <strong>Not counted yet:</strong> {waiting}. Each is added by the next sync once it qualifies.{' '}
-                <Link to="/sessions?tab=needs_action" className="text-link underline-offset-4 hover:underline">
-                  Review in Sessions
-                </Link>
+                {canAny(user, SESSION_VIEW) ? (
+                  <Link to="/sessions?tab=needs_action" className="text-link underline-offset-4 hover:underline">
+                    Review in Sessions
+                  </Link>
+                ) : null}
               </span>
             </p>
           ) : null}
@@ -345,7 +375,17 @@ export default function TutorEarningsPage({ user }) {
           ) : null
         }
       />
+      {notice ? <Notice onDismiss={() => setNotice('')}>{notice}</Notice> : null}
       {content}
+      <PaymentRequestFlow
+        requestId={requestId}
+        user={user}
+        onClose={() => setRequestId(null)}
+        onChanged={(message) => {
+          if (message) setNotice(message);
+          reload();
+        }}
+      />
       <RatesSheet open={ratesOpen} onOpenChange={setRatesOpen} canManage={canRates} onSaved={reload} />
       <ReviewSheet open={reviewOpen} onOpenChange={setReviewOpen} canCorrect={canCorrect} onChanged={reload} />
     </Page>

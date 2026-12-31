@@ -17,14 +17,21 @@ they were paid -- in Indian rupees only, to the paisa.
   added.
 - EarningReview: an administrator's "Keep as earned" on an earning whose class
   changed after it earned, with the reason.
-- TutorPayment: a payment an administrator made to a tutor outside Eduport
-  Plus and recorded here. Never edited or deleted; voided, with a reason.
+- TutorPayment: a payment made to a tutor outside Eduport Plus and recorded
+  here. Never edited or deleted; voided, with a reason.
+- TutorPaymentRequest: an administrator's request that Finance pay a tutor
+  (earnings.payment_requests). It is no payment and changes no balance; it is
+  closed by the TutorPayment recorded for it, or cancelled with a reason.
+- PaymentRequestEvent: who did what to a payment request, and when.
+- TutorBankDetails: where a tutor is paid (earnings.bank_details), and
+  TutorBankDetailsChange: every change to it -- who, when, from what to what.
 - EarningsSyncRun: each run of the sync, for when it last ran and what it did.
 
 The database holds the rules that matter for money (migration 0002): the
 checks below, one earning per class, and triggers that refuse any change to
 the ledger, the reviews, the rates and the pricing, and any change to a
-payment but its voiding.
+payment but its voiding -- and, for payment requests (migration 0004), one open
+request a tutor, steps only forwards, and a history that is only added to.
 """
 import uuid
 
@@ -88,6 +95,25 @@ class EntryKind(models.TextChoices):
 class PaymentMethod(models.TextChoices):
     ACCOUNT_TRANSFER = 'ACCOUNT_TRANSFER', 'Account Transfer'
     UPI = 'UPI', 'UPI'
+
+
+class PaymentRequestStatus(models.TextChoices):
+    PENDING_FINANCE = 'PENDING_FINANCE', 'Pending with Finance'
+    UNDER_REVIEW = 'UNDER_REVIEW', 'Under review'
+    PAID = 'PAID', 'Paid'
+    CANCELLED = 'CANCELLED', 'Cancelled'
+
+
+# A request still to be paid or cancelled: at most one a tutor.
+OPEN_REQUESTS = (PaymentRequestStatus.PENDING_FINANCE, PaymentRequestStatus.UNDER_REVIEW)
+
+
+class RequestEventKind(models.TextChoices):
+    REQUESTED = 'REQUESTED', 'Sent to Finance'
+    REVIEW_STARTED = 'REVIEW_STARTED', 'Review started'
+    REVIEW_TAKEN_OVER = 'REVIEW_TAKEN_OVER', 'Review taken over'
+    PAID = 'PAID', 'Payment recorded'
+    CANCELLED = 'CANCELLED', 'Request cancelled'
 
 
 class SyncStatus(models.TextChoices):
@@ -367,11 +393,12 @@ class EarningReview(models.Model):
 
 class TutorPayment(models.Model):
     """
-    A payment an administrator made to a tutor outside Eduport Plus -- by
-    account transfer or UPI -- and recorded here: never edited or deleted, and
-    voided (no longer counting as paid) only with a reason. ``request_id`` is
-    the recording dialog's own key, so a repeated request never records it
-    twice; ``reference_key`` is the reference with only its letters and
+    A payment made to a tutor outside Eduport Plus -- by account transfer or
+    UPI -- and recorded here by an administrator, or by Finance for a payment
+    request (``payment_request``, its TutorPaymentRequest): never edited or
+    deleted, and voided (no longer counting as paid) only with a reason.
+    ``request_id`` is the recording dialog's own key -- not a payment
+    request's -- so a repeated submission never records it twice; ``reference_key`` is the reference with only its letters and
     digits, upper-cased, and no two payments still counting share one.
     """
 
@@ -417,3 +444,164 @@ class TutorPayment(models.Model):
     def __str__(self):
         state = ' (voided)' if self.voided_at else ''
         return f'{self.amount} {self.currency} to {self.tutor_id} on {self.paid_on}{state}'
+
+
+# A bank account number as stored: letters and digits, never a fixed length
+# (banks differ); an IFSC is always four letters, a zero and six more.
+ACCOUNT_NUMBER_PATTERN = r'^[A-Z0-9]{4,34}$'
+IFSC_PATTERN = r'^[A-Z]{4}0[A-Z0-9]{6}$'
+
+
+class TutorBankDetails(models.Model):
+    """
+    Where a tutor is paid. Every field is optional (blank: not given yet), and
+    a tutor may have no row at all. A table of its own, not columns on the
+    account, so no account serializer can ever carry a bank account; read and
+    changed only through earnings.bank_details, which records every change.
+    Kept when the tutor's role changes: they may still be owed money.
+    """
+
+    tutor = models.OneToOneField(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, primary_key=True, related_name='bank_details',
+    )
+    bank_holder_name = models.CharField(max_length=150, blank=True, default='')
+    bank_name = models.CharField(max_length=150, blank=True, default='')
+    ifsc_code = models.CharField(max_length=11, blank=True, default='')
+    account_number = models.CharField(max_length=34, blank=True, default='')
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    updated_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = 'tutor_bank_details'
+        verbose_name_plural = 'Tutor bank details'
+        constraints = [
+            models.CheckConstraint(condition=Q(ifsc_code='') | Q(ifsc_code__regex=IFSC_PATTERN),
+                                   name='tutor_bank_details_ifsc'),
+            models.CheckConstraint(condition=Q(account_number='') | Q(account_number__regex=ACCOUNT_NUMBER_PATTERN),
+                                   name='tutor_bank_details_account_number'),
+        ]
+
+    def __str__(self):
+        return f'Bank details of {self.tutor_id}'
+
+
+class TutorPaymentRequest(models.Model):
+    """
+    An administrator's request that Finance pay a tutor ``amount`` -- at most
+    what the tutor was owed then (``outstanding_at_request``). It is not a
+    payment: it counts as nothing paid, whatever its status. Finance (or an
+    administrator) reviews it, makes the transfer outside Eduport Plus and
+    records it: ``payment`` is that TutorPayment, of at most ``amount`` --
+    less only with a ``difference_reason``. An administrator may cancel one
+    still open, with a reason. A tutor has at most one open request, so two
+    can never ask for the same money. ``request_key`` is the dialog's own key,
+    so a repeated submission never requests twice.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    request_key = models.UUIDField(unique=True)
+    tutor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='payment_requests')
+    amount = models.DecimalField(**MONEY)
+    currency = models.CharField(max_length=3, default=CURRENCY)
+    outstanding_at_request = models.DecimalField(**MONEY)
+    notes = models.TextField(blank=True, default='')
+    status = models.CharField(
+        max_length=20, choices=PaymentRequestStatus.choices, default=PaymentRequestStatus.PENDING_FINANCE,
+    )
+    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    requested_at = models.DateTimeField(default=timezone.now)
+    # Who is reviewing it now; an earlier reviewer stays in the events.
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='+',
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    payment = models.OneToOneField(
+        TutorPayment, on_delete=models.PROTECT, null=True, blank=True, related_name='payment_request',
+    )
+    difference_reason = models.TextField(blank=True, default='')
+    cancelled_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='+',
+    )
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    cancel_reason = models.TextField(blank=True, default='')
+
+    class Meta:
+        db_table = 'tutor_payment_requests'
+        ordering = ['-requested_at']
+        constraints = [
+            models.CheckConstraint(condition=Q(amount__gt=0), name='tutor_payment_requests_positive_amount'),
+            models.CheckConstraint(condition=Q(amount__lte=models.F('outstanding_at_request')),
+                                   name='tutor_payment_requests_within_outstanding'),
+            models.CheckConstraint(condition=Q(currency=CURRENCY), name='tutor_payment_requests_inr'),
+            # What each status carries.
+            models.CheckConstraint(
+                condition=(
+                    Q(status=PaymentRequestStatus.PENDING_FINANCE, reviewed_by__isnull=True, reviewed_at__isnull=True,
+                      payment__isnull=True, difference_reason='', cancelled_by__isnull=True, cancelled_at__isnull=True,
+                      cancel_reason='')
+                    | Q(status=PaymentRequestStatus.UNDER_REVIEW, reviewed_by__isnull=False, reviewed_at__isnull=False,
+                        payment__isnull=True, difference_reason='', cancelled_by__isnull=True, cancelled_at__isnull=True,
+                        cancel_reason='')
+                    | Q(status=PaymentRequestStatus.PAID, reviewed_by__isnull=False, reviewed_at__isnull=False,
+                        payment__isnull=False, cancelled_by__isnull=True, cancelled_at__isnull=True, cancel_reason='')
+                    | Q(status=PaymentRequestStatus.CANCELLED, payment__isnull=True, difference_reason='',
+                        cancelled_by__isnull=False, cancelled_at__isnull=False, cancel_reason__regex=NOT_BLANK)
+                ),
+                name='tutor_payment_requests_status_shape',
+            ),
+            models.UniqueConstraint(fields=['tutor'], condition=Q(status__in=OPEN_REQUESTS),
+                                    name='tutor_payment_requests_one_open'),
+        ]
+        indexes = [models.Index(fields=['status', 'requested_at'], name='tutor_payment_requests_queue')]
+
+    def __str__(self):
+        return f'{self.amount} {self.currency} for {self.tutor_id} ({self.status})'
+
+
+class PaymentRequestEvent(models.Model):
+    """
+    One step of a payment request: what was done, by which account -- with the
+    role it held then -- and when. Written in the same transaction as the step
+    and never changed or removed (unlike the activity log, which is best-effort).
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    payment_request = models.ForeignKey(TutorPaymentRequest, on_delete=models.PROTECT, related_name='events')
+    kind = models.CharField(max_length=20, choices=RequestEventKind.choices)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    actor_role = models.CharField(max_length=20)
+    created_at = models.DateTimeField(default=timezone.now)
+    details = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        db_table = 'tutor_payment_request_events'
+        ordering = ['created_at']
+
+    def __str__(self):
+        return f'{self.kind} on {self.payment_request_id} by {self.actor_id}'
+
+
+class TutorBankDetailsChange(models.Model):
+    """
+    One change to a tutor's bank details: each field changed, from what to
+    what (``changes``: {field: {"old", "new"}}), by which account -- with the
+    role it held then -- and when; made while ``payment_request`` was open for
+    the tutor, if one was. Never changed or removed.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    tutor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='bank_details_changes')
+    payment_request = models.ForeignKey(
+        TutorPaymentRequest, on_delete=models.PROTECT, null=True, blank=True, related_name='bank_details_changes',
+    )
+    changes = models.JSONField()
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    actor_role = models.CharField(max_length=20)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = 'tutor_bank_details_changes'
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'Bank details of {self.tutor_id} changed by {self.actor_id}'

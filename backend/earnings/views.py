@@ -1,14 +1,22 @@
 """
 The Tutor Earnings API, under /api/earnings/.
 
-Administrators (accounts.view_tutor_earnings) read every tutor's earnings;
-setting the rates (accounts.manage_tutor_rates), recording and voiding
-payments (accounts.manage_tutor_payments) and reversing or adjusting the
-ledger or keeping an earning in review as earned
+Administrators and Finance (accounts.view_tutor_earnings) read every tutor's
+earnings; setting the rates (accounts.manage_tutor_rates), recording a payment
+directly and voiding one (accounts.manage_tutor_payments) and reversing or
+adjusting the ledger or keeping an earning in review as earned
 (accounts.correct_tutor_earnings) each have their own permission, all the
 administrators' alone. A tutor (accounts.view_own_earnings) reads their
 own earnings under /me/ -- always the signed-in account's: no tutor is ever
 named in the request.
+
+Paying through Finance (earnings.payment_requests): an administrator sends and
+cancels a payment request (accounts.request_tutor_payments); Finance, or an
+administrator, reviews it and records its payment
+(accounts.process_tutor_payments) and reads and corrects the tutor's bank
+details (accounts.manage_tutor_bank_details). Finance is never served a Google
+Meet link -- nothing under /api/earnings/ reads one -- nor, without
+accounts.view_all_students, whose classes the earnings came from.
 
 Every GET only reads: earnings are written by the sync (earnings.ledger),
 never by a page.
@@ -21,10 +29,11 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.authz import has_app_permission
 from core.pagination import page_params
 from core.permissions import ByMethod, HasAppPermission
 
-from . import corrections, payments, rates, summaries
+from . import bank_details, corrections, payment_requests, payments, rates, summaries
 from .models import EarningEntry, TutorPayment
 from .values import EarningsError, parse_month
 
@@ -35,8 +44,12 @@ RATES = HasAppPermission('accounts.manage_tutor_rates')
 PAYMENTS = HasAppPermission('accounts.manage_tutor_payments')
 CORRECT = HasAppPermission('accounts.correct_tutor_earnings')
 OWN = HasAppPermission('accounts.view_own_earnings')
+REQUEST = HasAppPermission('accounts.request_tutor_payments')
+PROCESS = HasAppPermission('accounts.process_tutor_payments')
+BANK_DETAILS = HasAppPermission('accounts.manage_tutor_bank_details')
 
 TUTOR_NOT_FOUND = 'TUTOR_NOT_FOUND'
+PAYMENT_PEOPLE = ('recorded_by', 'voided_by', 'payment_request__requested_by')
 
 
 def refused(exc):
@@ -46,6 +59,17 @@ def refused(exc):
 def _month(request):
     raw = request.query_params.get('month')
     return parse_month(raw) if raw else None
+
+
+def reads_students(request):
+    """Whether the caller may read whose class an earning came from (students' records); Finance may not."""
+    return has_app_permission(request.user, 'accounts.view_all_students', request)
+
+
+def tutor_response(request, tutor, month=None, **extra):
+    """One tutor's earnings as their page reads them, with every request to pay them."""
+    data = summaries.tutor_earnings(tutor, month, admin=True, students=reads_students(request))
+    return Response({**extra, **data, 'payment_requests': payment_requests.requests_of(tutor)})
 
 
 def earnings_account(tutor_id):
@@ -140,7 +164,7 @@ class ReviewView(APIView):
     permission_classes = [IsAuthenticated, VIEW]
 
     def get(self, request):
-        return Response({'items': summaries.review_items()})
+        return Response({'items': summaries.review_page(students=reads_students(request))})
 
 
 class TutorEarningsView(APIView):
@@ -153,7 +177,7 @@ class TutorEarningsView(APIView):
             tutor = earnings_account(tutor_id)
         except EarningsError as exc:
             return refused(exc)
-        return Response(summaries.tutor_earnings(tutor, month, admin=True))
+        return tutor_response(request, tutor, month)
 
 
 def _entries_response(request, tutor, admin):
@@ -166,9 +190,10 @@ def _entries_response(request, tutor, admin):
     total = entries.count()
     start = (page - 1) * page_size
     # A page past the last is empty -- without asking Postgres for an OFFSET it cannot hold.
-    rows = entries[start:start + page_size] if start < total else []
-    return Response({'count': total, 'page': page, 'page_size': page_size,
-                     'results': [summaries.entry_row(entry, admin) for entry in rows]})
+    rows = [summaries.entry_row(entry, admin) for entry in (entries[start:start + page_size] if start < total else [])]
+    if admin and not reads_students(request):
+        rows = [summaries.without_students(row) for row in rows]
+    return Response({'count': total, 'page': page, 'page_size': page_size, 'results': rows})
 
 
 class TutorEntriesView(APIView):
@@ -193,7 +218,7 @@ class TutorRatesView(APIView):
             rates.set_tutor_rates(request.user, tutor, request.data, request=request)
         except EarningsError as exc:
             return refused(exc)
-        return Response({'success': True, **summaries.tutor_earnings(tutor, admin=True)})
+        return tutor_response(request, tutor, success=True)
 
 
 class TutorPaymentsView(APIView):
@@ -212,7 +237,7 @@ class TutorPaymentsView(APIView):
             payment, created = payments.record_payment(request.user, tutor, request.data, request=request)
         except EarningsError as exc:
             return refused(exc)
-        payment = TutorPayment.objects.select_related('recorded_by', 'voided_by').get(pk=payment.pk)
+        payment = TutorPayment.objects.select_related(*PAYMENT_PEOPLE).get(pk=payment.pk)
         return Response(
             {'success': True, 'created': created, 'payment': summaries.payment_row(payment, admin=True),
              'outstanding': summaries.money(payments.outstanding(tutor.pk))},
@@ -244,7 +269,7 @@ class PaymentVoidView(APIView):
             payment = payments.void_payment(request.user, payment_id, request.data, request=request)
         except EarningsError as exc:
             return refused(exc)
-        payment = TutorPayment.objects.select_related('recorded_by', 'voided_by').get(pk=payment.pk)
+        payment = TutorPayment.objects.select_related(*PAYMENT_PEOPLE).get(pk=payment.pk)
         return Response({'success': True, 'payment': summaries.payment_row(payment, admin=True),
                          'outstanding': summaries.money(payments.outstanding(payment.tutor_id))})
 
@@ -273,6 +298,135 @@ class EntryKeepView(APIView):
         except EarningsError as exc:
             return refused(exc)
         return Response({'success': True, 'review': summaries.review_row(review)}, status=status.HTTP_201_CREATED)
+
+
+class FinanceDashboardView(APIView):
+    """GET /api/earnings/dashboard/  what tutors earned, were paid and are owed in all, and what waits on Finance."""
+    permission_classes = [IsAuthenticated, PROCESS]
+
+    def get(self, request):
+        return Response(payment_requests.dashboard())
+
+
+class TutorPaymentRequestsView(APIView):
+    """
+    POST /api/earnings/tutors/<tutor_id>/payment-requests/  {"request_key", "amount", "notes"}
+
+    Ask Finance to pay the tutor: no payment, and no balance changes. 201 when
+    sent, 200 when this submission was sent before.
+    """
+    permission_classes = [IsAuthenticated, REQUEST]
+
+    def post(self, request, tutor_id):
+        try:
+            tutor = earnings_account(tutor_id)
+            asked, created = payment_requests.create(request.user, tutor, request.data, request=request)
+        except EarningsError as exc:
+            return refused(exc)
+        return Response({'success': True, 'created': created, 'request': payment_requests.request_detail(asked.pk)},
+                        status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
+
+
+class PaymentRequestsView(APIView):
+    """
+    GET /api/earnings/payment-requests/?status=open|pending_finance|under_review|paid|cancelled&search=&page=
+
+    The requests to pay tutors, and how many stand at each status.
+    """
+    permission_classes = [IsAuthenticated, PROCESS]
+
+    def get(self, request):
+        params = request.query_params
+        try:
+            found = payment_requests.requests(params.get('status', ''), params.get('search', ''))
+        except EarningsError as exc:
+            return refused(exc)
+        page, page_size = page_params(request)
+        total, start = found.count(), (page - 1) * page_size
+        rows = found[start:start + page_size] if start < total else []
+        return Response({'count': total, 'page': page, 'page_size': page_size,
+                         'totals': payment_requests.status_totals(),
+                         'results': [payment_requests.request_row(asked) for asked in rows]})
+
+
+class PaymentRequestView(APIView):
+    """GET /api/earnings/payment-requests/<request_id>/  one request, what the tutor is owed now, and its history."""
+    permission_classes = [IsAuthenticated, PROCESS]
+
+    def get(self, request, request_id):
+        try:
+            return Response(payment_requests.request_detail(request_id))
+        except EarningsError as exc:
+            return refused(exc)
+
+
+class PaymentRequestReviewView(APIView):
+    """POST /api/earnings/payment-requests/<request_id>/review/  {"take_over": false}  start reviewing it."""
+    permission_classes = [IsAuthenticated, PROCESS]
+
+    def post(self, request, request_id):
+        try:
+            payment_requests.start_review(request.user, request_id, request.data, request=request)
+            return Response({'success': True, 'request': payment_requests.request_detail(request_id)})
+        except EarningsError as exc:
+            return refused(exc)
+
+
+class PaymentRequestRecordView(APIView):
+    """
+    POST /api/earnings/payment-requests/<request_id>/record/
+         {"request_id", "amount", "paid_on", "method", "reference", "notes", "confirm_duplicate", "difference_reason"}
+
+    Record the payment already made for the request outside Eduport Plus:
+    only its reviewer. 201 when recorded, 200 when this submission was
+    recorded before.
+    """
+    permission_classes = [IsAuthenticated, PROCESS]
+
+    def post(self, request, request_id):
+        try:
+            _asked, _payment, created = payment_requests.record(request.user, request_id, request.data, request=request)
+            data = payment_requests.request_detail(request_id)
+        except EarningsError as exc:
+            return refused(exc)
+        return Response({'success': True, 'created': created, 'request': data, 'payment': data['payment'],
+                         'outstanding': data['outstanding']},
+                        status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
+
+
+class PaymentRequestCancelView(APIView):
+    """POST /api/earnings/payment-requests/<request_id>/cancel/  {"reason": "..."}"""
+    permission_classes = [IsAuthenticated, REQUEST]
+
+    def post(self, request, request_id):
+        try:
+            payment_requests.cancel(request.user, request_id, request.data, request=request)
+            return Response({'success': True, 'request': payment_requests.request_detail(request_id)})
+        except EarningsError as exc:
+            return refused(exc)
+
+
+class TutorBankDetailsView(APIView):
+    """
+    GET /api/earnings/tutors/<tutor_id>/bank-details/  where the tutor is paid, and who changed it when
+    PUT /api/earnings/tutors/<tutor_id>/bank-details/
+        {"bank_holder_name", "bank_name", "ifsc_code", "account_number", "seen": <updated_at it was changed from>}
+    """
+    permission_classes = [IsAuthenticated, BANK_DETAILS]
+
+    def get(self, request, tutor_id):
+        try:
+            return Response(bank_details.details(earnings_account(tutor_id)))
+        except EarningsError as exc:
+            return refused(exc)
+
+    def put(self, request, tutor_id):
+        try:
+            tutor = earnings_account(tutor_id)
+            changed = bank_details.update(request.user, tutor, request.data, request=request)
+        except EarningsError as exc:
+            return refused(exc)
+        return Response({'success': True, 'changed': changed, **bank_details.details(tutor)})
 
 
 class MyEarningsView(APIView):

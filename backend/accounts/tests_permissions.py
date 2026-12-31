@@ -57,8 +57,9 @@ SEED_TUTOR_EARNINGS = importlib.import_module('accounts.migrations.0030_tutor_ea
 RETIRE_ADD_ENQUIRY = importlib.import_module('accounts.migrations.0031_retire_add_enquiry_permission')
 SEED_ADDITIONAL_HOURS = importlib.import_module('accounts.migrations.0032_additional_hours_permissions')
 SEED_STUDENT_STATUS = importlib.import_module('accounts.migrations.0035_change_student_status_permission')
-# Staff roles added by migration 0009, after the baseline below.
-NEW_ROLES = ('BDE', 'SALES_TL')
+SEED_FINANCE = importlib.import_module('accounts.migrations.0036_finance_role')
+# Staff roles added by migrations 0009 and 0036 (Finance), after the baseline below.
+NEW_ROLES = ('BDE', 'SALES_TL', 'FINANCE')
 
 PLAIN_STORAGES = {
     **settings.STORAGES,
@@ -105,8 +106,8 @@ ADMIN_ONLY = names(
     'reschedule_booking', 'manage_conversions', 'assign_lead_owner',
     'view_all_communications', 'manage_message_templates', 'view_all_leads', 'add_lead',
     'manage_sales_syllabi', 'manage_sales_pricing', 'manage_sales_quotes', 'correct_session_outcome',
-    'view_tutor_earnings', 'manage_tutor_rates', 'manage_tutor_payments', 'correct_tutor_earnings',
-    'manage_additional_hours', 'change_student_status',
+    'manage_tutor_rates', 'manage_tutor_payments', 'correct_tutor_earnings',
+    'manage_additional_hours', 'change_student_status', 'request_tutor_payments',
 )
 TUTOR_ONLY = names('view_assigned_bookings', 'submit_booking_report', 'view_own_earnings')
 # What later migrations add, one module each: BDE its booking links (0010),
@@ -182,6 +183,13 @@ ADDITIONAL_HOURS_GRANTS = {'ADMIN': ADDITIONAL_HOURS_PERMISSIONS, 'MENTOR': name
 # Mentors keep change_student_details, which no longer covers the status.
 STUDENT_STATUS_PERMISSIONS = names('change_student_status')
 STUDENT_STATUS_GRANTS = {'ADMIN': STUDENT_STATUS_PERMISSIONS}
+# Finance (0036): it reads every tutor's earnings, reviews and pays the requests administrators send, and
+# corrects bank details; administrators may do all of that, and alone send a request. Finance holds nothing else.
+FINANCE_PERMISSIONS = names('request_tutor_payments', 'process_tutor_payments', 'manage_tutor_bank_details')
+FINANCE_GRANTS = {
+    'ADMIN': FINANCE_PERMISSIONS,
+    'FINANCE': names('view_tutor_earnings', 'process_tutor_payments', 'manage_tutor_bank_details'),
+}
 # What the new roles' groups carried up to 0014: BDE its booking links and
 # enquiries, Sales TL nothing.
 NEW_ROLE_PERMISSIONS_AT_0014 = {
@@ -197,6 +205,7 @@ NEW_ROLE_PERMISSIONS = {
            | INITIAL_SALES_GRANTS.get(role, set())) - RETIRED_ADD_ENQUIRY
     for role in NEW_ROLE_PERMISSIONS_AT_0014
 }
+NEW_ROLE_PERMISSIONS['FINANCE'] = FINANCE_GRANTS['FINANCE']
 # What every role group carries after 0010, after 0011, after 0012, after 0013, after 0014, after 0015, after 0017,
 # after 0018, after 0019, after 0020, after 0021, and today.
 GROUP_PERMISSIONS_AT_0010 = {**EXPECTED_ROLE_PERMISSIONS, 'BDE': BOOKING_LINK_PERMISSIONS, 'SALES_TL': set()}
@@ -251,7 +260,11 @@ GROUP_PERMISSIONS_AT_0032 = {
 GROUP_PERMISSIONS_AT_0035 = {
     role: held | STUDENT_STATUS_GRANTS.get(role, set()) for role, held in GROUP_PERMISSIONS_AT_0032.items()
 }
-EXPECTED_GROUP_PERMISSIONS = GROUP_PERMISSIONS_AT_0035
+# 0036 adds the Finance role with its group.
+GROUP_PERMISSIONS_AT_0036 = {
+    role: held | FINANCE_GRANTS.get(role, set()) for role, held in {**GROUP_PERMISSIONS_AT_0035, 'FINANCE': set()}.items()
+}
+EXPECTED_GROUP_PERMISSIONS = GROUP_PERMISSIONS_AT_0036
 
 
 def permission(name):
@@ -291,13 +304,13 @@ class CatalogueTests(PermissionTestCase):
     def test_the_catalogue_includes_initial_sales(self):
         # 74 seeded up to 0026, less accounts.create_invitation (0028), plus correct_session_outcome (0029),
         # plus Tutor Earnings' five (0030), less accounts.add_enquiry (0031), plus additional hours' two (0032),
-        # plus the student account status (0035).
-        self.assertEqual(len(CATALOGUE), 81)
+        # plus the student account status (0035), plus paying tutors through Finance (0036).
+        self.assertEqual(len(CATALOGUE), 84)
         self.assertLessEqual(
             WORKFLOW_PERMISSIONS | COMMUNICATION_PERMISSIONS | LEAD_PERMISSIONS | STUDENT_TIMEZONE_PERMISSIONS
             | SALES_PERMISSIONS | SALES_CATALOGUE_PERMISSIONS | QUOTE_PERMISSIONS | INITIAL_SALES_PERMISSIONS
             | ADDITIONAL_PURCHASE_PERMISSIONS | OUTCOME_CORRECTION_PERMISSIONS | EARNINGS_PERMISSIONS
-            | ADDITIONAL_HOURS_PERMISSIONS | STUDENT_STATUS_PERMISSIONS,
+            | ADDITIONAL_HOURS_PERMISSIONS | STUDENT_STATUS_PERMISSIONS | FINANCE_PERMISSIONS,
             set(CATALOGUE),
         )
         # Every permission is carried by at least one role group today.
@@ -383,7 +396,7 @@ class CatalogueTests(PermissionTestCase):
             + SEED_SALES.HUB_PERMISSIONS + SEED_SALES_CATALOGUE.HUB_PERMISSIONS + SEED_SALES_QUOTES.HUB_PERMISSIONS + SEED_INITIAL_SALES.HUB_PERMISSIONS
             + SEED_ADDITIONAL_PURCHASES.HUB_PERMISSIONS + SEED_SESSION_OUTCOMES.HUB_PERMISSIONS
             + SEED_TUTOR_EARNINGS.HUB_PERMISSIONS + SEED_ADDITIONAL_HOURS.HUB_PERMISSIONS
-            + SEED_STUDENT_STATUS.HUB_PERMISSIONS
+            + SEED_STUDENT_STATUS.HUB_PERMISSIONS + SEED_FINANCE.HUB_PERMISSIONS
         )
         # 0025 changes only the invitation permission's display label. Preserve
         # the historical 0008 seed and compare the final migrated catalogue.
@@ -409,6 +422,7 @@ class CatalogueTests(PermissionTestCase):
                          ADDITIONAL_HOURS_GRANTS)
         self.assertEqual({role: names(*codenames) for role, codenames in SEED_STUDENT_STATUS.GRANTS.items()},
                          STUDENT_STATUS_GRANTS)
+        self.assertEqual({role: names(*codenames) for role, codenames in SEED_FINANCE.GRANTS.items()}, FINANCE_GRANTS)
         self.assertEqual({role: names(*codenames) for role, codenames in SEED_STUDENT_TIMEZONE.GRANTS.items()},
                          STUDENT_TIMEZONE_GRANTS)
         self.assertEqual(dict(SEED_WORKFLOW.HUB_PERMISSIONS)[SEED_LEADS.ASSIGN_OWNER], SEED_LEADS.ASSIGN_OWNER_NAMES[0])
@@ -435,9 +449,9 @@ class RoleGroupSeedTests(PermissionTestCase):
         links = {link.role: link.group.name for link in RoleGroup.objects.select_related('group')}
         self.assertEqual(links, {
             'ADMIN': 'Role: Admin / Coordinator', 'MENTOR': 'Role: Mentor', 'TUTOR': 'Role: Tutor',
-            'BDE': 'Role: BDE', 'SALES_TL': 'Role: Sales TL',
+            'BDE': 'Role: BDE', 'SALES_TL': 'Role: Sales TL', 'FINANCE': 'Role: Finance',
         })
-        self.assertEqual(Group.objects.count(), 5)
+        self.assertEqual(Group.objects.count(), 6)
 
     def test_the_new_roles_groups_carry_only_their_own_module(self):
         for role, expected in NEW_ROLE_PERMISSIONS.items():
@@ -461,9 +475,9 @@ class RoleGroupSeedTests(PermissionTestCase):
 
 class ResolverTests(PermissionTestCase):
     def test_each_role_holds_its_groups_permissions(self):
-        bde, sales_tl = self.make('bde1', 'BDE'), self.make('salestl1', 'SALES_TL')
+        bde, sales_tl, finance = self.make('bde1', 'BDE'), self.make('salestl1', 'SALES_TL'), self.make('finance1', 'FINANCE')
         for user, role in ((self.admin, 'ADMIN'), (self.mentor, 'MENTOR'), (self.tutor, 'TUTOR'),
-                           (bde, 'BDE'), (sales_tl, 'SALES_TL')):
+                           (bde, 'BDE'), (sales_tl, 'SALES_TL'), (finance, 'FINANCE')):
             with self.subTest(role=role):
                 self.assertEqual(effective_permissions(user), EXPECTED_GROUP_PERMISSIONS[role])
 
@@ -1137,8 +1151,24 @@ class NewRoleTests(PermissionTestCase):
     BDE and Sales TL: staff accounts with a role group, each reaching only its
     own modules -- BDE its booking links, enquiries and its own leads' Demo
     handoff, reports and conversion; Sales TL the Conversion Tracker and its
-    team's conversions (0015).
+    team's conversions (0015); Finance every tutor's earnings, the payment
+    requests it pays and the bank details it pays them to (0036).
     """
+
+    def test_finance_never_holds_what_is_the_administrators(self):
+        # Not even with its group set up wrongly: no direct payment, void, rate, correction or request of its own.
+        kept = names('manage_tutor_payments', 'manage_tutor_rates', 'correct_tutor_earnings', 'request_tutor_payments',
+                     'view_team', 'view_staff_dashboard', 'view_all_activity', 'view_own_earnings')
+        role_group('FINANCE').permissions.add(*(permission(name) for name in kept))
+        self.assertFalse(effective_permissions(self.make('finance_wrong', 'FINANCE')) & kept)
+        for name in FINANCE_PERMISSIONS:
+            self.assertFalse(CATALOGUE[name]['grantable'], name)
+
+    def test_running_the_finance_seed_again_changes_nothing(self):
+        from types import SimpleNamespace
+        before = {g.name: set(g.permissions.values_list('pk', flat=True)) for g in Group.objects.all()}
+        SEED_FINANCE.seed_finance(django_apps, SimpleNamespace(connection=connection))
+        self.assertEqual(before, {g.name: set(g.permissions.values_list('pk', flat=True)) for g in Group.objects.all()})
 
     def test_their_ceiling_beats_their_group(self):
         # However their group is configured, nothing outside their ceiling counts:
@@ -1180,7 +1210,7 @@ class NewRoleTests(PermissionTestCase):
             'username': 'team.x', 'email': 'team.x@perm.test', 'full_name': 'X', 'role': 'STUDENT',
             'temporary_password': 'Temporary-Pass-2026!',
         }, format='json')
-        self.assertEqual(refused.json()['message'], 'role must be Admin, Mentor, Tutor, BDE or Sales TL.')
+        self.assertEqual(refused.json()['message'], 'role must be Admin, Mentor, Tutor, BDE, Sales TL or Finance.')
 
 
 class MigrationReversalTests(TransactionTestCase):
@@ -1313,7 +1343,20 @@ class MigrationReversalTests(TransactionTestCase):
         # 0035 gives the Admin role the student account status, and reverses to take the row away again.
         executor = MigrationExecutor(connection)
         executor.migrate([('accounts', '0035_change_student_status_permission')])
-        self.assertEqual(self.groups(), EXPECTED_GROUP_PERMISSIONS)
+        self.assertEqual(self.groups(), GROUP_PERMISSIONS_AT_0035)
+
+        # 0036 adds the Finance role, its group and the permissions of paying tutors through it, and reverses
+        # to take them all away again.
+        executor = MigrationExecutor(connection)
+        executor.migrate([('accounts', '0036_finance_role')])
+        self.assertEqual(self.groups(), GROUP_PERMISSIONS_AT_0036)
+        executor = MigrationExecutor(connection)
+        executor.migrate([('accounts', '0035_change_student_status_permission')])
+        self.assertEqual(self.groups(), GROUP_PERMISSIONS_AT_0035)
+        self.assertFalse(Group.objects.filter(name='Role: Finance').exists())
+        self.assertFalse(Permission.objects.filter(
+            content_type__model='hubpermission', codename__in=[name.split('.', 1)[1] for name in FINANCE_PERMISSIONS],
+        ).exists())
         executor = MigrationExecutor(connection)
         executor.migrate([('accounts', '0034_tutor_code_backfill_and_guards')])
         self.assertEqual(self.groups(), GROUP_PERMISSIONS_AT_0032)

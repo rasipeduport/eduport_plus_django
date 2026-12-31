@@ -9,14 +9,15 @@ import { EMAIL_RE } from './utils';
 export const TEAM_URL = '/api/team/';
 export const TEAM_PERMISSIONS_URL = '/api/team/permissions/';
 // The staff roles Team manages (backend accounts.models HUB_ROLES). A BDE
-// signs in to the Hub for their booking links; Sales TL holds no permission
-// yet, so it sees the No Access page until its module exists.
+// signs in to the Hub for their booking links, Finance to pay tutors; Sales TL
+// holds no permission yet, so it sees the No Access page until its module exists.
 export const TEAM_ROLES = [
   { value: 'ADMIN', label: 'Admin' },
   { value: 'MENTOR', label: 'Mentor' },
   { value: 'TUTOR', label: 'Tutor' },
   { value: 'BDE', label: 'BDE' },
   { value: 'SALES_TL', label: 'Sales TL' },
+  { value: 'FINANCE', label: 'Finance' },
 ];
 
 const TEAM_ROLE_VALUES = new Set(TEAM_ROLES.map((role) => role.value));

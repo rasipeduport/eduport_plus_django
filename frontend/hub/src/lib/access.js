@@ -4,9 +4,9 @@
 // gate, the route guards, the sidebar and every in-page action, so they can
 // never disagree. The API enforces the same permissions on every request; this
 // only decides what the Hub offers. Only the BDE workspace, a tutor's Demo
-// and Diagnostic bookings and My Earnings, and the Admin Hub's modules
-// read the role as well (see canOpenPage, isBde, isTutor and
-// isAdmin): an account holding no permission gets no pages at all, whatever
+// and Diagnostic bookings and My Earnings, Finance's workspace and the Admin
+// Hub's modules read the role as well (see canOpenPage, isBde, isTutor,
+// isFinance and isAdmin): an account holding no permission gets no pages at all, whatever
 // its role.
 // What the sidebar lists is lib/navigation's, filtered through canOpenPage.
 
@@ -97,6 +97,12 @@ export const PERMISSIONS = {
   manageTutorRates: 'accounts.manage_tutor_rates',
   manageTutorPayments: 'accounts.manage_tutor_payments',
   correctTutorEarnings: 'accounts.correct_tutor_earnings',
+  // Paying tutors through Finance (backend accounts.0036): asking Finance to pay a tutor, and cancelling
+  // that, is the administrators'; reviewing a request and recording its payment, and the tutors' bank
+  // details, are Finance's and the administrators'.
+  requestTutorPayments: 'accounts.request_tutor_payments',
+  processTutorPayments: 'accounts.process_tutor_payments',
+  manageTutorBankDetails: 'accounts.manage_tutor_bank_details',
   viewOwnEarnings: 'accounts.view_own_earnings',
 
   // Additional hours with deferred payment (backend accounts.0032): adding and managing them is
@@ -128,8 +134,9 @@ export function canAny(user, permissions) {
 // Each page opens for whoever holds any of its permissions, in sidebar order.
 export const PAGE_PERMISSIONS = {
   // The staff dashboard, or a BDE's own (App.jsx picks by isBde). A BDE's
-  // booking links are shared from it, so holding them opens it too.
-  '/dashboard': [P.viewStaffDashboard, P.viewOwnEnquiries, P.viewOwnBookingLinks],
+  // booking links are shared from it, so holding them opens it too. Finance's own
+  // (isFinance) opens on what it does there: paying tutors.
+  '/dashboard': [P.viewStaffDashboard, P.viewOwnEnquiries, P.viewOwnBookingLinks, P.processTutorPayments],
   // The staff dashboard under its Admin Hub and Tutor Hub name, Academics
   // Dashboard (administrators and tutors only: each Hub's /dashboard is its own).
   '/academics-dashboard': [P.viewStaffDashboard],
@@ -201,8 +208,8 @@ export const PAGE_PERMISSIONS = {
 // but owns no links or enquiries, so these pages read the role as well.
 const BDE_PAGES = new Set(['/enquiries', '/demo-bookings', '/diagnostic-bookings', '/follow-ups', '/sales', '/plans']);
 
-// Pages for administrators only: the Sales Dashboard, Tutor Earnings and the
-// Admin Hub's modules still to come. A mentor or tutor holds
+// Pages for administrators only: the Sales Dashboard and the Admin Hub's
+// modules still to come. A mentor or tutor holds
 // view_staff_dashboard too, a BDE manage_initial_sales, and a superuser every
 // permission, so these read the role as well. (Syllabus & Plans and
 // Global Pricing need permissions only administrators hold.)
@@ -210,8 +217,11 @@ const ADMIN_PAGES = new Set([
   '/sales-dashboard',
   '/sales-module',
   '/sales-punching',
-  '/tutor-earnings',
 ]);
+
+// Pages for administrators and Finance only: every tutor's earnings, and paying
+// them. A superuser holds the permission whatever their role, so it reads the role as well.
+const ADMIN_AND_FINANCE_PAGES = new Set(['/tutor-earnings']);
 
 // Pages that need every one of their permissions, not just any one: the Sales
 // Dashboard (a BDE holds manage_initial_sales too, for their own enquiries).
@@ -249,6 +259,11 @@ export function isAdmin(user) {
   return user?.role === 'ADMIN';
 }
 
+/** Whether `user` is in Finance: the Hub then offers their dashboard and Tutor Earnings, and nothing else. */
+export function isFinance(user) {
+  return user?.role === 'FINANCE';
+}
+
 /** Whether the student action menu (components/students/action-cell) offers `user` anything. */
 export function hasStudentActions(user) {
   return canAny(user, [
@@ -266,6 +281,7 @@ export function canOpenPage(user, path) {
   if (BDE_PAGES.has(path) && !isBde(user)) return false;
   if (TUTOR_PAGES.has(path) && !isTutor(user)) return false;
   if (ADMIN_PAGES.has(path) && !isAdmin(user)) return false;
+  if (ADMIN_AND_FINANCE_PAGES.has(path) && !isAdmin(user) && !isFinance(user)) return false;
   if (ADMIN_AND_TUTOR_PAGES.has(path) && !isAdmin(user) && !isTutor(user)) return false;
   const permissions = PAGE_PERMISSIONS[path];
   if (!permissions) return false;

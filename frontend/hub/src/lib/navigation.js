@@ -24,7 +24,7 @@ import {
   Wallet,
 } from 'lucide-react';
 
-import { canOpenPage, isAdmin, isBde, isTutor } from '@/lib/access';
+import { canOpenPage, isAdmin, isBde, isFinance, isTutor } from '@/lib/access';
 
 // What the sidebar offers, workspace by workspace. Each workspace names itself
 // under the logo and lists its sections: an optional `label`, and items of
@@ -248,8 +248,22 @@ const TUTOR_WORKSPACE = {
   ],
 };
 
+// Finance's Hub: what waits to be paid at a glance, and every tutor's earnings and payments.
+const FINANCE_WORKSPACE = {
+  name: 'Finance Hub',
+  sections: [
+    {
+      items: [
+        { title: 'Dashboard', url: '/dashboard', icon: LayoutDashboard },
+        { title: 'Tutor Earnings', url: '/tutor-earnings', icon: Wallet, nested: true },
+      ],
+    },
+  ],
+};
+
 function workspaceOf(user) {
   if (isBde(user)) return BDE_WORKSPACE;
+  if (isFinance(user)) return FINANCE_WORKSPACE;
   if (isTutor(user)) return TUTOR_WORKSPACE;
   return isAdmin(user) ? ADMIN_WORKSPACE : STAFF_WORKSPACE;
 }
