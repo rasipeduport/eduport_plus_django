@@ -197,12 +197,13 @@ class PublicApiZoneTests(PublicApiTestCase):
     def test_a_missing_or_unusable_zone_never_refuses_a_booking(self):
         for n, value in enumerate((None, 'Not/AZone', 12, {'zone': DUBAI}, ['Asia/Dubai'], 'x' * 500)):
             with self.subTest(value=value):
+                name = f'Kid {"ABCDEF"[n]}'
                 # One booking a slot (three seats each): a day of the window for each two.
-                res = self.post(student_name=f'Kid {n}', phone={'dial_code': '+971', 'number': f'05099911{n:02d}'},
+                res = self.post(student_name=name, phone={'dial_code': '+971', 'number': f'05099911{n:02d}'},
                                 date=self.window[n // 2].isoformat(), time=('10:00', '19:30')[n % 2],
                                 student_timezone=value)
                 self.assertEqual(res.status_code, 201, res.content)
-                self.assertEqual(Lead.objects.get(student_name=f'Kid {n}').student_timezone, '')
+                self.assertEqual(Lead.objects.get(student_name=name).student_timezone, '')
         res = self.post(student_name='No Zone', phone={'dial_code': '+971', 'number': '0509991200'},
                         date=self.window[3].isoformat(), time='19:30')
         self.assertEqual((res.status_code, Lead.objects.get(student_name='No Zone').student_timezone), (201, ''))

@@ -15,6 +15,25 @@ SYLLABI = {
 # (the marketing server sends them as "Class 1" ... "Class 10").
 LEAD_FORM_CLASSES = [f'Class {grade}' for grade in range(1, 11)]
 
+# How many digits a mobile number has after each dial code the booking pages
+# offer, from Google's libphonenumber (eduport-plus lib/countries.ts has the
+# same). A dial code not listed keeps normalize_phone's general rule.
+MOBILE_DIGITS = {
+    '+1': (10,), '+44': (10,), '+49': (10, 11), '+61': (9,), '+91': (10,), '+358': (6, 7, 8, 9, 10),
+    '+965': (8,), '+966': (9,), '+968': (8,), '+971': (9,), '+973': (8,), '+974': (8,),
+}
+# What a name is written with besides letters: "K. Rahul", "O'Brien" (also with
+# a phone keyboard's curly apostrophe), "Al-Farsi", and the two joiners of
+# Malayalam and other Indic spelling.
+NAME_PUNCTUATION = " .'’-\u200c\u200d"
+
+
+def person_name(value):
+    """Refuse a name with anything but letters of any script (with their marks) and NAME_PUNCTUATION, or no letter."""
+    kinds = [unicodedata.category(char)[0] for char in value if char not in NAME_PUNCTUATION]
+    if 'L' not in kinds or not set(kinds) <= {'L', 'M'}:
+        raise serializers.ValidationError('Use letters only, no numbers or symbols.')
+
 
 class PhoneSerializer(serializers.Serializer):
     dial_code = serializers.CharField(max_length=5)
@@ -27,13 +46,14 @@ class BookingRequestSerializer(serializers.Serializer):
     view reads only the ``ref`` token for attribution, and unknown fields
     (a forged ``bde_id``, say) are dropped. The view reads the page's
     ``student_timezone`` raw too: display only, it never refuses a booking
-    (bookings.student_timezones).
+    (bookings.student_timezones). The names and the phone number's length
+    follow the pages' own rules (eduport-plus lib/contact-details.ts).
     """
     date = serializers.DateField(input_formats=['%Y-%m-%d'])
     time = serializers.TimeField(input_formats=['%H:%M'])
-    parent_name = serializers.CharField(max_length=255)
+    parent_name = serializers.CharField(max_length=255, validators=[person_name])
     phone = PhoneSerializer()
-    student_name = serializers.CharField(max_length=255)
+    student_name = serializers.CharField(max_length=255, validators=[person_name])
     school = serializers.CharField(max_length=255)
     student_class = serializers.ChoiceField(choices=CLASSES)
     syllabus = serializers.CharField(max_length=100)
@@ -45,9 +65,11 @@ class BookingRequestSerializer(serializers.Serializer):
         if data['syllabus'] not in SYLLABI[self.context['booking_type']]:
             raise serializers.ValidationError({'syllabus': ['This syllabus is not offered for this booking.']})
         try:
-            normalize_phone(data['phone']['dial_code'], data['phone']['number'])
+            dial, national, _key = normalize_phone(data['phone']['dial_code'], data['phone']['number'])
         except InvalidLeadDetails as exc:
             raise serializers.ValidationError({exc.field: [exc.message]})
+        if len(national) not in MOBILE_DIGITS.get(dial, (len(national),)):
+            raise serializers.ValidationError({'phone': ['Enter a valid phone number for this country code.']})
         return data
 
 
