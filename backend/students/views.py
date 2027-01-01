@@ -22,6 +22,7 @@ from students.services import (
     quota_stats,
     redact_student,
     serialize_student,
+    serialize_students,
 )
 from students.quota_sync import (
     TARGETED_FAILED,
@@ -281,7 +282,8 @@ class StudentListView(APIView):
 
     def get(self, request, *args, **kwargs):
         queryset = scope_students(
-            Student.objects.select_related('profile', 'mentor', 'tutor'), request.user, request
+            # The invitation: what a blocked student returns to may be read from it (lifecycle.restore_target).
+            Student.objects.select_related('profile', 'mentor', 'tutor', 'learn_invitation'), request.user, request
         ).order_by('student_code')
 
         assignment = (request.query_params.get('assignment') or '').strip().lower()
@@ -297,7 +299,7 @@ class StudentListView(APIView):
         page_items, meta = paginate_queryset(request, queryset)
         source = queryset if page_items is None else page_items
 
-        data = [redact_student(serialize_student(s), request.user, request) for s in source]
+        data = [redact_student(row, request.user, request) for row in serialize_students(source)]
 
         if meta is not None:
             return Response({"results": data, **meta}, status=status.HTTP_200_OK)
