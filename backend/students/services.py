@@ -1,9 +1,9 @@
 """
 Student presentation helpers shared by the list and the profile endpoints.
 
-``serialize_student`` is the one place the Hub's student row is shaped, so the
+``serialize_students`` is the one place the Hub's student row is shaped, so the
 list (`GET /api/students/`) and the profile header
-(`GET /api/students/<id>/profile/`)
+(`GET /api/students/<id>/profile/`, through ``serialize_student``)
 can never drift apart. ``build_profile_stats`` adds the cross-module counters
 the profile's Overview tab reads: they are computed here rather than in the
 browser so a profile is one request, and so the numbers can never exceed what
@@ -14,14 +14,17 @@ What a caller is shown follows their permissions, never their role:
 ``accounts.view_full_student_record`` decides between the full row and the
 cut-down one, and the exam permissions decide whether exam counters appear.
 """
-from django.db.models import Count, Q
+from dataclasses import dataclass
+from decimal import Decimal
+
+from django.db.models import Count, Prefetch, Q, Sum
 from django.utils import timezone
 
 from core.querysets import EXAM_VIEW_PERMISSIONS, scope_exams
 from sessions.models import Session, SessionStatusChoices
 from sessions.lifecycle import ClassState
 from sessions.services import apply_content_filter, calculate_credits_used, historical_attended_hours, state_q
-from students.models import CURRENT_STATUSES
+from students.models import CURRENT_STATUSES, StudentOpeningBalance
 
 
 # Without accounts.view_full_student_record (tutors) a student row carries no
@@ -67,53 +70,115 @@ def _profile_brief(user):
     }
 
 
+@dataclass(frozen=True)
+class RowDetails:
+    """What a student's row shows from other tables (``row_details``); empty for a quota synced from the sheet."""
+    historical_hours: float | None = None
+    additional_hours: dict | None = None
+    # The plan they enrolled on, with its quote, chapters and AutoPay loaded.
+    purchase: object | None = None
+    # Received on that plan's sale so far; read only when it has an AutoPay.
+    received_amount: Decimal = Decimal('0')
+
+
+def row_details(students):
+    """
+    ``{student id: RowDetails}`` for ``students``, in a fixed number of queries
+    however many there are. Anything a row needs from another table is loaded
+    here for all of them at once: a query inside ``_serialize`` would run once
+    per student in the list.
+    """
+    ids = [student.pk for student in students if student.quota_source == 'PAYMENTS']
+    if not ids:
+        return {}
+    from sales.additional_hours import quota_summaries
+    from sales.models import QuoteChapter
+    from sales.payment_models import Payment, Purchase
+    from sales.payments import received_payments
+
+    # Hours a prefilled student attended before their classes were kept here:
+    # used quota with no session rows, so the Hub's booking drawer adds them to the classes it lists.
+    historical = dict(StudentOpeningBalance.objects.filter(student_id__in=ids).values_list('student_id', 'attended_hours'))
+    # Hours an administrator added on top of the plans (sales.additional_hours): already in
+    # total_class_quota, some perhaps still to be paid for.
+    additional = quota_summaries(ids)
+    purchases = {}
+    for purchase in Purchase.objects.filter(
+        student_id__in=ids, is_initial=True, sale__kind__in=['NEW', 'TOKEN'],
+    ).select_related('quote__revision', 'autopay__created_by').prefetch_related(
+        Prefetch('quote__chapters', queryset=QuoteChapter.objects.select_related('chapter').order_by('chapter__position')),
+        'autopay__installments',
+    ).order_by('pk'):
+        purchases.setdefault(purchase.student_id, purchase)
+    with_autopay = [purchase.sale_id for purchase in purchases.values() if hasattr(purchase, 'autopay')]
+    received = dict(
+        received_payments(Payment.objects.filter(sale_id__in=with_autopay))
+        .order_by().values('sale_id').annotate(amount_received=Sum('amount')).values_list('sale_id', 'amount_received')
+    ) if with_autopay else {}
+
+    details = {}
+    for pk in ids:
+        purchase = purchases.get(pk)
+        details[pk] = RowDetails(
+            historical_hours=float(historical.get(pk) or 0) or None,
+            additional_hours=additional.get(pk),
+            purchase=purchase,
+            received_amount=received.get(purchase.sale_id, Decimal('0')) if purchase else Decimal('0'),
+        )
+    return details
+
+
+def serialize_students(students):
+    """The rows of ``students`` in order, their details loaded together. What every list of students uses."""
+    students = list(students)
+    details = row_details(students)
+    return [_serialize(student, details.get(student.pk, RowDetails())) for student in students]
+
+
 def serialize_student(student):
+    """One student's row, the same as in the list (``serialize_students``)."""
+    return serialize_students([student])[0]
+
+
+def _serialize(student, details):
     """
     The student row as both the Hub's students table and the profile header
     read it. Shape is load-bearing for the SPA -- extend, don't rename.
+    Runs no query of its own: what it needs comes in ``details``.
     """
     learning_plan = None
     autopay_summary = None
-    additional_hours = None
-    historical_hours = None
-    if student.quota_source == 'PAYMENTS':
-        # Hours a prefilled student attended before their classes were kept here (students.StudentOpeningBalance):
-        # used quota with no session rows, so the Hub's booking drawer adds them to the classes it lists.
-        historical_hours = historical_attended_hours(student) or None
-        # Hours an administrator added on top of the plans (sales.additional_hours): already in
-        # total_class_quota, some perhaps still to be paid for. Absent when there are none.
-        from sales.additional_hours import quota_summary
-        additional_hours = quota_summary(student)
-        from sales.payment_models import Purchase
+    additional_hours = details.additional_hours
+    historical_hours = details.historical_hours
+    purchase = details.purchase
+    if purchase:
         from sales.pricing import plain
         from sales import quotes
-        purchase = Purchase.objects.select_related('quote__revision', 'sale').filter(
-            student=student, is_initial=True, sale__kind__in=['NEW', 'TOKEN']).first()
-        if purchase:
-            quote = purchase.quote
-            learning_plan = {'syllabus': quote.revision.title, 'revision': quote.revision.number,
-                             'plan_type': quote.plan_type, 'class_mode': quotes._class_mode(quote),
-                             'purchased_classes': plain(purchase.classes), 'paid_classes': plain(student.total_class_quota),
-                             'chapters': [{'position': row.chapter.position, 'name': row.chapter.name, 'classes': plain(row.classes)}
-                                          for row in quote.chapters.select_related('chapter').order_by('chapter__position')]}
-            from sales.autopay_models import AutopayAgreement
-            agreement = AutopayAgreement.objects.select_related('created_by').filter(purchase=purchase).first()
-            if agreement:
-                from sales.payments import received
-                from sales.autopay import attention_status as autopay_attention
-                future = agreement.installments.filter(position__gt=0).exclude(status='PAID')
-                if agreement.collection_engine == 'STRIPE_BILLING':
-                    future = future.filter(due_at__gt=timezone.now())
-                # A cancelled AutoPay collects nothing more; what is left is paid by hand.
-                next_row = None if agreement.cancelled_at else future.first()
-                attention_status = autopay_attention(agreement, agreement.installments.values_list('status', flat=True))
-                autopay_summary = {'id': str(agreement.pk), 'status': agreement.status, 'setup_status': agreement.setup_status,
-                    'billing_timezone': agreement.billing_timezone, 'next_collection_at': next_row.due_at.isoformat() if next_row else None,
-                    'remaining_amount': plain(purchase.amount - received(purchase.sale)['amount']),
-                    'creator': agreement.created_by.full_name or agreement.created_by.username, 'creator_role': agreement.creator_role, 'source': agreement.source,
-                    'attention_status': attention_status,
-                    'collection_engine': agreement.collection_engine, 'billing_status': agreement.billing_status,
-                    'stripe_subscription_id': agreement.stripe_subscription_id, 'stripe_subscription_status': agreement.stripe_subscription_status}
+        quote = purchase.quote
+        learning_plan = {'syllabus': quote.revision.title, 'revision': quote.revision.number,
+                         'plan_type': quote.plan_type, 'class_mode': quotes._class_mode(quote),
+                         'purchased_classes': plain(purchase.classes), 'paid_classes': plain(student.total_class_quota),
+                         'chapters': [{'position': row.chapter.position, 'name': row.chapter.name, 'classes': plain(row.classes)}
+                                      for row in quote.chapters.all()]}
+        agreement = getattr(purchase, 'autopay', None)
+        if agreement:
+            from sales.autopay import attention_status as autopay_attention
+            # In position order (AutopayInstallment.Meta).
+            installments = list(agreement.installments.all())
+            future = [row for row in installments if row.position > 0 and row.status != 'PAID']
+            if agreement.collection_engine == 'STRIPE_BILLING':
+                now = timezone.now()
+                future = [row for row in future if row.due_at > now]
+            # A cancelled AutoPay collects nothing more; what is left is paid by hand.
+            next_row = None if agreement.cancelled_at or not future else future[0]
+            attention_status = autopay_attention(agreement, [row.status for row in installments])
+            autopay_summary = {'id': str(agreement.pk), 'status': agreement.status, 'setup_status': agreement.setup_status,
+                'billing_timezone': agreement.billing_timezone, 'next_collection_at': next_row.due_at.isoformat() if next_row else None,
+                'remaining_amount': plain(purchase.amount - details.received_amount),
+                'creator': agreement.created_by.full_name or agreement.created_by.username, 'creator_role': agreement.creator_role, 'source': agreement.source,
+                'attention_status': attention_status,
+                'collection_engine': agreement.collection_engine, 'billing_status': agreement.billing_status,
+                'stripe_subscription_id': agreement.stripe_subscription_id, 'stripe_subscription_status': agreement.stripe_subscription_status}
     return {
         **({'learning_plan': learning_plan} if learning_plan else {}),
         **({'autopay': autopay_summary} if autopay_summary else {}),
