@@ -494,16 +494,22 @@ def eligibility_data(actor, student_id, request=None):
             **found, 'today': today().isoformat()}
 
 
-def quota_summary(student):
-    """For the student's profile: their active additional hours, and how many of them are still to be paid for."""
-    rows = list(student.additional_hours.filter(withdrawn_at__isnull=True).annotate(
-        paid=Coalesce(Sum('payments__amount', filter=Q(payments__voided_at__isnull=True)), Value(ZERO),
-                      output_field=DecimalField(max_digits=15, decimal_places=0)))
-        .values_list('hours', 'amount', 'paid', 'waived_at'))
-    if not rows:
-        return None
-    pending = sum((hours for hours, amount, paid, waived_at in rows if waived_at is None and paid < amount), ZERO)
-    return {'active_hours': plain(sum((row[0] for row in rows), ZERO)), 'payment_pending_hours': plain(pending)}
+def quota_summaries(student_ids):
+    """
+    For the student rows (students.services.row_details): each student's active additional hours, and how many of
+    them are still to be paid for, by student id. A student with none is absent. One query, however many students.
+    """
+    hours_of = {}
+    for student_id, hours, amount, paid, waived_at in AdditionalHoursAllocation.objects.filter(
+            student_id__in=student_ids, withdrawn_at__isnull=True).annotate(
+            paid=Coalesce(Sum('payments__amount', filter=Q(payments__voided_at__isnull=True)), Value(ZERO),
+                          output_field=DecimalField(max_digits=15, decimal_places=0))
+            ).values_list('student_id', 'hours', 'amount', 'paid', 'waived_at'):
+        active, pending = hours_of.get(student_id, (ZERO, ZERO))
+        owed = hours if waived_at is None and paid < amount else ZERO
+        hours_of[student_id] = (active + hours, pending + owed)
+    return {student_id: {'active_hours': plain(active), 'payment_pending_hours': plain(pending)}
+            for student_id, (active, pending) in hours_of.items()}
 
 
 # ------------------------------------------------------------------ changes
