@@ -317,7 +317,7 @@ class LegacyImportTests(QuoteTestCase, APITestCase):
     def test_an_imported_name_is_protected_like_any_paying_students(self):
         self.command(COHORT[:1], '--apply')
         student = self.student('EDP00016')
-        renamed = self.as_user(self.mentor).put('/api/students/', {'id': str(student.pk), 'full_name': 'Another Name'}, format='json')
+        renamed = self.as_user(self.admin).put('/api/students/', {'id': str(student.pk), 'full_name': 'Another Name'}, format='json')
         self.assertEqual((renamed.status_code, renamed.json()['error']), (409, 'IDENTITY_LOCKED'))
         self.assertEqual(self.student('EDP00016').full_name, 'Legacy Student A')
 
