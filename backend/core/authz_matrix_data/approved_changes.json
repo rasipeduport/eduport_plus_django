@@ -6132,7 +6132,7 @@
    }
   },
   "auth.me @ mentor_a": {
-   "decision": "A2 (unified-permission sprint): /me reports every effective permission. Additional purchases (accounts.0026): the MENTOR and ADMIN role groups carry accounts.create_additional_purchases. Additional hours (accounts.0032): the ADMIN role group carries accounts.manage_additional_hours and accounts.collect_additional_hours_payments, the MENTOR role group accounts.collect_additional_hours_payments; superusers list both with the whole catalogue. Tutor IDs (accounts.0033/0034, 2026-11-27): every tutor holds a permanent, read-only Tutor ID (tutor_code, EPT0001...). Team member payloads (team managers and view_team holders) and the caller's own /me and sign-in answer carry it; null for an account that was never a tutor.",
+   "decision": "A2 (unified-permission sprint): /me reports every effective permission. Additional purchases (accounts.0026): the MENTOR and ADMIN role groups carry accounts.create_additional_purchases. Additional hours (accounts.0032): the ADMIN role group carries accounts.manage_additional_hours and accounts.collect_additional_hours_payments, the MENTOR role group accounts.collect_additional_hours_payments; superusers list both with the whole catalogue. Tutor IDs (accounts.0033/0034, 2026-11-27): every tutor holds a permanent, read-only Tutor ID (tutor_code, EPT0001...). Team member payloads (team managers and view_team holders) and the caller's own /me and sign-in answer carry it; null for an account that was never a tutor. Student details are the administrators' alone (accounts.0037, 2027-01-01): the MENTOR role group gives up accounts.change_student_details, which only the ADMIN role may hold; superusers hold every permission (D1).",
    "note": "The Hub builds its navigation, route guards and actions from /me, so /me lists the full effective set (role group + grants, within the role ceiling; superusers: the whole catalogue) instead of view_team only. The MENTOR and ADMIN role groups gained accounts.create_additional_purchases (a Mentor's additional purchase for their own student); superusers list it with the whole catalogue.",
    "result": {
     "capture": {
@@ -6141,7 +6141,6 @@
       "accounts.add_student_note",
       "accounts.cancel_exam",
       "accounts.cancel_session",
-      "accounts.change_student_details",
       "accounts.collect_additional_hours_payments",
       "accounts.create_additional_purchases",
       "accounts.create_exam",
@@ -6189,7 +6188,7 @@
    }
   },
   "auth.me @ mentor_b": {
-   "decision": "A2 (unified-permission sprint): /me reports every effective permission. Additional purchases (accounts.0026): the MENTOR and ADMIN role groups carry accounts.create_additional_purchases. Additional hours (accounts.0032): the ADMIN role group carries accounts.manage_additional_hours and accounts.collect_additional_hours_payments, the MENTOR role group accounts.collect_additional_hours_payments; superusers list both with the whole catalogue. Tutor IDs (accounts.0033/0034, 2026-11-27): every tutor holds a permanent, read-only Tutor ID (tutor_code, EPT0001...). Team member payloads (team managers and view_team holders) and the caller's own /me and sign-in answer carry it; null for an account that was never a tutor.",
+   "decision": "A2 (unified-permission sprint): /me reports every effective permission. Additional purchases (accounts.0026): the MENTOR and ADMIN role groups carry accounts.create_additional_purchases. Additional hours (accounts.0032): the ADMIN role group carries accounts.manage_additional_hours and accounts.collect_additional_hours_payments, the MENTOR role group accounts.collect_additional_hours_payments; superusers list both with the whole catalogue. Tutor IDs (accounts.0033/0034, 2026-11-27): every tutor holds a permanent, read-only Tutor ID (tutor_code, EPT0001...). Team member payloads (team managers and view_team holders) and the caller's own /me and sign-in answer carry it; null for an account that was never a tutor. Student details are the administrators' alone (accounts.0037, 2027-01-01): the MENTOR role group gives up accounts.change_student_details, which only the ADMIN role may hold; superusers hold every permission (D1).",
    "note": "The Hub builds its navigation, route guards and actions from /me, so /me lists the full effective set (role group + grants, within the role ceiling; superusers: the whole catalogue) instead of view_team only. The MENTOR and ADMIN role groups gained accounts.create_additional_purchases (a Mentor's additional purchase for their own student); superusers list it with the whole catalogue.",
    "result": {
     "capture": {
@@ -6198,7 +6197,6 @@
       "accounts.add_student_note",
       "accounts.cancel_exam",
       "accounts.cancel_session",
-      "accounts.change_student_details",
       "accounts.collect_additional_hours_payments",
       "accounts.create_additional_purchases",
       "accounts.create_exam",
@@ -48610,6 +48608,34 @@
     "status": 200
    }
   },
+  "students.update.a @ mentor_a": {
+   "decision": "Student details are the administrators' alone (accounts.0037, 2027-01-01): the MENTOR role group gives up accounts.change_student_details, which only the ADMIN role may hold; superusers hold every permission (D1).",
+   "note": "A mentor no longer edits a student's details; only the time zone, sent by itself for their own student, is still saved when they schedule in another.",
+   "result": {
+    "error": "FORBIDDEN",
+    "fields": [
+     "error",
+     "message"
+    ],
+    "message": "You do not have permission to update student details.",
+    "records": [],
+    "status": 403
+   }
+  },
+  "students.update.a @ mentor_b": {
+   "decision": "Student details are the administrators' alone (accounts.0037, 2027-01-01): the MENTOR role group gives up accounts.change_student_details, which only the ADMIN role may hold; superusers hold every permission (D1).",
+   "note": "A mentor no longer edits a student's details; only the time zone, sent by itself for their own student, is still saved when they schedule in another.",
+   "result": {
+    "error": "FORBIDDEN",
+    "fields": [
+     "error",
+     "message"
+    ],
+    "message": "You do not have permission to update student details.",
+    "records": [],
+    "status": 403
+   }
+  },
   "students.update.a @ su_mentor": {
    "decision": "D1: a superuser holds every catalogue permission, whatever their role.",
    "note": "A superuser with the Mentor or Tutor role is no longer held to that role's scope: they act as an administrator (same results as the Admin-role superuser). The Django admin warns about the combination.",
@@ -48623,6 +48649,34 @@
     "status": 200
    }
   },
+  "students.update.b @ mentor_a": {
+   "decision": "Student details are the administrators' alone (accounts.0037, 2027-01-01): the MENTOR role group gives up accounts.change_student_details, which only the ADMIN role may hold; superusers hold every permission (D1).",
+   "note": "A mentor no longer edits a student's details; only the time zone, sent by itself for their own student, is still saved when they schedule in another.",
+   "result": {
+    "error": "FORBIDDEN",
+    "fields": [
+     "error",
+     "message"
+    ],
+    "message": "You do not have permission to update student details.",
+    "records": [],
+    "status": 403
+   }
+  },
+  "students.update.b @ mentor_b": {
+   "decision": "Student details are the administrators' alone (accounts.0037, 2027-01-01): the MENTOR role group gives up accounts.change_student_details, which only the ADMIN role may hold; superusers hold every permission (D1).",
+   "note": "A mentor no longer edits a student's details; only the time zone, sent by itself for their own student, is still saved when they schedule in another.",
+   "result": {
+    "error": "FORBIDDEN",
+    "fields": [
+     "error",
+     "message"
+    ],
+    "message": "You do not have permission to update student details.",
+    "records": [],
+    "status": 403
+   }
+  },
   "students.update.b @ su_mentor": {
    "decision": "D1: a superuser holds every catalogue permission, whatever their role.",
    "note": "A superuser with the Mentor or Tutor role is no longer held to that role's scope: they act as an administrator (same results as the Admin-role superuser). The Django admin warns about the combination.",
@@ -48634,6 +48688,34 @@
     "message": "Student updated successfully.",
     "records": [],
     "status": 200
+   }
+  },
+  "students.update.quota @ mentor_a": {
+   "decision": "Student details are the administrators' alone (accounts.0037, 2027-01-01): the MENTOR role group gives up accounts.change_student_details, which only the ADMIN role may hold; superusers hold every permission (D1).",
+   "note": "A mentor no longer edits a student's details; only the time zone, sent by itself for their own student, is still saved when they schedule in another.",
+   "result": {
+    "error": "FORBIDDEN",
+    "fields": [
+     "error",
+     "message"
+    ],
+    "message": "You do not have permission to update student details.",
+    "records": [],
+    "status": 403
+   }
+  },
+  "students.update.quota @ mentor_b": {
+   "decision": "Student details are the administrators' alone (accounts.0037, 2027-01-01): the MENTOR role group gives up accounts.change_student_details, which only the ADMIN role may hold; superusers hold every permission (D1).",
+   "note": "A mentor no longer edits a student's details; only the time zone, sent by itself for their own student, is still saved when they schedule in another.",
+   "result": {
+    "error": "FORBIDDEN",
+    "fields": [
+     "error",
+     "message"
+    ],
+    "message": "You do not have permission to update student details.",
+    "records": [],
+    "status": 403
    }
   },
   "students.update.quota @ su_mentor": {

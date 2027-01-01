@@ -213,8 +213,8 @@ class ClassCreditTests(QuoteTestCase, APITestCase):
             calls.append(1)
             return real_scope(queryset, user, request, **kwargs)
         with mock.patch('students.views.scope_students', side_effect=credit_meanwhile):
-            response = self.as_user().put('/api/students/', {'id': str(self.student.pk), 'school_name': 'Riverside School'},
-                                          format='json')
+            response = self.as_user(self.admin).put('/api/students/', {'id': str(self.student.pk), 'school_name': 'Riverside School'},
+                                                    format='json')
         self.assertEqual(response.status_code, 200, response.content)
         student = Student.objects.get(pk=self.student.pk)
         self.assertEqual((student.school_name, student.total_class_quota, len(calls)), ('Riverside School', D(14), 1))

@@ -142,8 +142,9 @@ const dialog = () => document.querySelector('[role="dialog"]');
 // ------------------------------------------------------------------ fixtures
 const admin = { id: 'admin', role: 'ADMIN', permissions: ['accounts.view_all_students', 'accounts.view_full_student_record',
   'accounts.change_student_details', 'accounts.change_student_status'] };
-// Mentors keep editing details, but changing the account status is the admins'.
-const mentor = { id: 'mentor', role: 'MENTOR', permissions: ['accounts.view_full_student_record', 'accounts.change_student_details'] };
+// Editing details and changing the account status are both the admins'; a mentor reads the record and schedules.
+const mentor = { id: 'mentor', role: 'MENTOR', permissions: ['accounts.view_full_student_record', 'accounts.view_mentored_sessions',
+  'accounts.create_session', 'accounts.view_mentored_exams', 'accounts.create_exam'] };
 const tutor = { id: 'tutor', role: 'TUTOR', permissions: [] };
 const student = (code, name, status, extra = {}) => ({ id: code.toLowerCase(), student_code: code, full_name: name, status,
   status_note: null, restores_to: null, created_at: '2026-11-01T06:00:00Z', ...extra });
@@ -400,10 +401,11 @@ test('Overview: Contact, Academic and Assigned staff each have an edit for whoev
     ['Edit contact', 'Edit academic details', 'Reassign mentor / tutor']);
   assert.ok(cardNamed('Contact').querySelector('a[aria-label="Call student"]'), 'the call button stays');
   await cleanup(); cleanup = null;
-  // Mentors edit details but do not reassign staff; tutors change nothing.
+  // Mentors and tutors change nothing; a mentor still sees the details and the call button.
   await open('overview', { student: INEZ, user: mentor, onChanged() {} });
   assert.deepEqual(['Contact', 'Academic', 'Assigned staff'].map((t) => editIn(t)?.getAttribute('aria-label') ?? null),
-    ['Edit contact', 'Edit academic details', null]);
+    [null, null, null]);
+  assert.ok(cardNamed('Contact').querySelector('a[aria-label="Call student"]'), 'the call button stays');
   await cleanup(); cleanup = null;
   const { mobile_number, country, state, remarks_for_mentor, ...served } = INEZ;
   await open('overview', { student: served, user: tutor, onChanged() {} });
@@ -454,7 +456,7 @@ test('Overview: Edit academic details sends its fields, and the time zone only w
 test('Overview: a refused save stays open with the message', async () => {
   serve((entry) => (entry.method === 'PUT' ? fail(403, { message: 'You can only update details for your allocated students.' }) : {}));
   let changed = 0;
-  await open('overview', { student: INEZ, user: mentor, onChanged() { changed++; } });
+  await open('overview', { student: INEZ, user: admin, onChanged() { changed++; } });
   await click(editIn('Contact'));
   await click(button('Save changes'));
   assert.ok(dialog(), 'still open');
@@ -524,12 +526,11 @@ test('Profile: the badge beside the name, and only the actions the status allows
   }
 });
 
-test('Profile: mentors keep Edit Profile but are offered no status action', async () => {
+test('Profile: mentors are offered neither Edit Profile nor a status action, and keep the rest of the menu', async () => {
   serve(() => ({}));
   await open('header', { student: student('EDP2', 'Anu', 'activated'), user: mentor, onChanged() {}, path: '/students/edp2' });
   const items = await menuItems();
-  assert.ok(items.includes('Edit Profile'), items.join(', '));
-  assert.deepEqual(items.filter((item) => ACTIONS.includes(item)), []);
+  assert.deepEqual(items, ['Manage Sessions', 'Manage Exams']);
 });
 
 test('Confirm: a reason is required; the API gets the action, the trimmed reason and the status the admin saw', async () => {

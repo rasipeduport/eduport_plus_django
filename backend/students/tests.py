@@ -344,24 +344,82 @@ class StudentStatusPutRefusedTests(APITestCase):
         self.url = '/api/students/'
 
     def test_status_and_note_are_refused_for_admin_and_mentor_alike(self):
-        for user in (self.admin, self.mentor):
+        # A mentor may not edit the student's details at all (StudentDetailsAdminOnlyTests).
+        for user, refused in ((self.admin, (400, "STATUS_READ_ONLY")), (self.mentor, (403, "FORBIDDEN"))):
             for payload in ({"status": "inactive", "status_note": "Paused"}, {"status": "expired"},
                             {"status_note": "Only a note"}, {"status": "active", "full_name": "Renamed"}):
                 with self.subTest(user=user.role, payload=payload):
                     self.client.force_authenticate(user=user)
                     res = self.client.put(self.url, {"id": str(self.student.id), **payload}, format='json')
-                    self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
-                    self.assertEqual(res.data["error"], "STATUS_READ_ONLY")
+                    self.assertEqual((res.status_code, res.data["error"]), refused)
                     self.student.refresh_from_db()
                     self.assertEqual((self.student.status, self.student.status_note, self.student.full_name),
                                      ("ACTIVATED", None, "Note Student"))
 
     def test_other_details_still_save(self):
-        self.client.force_authenticate(user=self.mentor)
+        self.client.force_authenticate(user=self.admin)
         res = self.client.put(self.url, {"id": str(self.student.id), "school_name": "New School"}, format='json')
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.student.refresh_from_db()
         self.assertEqual((self.student.school_name, self.student.status), ("New School", "ACTIVATED"))
+
+
+class StudentDetailsAdminOnlyTests(APITestCase):
+    """
+    PUT /api/students/: only an administrator edits a student's details. A
+    mentor keeps one thing, for their own students: the time zone, sent by
+    itself, which New Session and New Exam save when they schedule in another.
+    """
+
+    def setUp(self):
+        def staff(name, role):
+            return User.objects.create_user(email=f"{name}@details.test", password="password", full_name=name, role=role)
+        self.admin, self.mentor = staff("details_admin", "ADMIN"), staff("details_mentor", "MENTOR")
+        self.other_mentor, self.tutor = staff("details_mentor2", "MENTOR"), staff("details_tutor", "TUTOR")
+        self.student = Student.objects.create(
+            student_code="DET001", full_name="Details Student", mentor=self.mentor, tutor=self.tutor,
+            profile=User.objects.create_user(
+                email="details_student@details.test", password="password", full_name="Details Student", role="STUDENT"
+            ),
+            mobile_number="+971500000000", timezone="Asia/Kolkata", status="ACTIVATED",
+        )
+
+    def put(self, user, **fields):
+        self.client.force_authenticate(user=user)
+        return self.client.put('/api/students/', {"id": str(self.student.id), **fields}, format='json')
+
+    def test_every_detail_is_the_admins_alone(self):
+        details = {
+            "full_name": "New Name", "mobile_number": "+971511111111", "country": "UAE", "state": "Dubai",
+            "school_name": "New School", "grade": "11", "syllabus": "ICSE", "admission_date": "2026-11-20",
+            "remarks_for_mentor": "New remark", "meet_link": "https://meet.google.com/aaa-bbbb-ccc",
+        }
+        before = Student.objects.filter(pk=self.student.pk).values().get()
+        for user in (self.mentor, self.other_mentor, self.tutor):
+            for field, value in details.items():
+                with self.subTest(user=user.full_name, field=field):
+                    res = self.put(user, **{field: value})
+                    self.assertEqual((res.status_code, res.data["error"]), (403, "FORBIDDEN"))
+        self.assertEqual(Student.objects.filter(pk=self.student.pk).values().get(), before)
+
+        self.assertEqual(self.put(self.admin, **details).status_code, 200)
+        self.student.refresh_from_db()
+        self.assertEqual({field: str(getattr(self.student, field)) for field in details}, details)
+
+    def test_a_mentor_still_saves_the_zone_they_schedule_in(self):
+        res = self.put(self.mentor, timezone="Asia/Dubai")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.student.refresh_from_db()
+        self.assertEqual(self.student.timezone, "Asia/Dubai")
+
+    def test_the_zone_carries_nothing_else_and_only_for_their_own_student(self):
+        for user, fields in ((self.mentor, {"timezone": "Asia/Dubai", "full_name": "New Name"}),
+                             (self.other_mentor, {"timezone": "Asia/Dubai"}), (self.tutor, {"timezone": "Asia/Dubai"})):
+            with self.subTest(user=user.full_name, fields=fields):
+                res = self.put(user, **fields)
+                self.assertEqual((res.status_code, res.data["error"]), (403, "FORBIDDEN"))
+        self.student.refresh_from_db()
+        self.assertEqual((self.student.timezone, self.student.full_name), ("Asia/Kolkata", "Details Student"))
 
 
 class StudentActionsAPITests(APITestCase):
@@ -456,17 +514,19 @@ class StudentActionsAPITests(APITestCase):
         self.assertEqual(self.student.full_name, "Act Student")
         self.assertEqual(self.student.student_code, "ACT001")
 
-    def test_edit_profile_mentor_scoping(self):
-        payload = {"id": str(self.student.id), "school_name": "Mentor School"}
-        self.client.force_authenticate(user=self.mentor2)
-        response = self.client.put(self.list_url, payload, format='json')
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+    def test_edit_profile_is_admin_only(self):
+        payload = {"id": str(self.student.id), "school_name": "Edited School"}
+        # Neither another mentor nor the student's own (StudentDetailsAdminOnlyTests).
+        for mentor in (self.mentor2, self.mentor):
+            self.client.force_authenticate(user=mentor)
+            response = self.client.put(self.list_url, payload, format='json')
+            self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
-        self.client.force_authenticate(user=self.mentor)
+        self.client.force_authenticate(user=self.admin)
         response = self.client.put(self.list_url, payload, format='json')
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.student.refresh_from_db()
-        self.assertEqual(self.student.school_name, "Mentor School")
+        self.assertEqual(self.student.school_name, "Edited School")
 
     # ---- Reassign Mentor / Tutor ------------------------------------------
 
@@ -1276,7 +1336,7 @@ class QuotaIsReadOnlyOverTheApiTests(APITestCase):
         res = self.client.put(
             self.url, {"id": str(self.student.id), "total_class_quota": 25}, format='json')
 
-        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
         self.student.refresh_from_db()
         self.assertEqual(self.student.total_class_quota, 10)
 
