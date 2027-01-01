@@ -14,10 +14,11 @@ import {
 } from '@/components/ui/dialog';
 import api from '@/lib/api';
 import { cn } from '@/lib/utils';
+import { BeforeEnrollmentBadge } from '@/components/notes/before-enrollment-badge';
 import { EmptyState, SectionHeading, TabSkeleton } from './profile-primitives';
 
 const MAX_LENGTH = 4000;
-const ROLE_LABEL = { ADMIN: 'Admin', MENTOR: 'Mentor', TUTOR: 'Tutor' };
+const ROLE_LABEL = { ADMIN: 'Admin', MENTOR: 'Mentor', TUTOR: 'Tutor', BDE: 'BDE' };
 
 function NoteTextarea({ value, onChange, disabled, autoFocus, placeholder, id }) {
   return (
@@ -81,6 +82,7 @@ function NoteCard({ note, onEdited, onDeleted }) {
         {note.author_role ? (
           <Badge variant="secondary">{ROLE_LABEL[note.author_role] || note.author_role}</Badge>
         ) : null}
+        {note.before_enrollment ? <BeforeEnrollmentBadge /> : null}
         <span className="text-muted-foreground ml-auto text-xs whitespace-nowrap">
           {format(new Date(note.created_at), 'd MMM yyyy, h:mm a')}
           {note.edited_at ? ' · edited' : ''}
@@ -165,12 +167,16 @@ function NoteCard({ note, onEdited, onDeleted }) {
  *
  * Internal by design — every staff role group (admin, mentor, tutor) holds the
  * permissions to read and write the notes of a student they can already open,
- * and nothing in the Learn app ever serves them, so this is the one place they
- * appear. Editing is the author's alone; whoever holds delete_any_student_note
+ * and nothing in the Learn app ever serves them. Editing is the author's alone; whoever holds delete_any_student_note
  * (admins) may delete any note. Both are logged.
+ *
+ * The notes of the enquiry the student enrolled from are listed with them,
+ * read-only, and that enquiry's own Notes tab lists these in turn: one
+ * discussion, before and after the enrollment (backend bookings.notes).
  */
 export function NotesTab({ studentId, studentName }) {
   const [notes, setNotes] = useState(null);
+  const [sharedWithBde, setSharedWithBde] = useState(false);
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
@@ -180,6 +186,7 @@ export function NotesTab({ studentId, studentName }) {
     try {
       const res = await api.get(`/api/students/${studentId}/notes/`);
       setNotes(res.data.notes ?? []);
+      setSharedWithBde(Boolean(res.data.shared_with_bde));
       setLoadError('');
     } catch {
       setNotes([]);
@@ -217,7 +224,7 @@ export function NotesTab({ studentId, studentName }) {
     <div className="flex flex-col gap-6">
       <SectionHeading
         title={`${notes.length} ${notes.length === 1 ? 'note' : 'notes'}`}
-        description={`Internal notes about ${studentName}. Visible to Hub staff only — never to the student.`}
+        description={`Internal notes about ${studentName}. Visible to Hub staff only${sharedWithBde ? ', including the BDE of their enquiry' : ''} — never to the student.`}
         action={
           <Badge variant="outline" className="gap-1">
             <Lock className="size-3" />

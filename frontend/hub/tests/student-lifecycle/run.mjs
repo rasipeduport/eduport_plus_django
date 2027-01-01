@@ -855,6 +855,46 @@ test("Learn's API client: a refused request goes to the access-ended page; a ref
   assert.equal(navigations, 0);
 });
 
+// ================================== Hub: notes from before and after enrollment
+const profileNote = (id, body, extra) => ({ id, body, author_id: id, author_name: 'Mia', author_role: 'MENTOR',
+  created_at: '2026-12-20T06:00:00Z', edited_at: null, can_edit: true, can_delete: true, before_enrollment: false, ...extra });
+const ENQUIRY_NOTE = profileNote('n1', 'Asked for evenings', { author_name: 'Bina', author_role: 'BDE', can_edit: false,
+  can_delete: false, before_enrollment: true });
+
+test('Notes tab: the notes of the enquiry sit beside the profile\'s own, marked and read-only', async () => {
+  serve(() => ({ notes: [profileNote('n2', 'Weak in algebra'), ENQUIRY_NOTE], shared_with_bde: true }));
+  await open('notes', { studentId: 's1', studentName: 'Riya' });
+  const [own, enquiry] = [...document.querySelectorAll('ul > li')];
+  assert.match(clean(own.textContent), /Mia ?Mentor.*Weak in algebra/);
+  assert.ok(!own.textContent.includes('Before enrollment'));
+  assert.ok(button('Edit', own) && button('Delete', own));
+  assert.match(clean(enquiry.textContent), /Bina ?BDE ?Before enrollment.*Asked for evenings/);
+  assert.ok(!button('Edit', enquiry) && !button('Delete', enquiry));
+  assert.ok(text().includes('2 notes') && text().includes('including the BDE of their enquiry'));
+});
+
+test('Notes tab: a student without an enquiry is not said to be shared with a BDE', async () => {
+  serve(() => ({ notes: [profileNote('n2', 'Weak in algebra')], shared_with_bde: false }));
+  await open('notes', { studentId: 's1', studentName: 'Omar' });
+  assert.ok(text().includes('Visible to Hub staff only — never to the student.'));
+  assert.ok(!text().includes('Before enrollment'));
+});
+
+test('Enquiry notes: the student\'s later notes are listed, with the mentor who wrote them and whether they were edited', async () => {
+  const row = (id, name, role, label, extra) => ({ id, body: `Note ${id}`, author: { full_name: name }, author_role: role,
+    author_role_label: label, created_at: '2026-12-20T06:00:00+00:00', edited: false, before_enrollment: false, ...extra });
+  const url = '/api/bde/enquiries/l1/notes/';
+  serve(() => ({ results: [row('n1', 'Bina', 'BDE', 'BDE', { before_enrollment: true }), row('n2', 'Mia', 'MENTOR', 'Mentor', { edited: true }),
+    row('n3', 'Unknown', '', '')], count: 3 }));
+  await open('lead-notes', { url, emptyDescription: 'None', placeholder: 'Write', loadError: 'Failed' });
+  const notes = [...document.querySelectorAll('ol > li')].map((li) => clean(li.textContent));
+  assert.match(notes[0], /Bina ?BDE ?Before enrollment.*Note n1/);
+  assert.match(notes[1], /Mia ?Mentor.*· edited ?Note n2/);
+  assert.ok(!notes[1].includes('Before enrollment'));
+  assert.equal(document.querySelectorAll('ol > li:nth-child(3) [data-slot="badge"]').length, 0, 'no empty role badge');
+  assert.deepEqual(calls().map((c) => [c.method, c.url]), [['GET', url]]);
+});
+
 // ---------------------------------------------------------------------- run
 let failures = 0;
 for (const { name, fn } of tests) {

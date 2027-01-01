@@ -144,7 +144,9 @@ class TutorBookingNotesView(APIView):
     GET  /api/tutor/bookings/<type>/<id>/notes/
          The notes on the lead of one of the caller's bookings, oldest first --
          the lead's, shared by all its bookings, its BDE and the administrators
-         (bookings.notes): {"results", "count", "timezone"}.
+         (bookings.notes): {"results", "count", "timezone"}. Once the student
+         enrolls, with the notes on their profile if the student is the
+         caller's; else only what was written before that, and their own.
     POST /api/tutor/bookings/<type>/<id>/notes/ {"body": "..."}
          Add one, as its tutor; answers the notes as they now stand (201), or
          400 VALIDATION_ERROR for an empty or overlong note.
@@ -156,7 +158,7 @@ class TutorBookingNotesView(APIView):
         booking = _assigned_booking(request, booking_type, pk)
         if booking is None:
             return _error('NOT_FOUND', 'No such booking.', status.HTTP_404_NOT_FOUND)
-        return Response(notes.notes_of(booking.lead), status=status.HTTP_200_OK)
+        return Response(notes.notes_of(booking.lead, request.user, LeadNoteRole.TUTOR, request), status=status.HTTP_200_OK)
 
     def post(self, request, booking_type, pk, *args, **kwargs):
         booking = _assigned_booking(request, booking_type, pk)
@@ -166,7 +168,7 @@ class TutorBookingNotesView(APIView):
         if not serializer.is_valid():
             return _error('VALIDATION_ERROR', notes.INVALID_NOTE, status.HTTP_400_BAD_REQUEST, fields=serializer.errors)
         notes.add_note(booking.lead, request.user, LeadNoteRole.TUTOR, serializer.validated_data['body'])
-        return Response(notes.notes_of(booking.lead), status=status.HTTP_201_CREATED)
+        return Response(notes.notes_of(booking.lead, request.user, LeadNoteRole.TUTOR, request), status=status.HTTP_201_CREATED)
 
 
 class TutorBookingHistoryView(APIView):

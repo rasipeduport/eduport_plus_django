@@ -6,6 +6,8 @@ import { StudentsTable } from '@/components/students/students-table';
 import StudentsPage from '@/pages/StudentsPage';
 import { ProfileHeader } from '@/components/students/profile/profile-header';
 import { OverviewTab } from '@/components/students/profile/overview-tab';
+import { NotesTab } from '@/components/students/profile/notes-tab';
+import { LeadNotes } from '@/components/notes/lead-notes';
 import { KpiCards } from '@/components/dashboard/kpi-cards';
 import { InvitationsTable } from '@/components/invitations/invitations-table';
 import InvitationsPage from '@/pages/InvitationsPage';
@@ -57,6 +59,8 @@ export async function mount(kind, props = {}) {
     kind === 'students' ? <StudentsTable {...rest} />
       : kind === 'students-page' ? <StudentsPage {...rest} />
       : kind === 'header' ? <ProfileHeader {...rest} />
+      : kind === 'notes' ? <NotesTab {...rest} />
+      : kind === 'lead-notes' ? <LeadNotes {...rest} />
       : kind === 'overview' ? <OverviewTab stats={{}} highlights={{}} onOpenTab={() => {}} {...rest} />
       : kind === 'kpi' ? <KpiCards {...rest} />
       : kind === 'invitations' ? <InvitationsTable {...rest} />
