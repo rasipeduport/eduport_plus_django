@@ -11,6 +11,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
 import { EmptyState } from '@/components/page/page';
 import { ErrorState } from '@/components/page/states';
+import { BeforeEnrollmentBadge } from '@/components/notes/before-enrollment-badge';
 
 /** Up to two initials of a name, for its avatar: "Anjali Menon" -> "AM". */
 function initials(name) {
@@ -35,9 +36,11 @@ function Note({ note }) {
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span className="text-sm font-medium">{note.author.full_name}</span>
-          <Badge variant="outline">{note.author_role_label}</Badge>
+          {note.author_role_label ? <Badge variant="outline">{note.author_role_label}</Badge> : null}
+          {note.before_enrollment ? <BeforeEnrollmentBadge /> : null}
           <time dateTime={note.created_at} className="text-muted-foreground text-xs">
             {istMoment(note.created_at)}
+            {note.edited ? ' · edited' : ''}
           </time>
         </p>
         <p className="text-sm leading-relaxed break-words whitespace-pre-wrap">{note.body}</p>
@@ -53,9 +56,11 @@ function Note({ note }) {
  * same notes (the BDE's /api/bde/enquiries/<id>/notes/, the administrators'
  * /api/leads/<id>/notes/), which checks the caller may see that enquiry.
  * Notes belong to the enquiry, so its Demo and Diagnostic bookings share
- * them; they are never shown to the parent or the student, and are kept as
- * written. `emptyDescription`, `placeholder` and `loadError` word it for the
- * reader. Read when shown.
+ * them, and once the student enrolls, so does the Notes tab of their profile:
+ * the API answers both as one discussion (backend bookings.notes). They are
+ * never shown to the parent or the student, and cannot be changed here.
+ * `emptyDescription`, `placeholder` and `loadError` word it for the reader.
+ * Read when shown.
  */
 export function LeadNotes({ url, emptyDescription, placeholder, loadError }) {
   const fieldId = useId();
@@ -140,7 +145,7 @@ export function LeadNotes({ url, emptyDescription, placeholder, loadError }) {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-muted-foreground flex items-center gap-1.5 text-xs">
             <LockIcon className="size-3.5 shrink-0" aria-hidden="true" />
-            Staff only: never shown to the parent or the student.
+            Staff only: never shown to the parent or the student. After enrollment, also shown on the student&apos;s profile.
           </p>
           <Button type="submit" disabled={pending || !draft.trim()}>
             {pending ? 'Adding…' : 'Add Note'}

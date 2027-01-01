@@ -191,8 +191,8 @@ class BdeEnquiryNotesView(BdeWorkspaceView):
     """
     GET  /api/bde/enquiries/<id>/notes/
          The notes on one of the caller's enquiries, oldest first, shared with
-         its tutors and the administrators (bookings.notes): {"results",
-         "count", "timezone"}.
+         its tutors and the administrators, and its student's once enrolled
+         (bookings.notes): {"results", "count", "timezone"}.
     POST /api/bde/enquiries/<id>/notes/ {"body": "..."}
          Add one, as its BDE; answers the notes as they now stand (201), or 400
          VALIDATION_ERROR for an empty or overlong note.
@@ -205,7 +205,7 @@ class BdeEnquiryNotesView(BdeWorkspaceView):
         lead, refusal = self._own_lead(request, pk)
         if refusal:
             return refusal
-        return Response(notes.notes_of(lead), status=status.HTTP_200_OK)
+        return Response(notes.notes_of(lead, request.user, LeadNoteRole.BDE, request), status=status.HTTP_200_OK)
 
     def post(self, request, pk, *args, **kwargs):
         lead, refusal = self._own_lead(request, pk)
@@ -216,7 +216,7 @@ class BdeEnquiryNotesView(BdeWorkspaceView):
             return _bde_error('VALIDATION_ERROR', notes.INVALID_NOTE, status.HTTP_400_BAD_REQUEST,
                               fields=serializer.errors)
         notes.add_note(lead, request.user, LeadNoteRole.BDE, serializer.validated_data['body'])
-        return Response(notes.notes_of(lead), status=status.HTTP_201_CREATED)
+        return Response(notes.notes_of(lead, request.user, LeadNoteRole.BDE, request), status=status.HTTP_201_CREATED)
 
     def _own_lead(self, request, pk):
         """(the caller's own enquiry ``pk``, None), or (None, the refusal to answer)."""

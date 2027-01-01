@@ -275,7 +275,8 @@ class LeadNotesView(APIView):
     """
     GET  /api/leads/<id>/notes/
          The notes on the lead, oldest first, shared with its owner BDE and its
-         tutors (bookings.notes): {"results", "count", "timezone"}.
+         tutors, and its student's once enrolled (bookings.notes): {"results",
+         "count", "timezone"}.
     POST /api/leads/<id>/notes/ {"body": "..."}
          Add one, as an administrator; answers the notes as they now stand
          (201), or 400 VALIDATION_ERROR for an empty or overlong note.
@@ -286,7 +287,7 @@ class LeadNotesView(APIView):
         lead = Lead.objects.filter(pk=pk).first()
         if lead is None:
             return _no_lead()
-        return Response(notes.notes_of(lead), status=status.HTTP_200_OK)
+        return Response(notes.notes_of(lead, request.user, LeadNoteRole.ADMIN, request), status=status.HTTP_200_OK)
 
     def post(self, request, pk, *args, **kwargs):
         lead = Lead.objects.filter(pk=pk).first()
@@ -296,7 +297,7 @@ class LeadNotesView(APIView):
         if not serializer.is_valid():
             return _error('VALIDATION_ERROR', notes.INVALID_NOTE, status.HTTP_400_BAD_REQUEST, fields=serializer.errors)
         notes.add_note(lead, request.user, LeadNoteRole.ADMIN, serializer.validated_data['body'])
-        return Response(notes.notes_of(lead), status=status.HTTP_201_CREATED)
+        return Response(notes.notes_of(lead, request.user, LeadNoteRole.ADMIN, request), status=status.HTTP_201_CREATED)
 
 
 class AdmissionsDashboardView(APIView):

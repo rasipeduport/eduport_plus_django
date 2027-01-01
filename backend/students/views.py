@@ -13,7 +13,7 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 
 from students.models import Student, StudentNote
-from students.serializers import StudentNoteSerializer
+from students.serializers import StudentNoteSerializer, serialize_notes
 from students.services import (
     build_profile_stats,
     historical_hours,
@@ -47,11 +47,12 @@ from core.students import (
     resolve_selected_student,
 )
 from students import lifecycle
-from core.pagination import paginate_queryset
+from core.pagination import paginate_list, paginate_queryset
 from core.timezones import is_valid_timezone
 from core.dashboard_dates import (
     INVALID_MESSAGE, bucket_start, instant_on_dates, read_span, shown_range, trend_buckets,
 )
+from bookings.notes import lead_of, notes_on_student
 from bookings.scheduling import BOOKING_TIMEZONE, BOOKING_TIMEZONE_NAME
 
 User = get_user_model()
@@ -931,7 +932,10 @@ def _clean_note_body(raw):
 
 class StudentNoteListView(APIView):
     """
-    GET  /api/students/<id>/notes/ — the student's internal notes, newest first.
+    GET  /api/students/<id>/notes/ — the student's internal notes, newest first,
+         with those of the enquiry they enrolled from (bookings.notes), which
+         are read-only here. ``shared_with_bde``: that enquiry has an owner BDE,
+         who reads them all.
     POST /api/students/<id>/notes/ — add one (``{"body": "..."}``).
 
     Hub-only: reading needs accounts.view_student_notes and writing
@@ -950,13 +954,15 @@ class StudentNoteListView(APIView):
         if not student:
             return _not_found()
 
-        queryset = StudentNote.objects.filter(student=student).order_by('-created_at')
-        page_items, meta = paginate_queryset(request, queryset)
-        source = queryset if page_items is None else page_items
-        data = StudentNoteSerializer(source, many=True, context={'request': request}).data
-        if meta is not None:
-            return Response({"notes": data, **meta}, status=status.HTTP_200_OK)
-        return Response({"notes": data}, status=status.HTTP_200_OK)
+        lead = lead_of(student)
+        notes, meta = notes_on_student(student, lead), {}
+        if request.query_params.get('page') is not None:
+            notes, meta = paginate_list(request, notes)
+        return Response({
+            "notes": serialize_notes(notes, student, request),
+            "shared_with_bde": bool(lead and lead.owner_bde_id),
+            **meta,
+        }, status=status.HTTP_200_OK)
 
     def post(self, request, pk, *args, **kwargs):
         student = _visible_student(request, pk)
