@@ -302,12 +302,13 @@ export const CHAPTER_PLAN_TITLE = 'Chapter Plan Package';
  * (`fee`, in cents) -- as the API prices it: the total exactly, and the
  * single-payment price `percent` (in hundredths of a percent) off it, worked
  * out exactly, then rounded to the nearest whole currency unit (a half rounds
- * up), when the pricing gives `planType` the privilege.
+ * up), when the pricing gives `planType` the privilege and the whole course is
+ * bought (`fullCourse`): part of a course never has it.
  */
-function pricedCard(planType, title, halves, fee, percent, pricing) {
+function pricedCard(planType, title, halves, fee, percent, pricing, fullCourse = true) {
   const total = fee * halves; // over 200
   let singlePayment = null;
-  if (percent > 0n && (pricing.single_payment_plan_types ?? []).includes(planType)) {
+  if (fullCourse && percent > 0n && (pricing.single_payment_plan_types ?? []).includes(planType)) {
     // In 1/2,000,000ths of a unit; adding half a unit before dividing rounds a half up.
     const price = (total * (10000n - percent) + 1000000n) / 2000000n;
     singlePayment = { price: price.toString(), saving: fromTwoHundredths(total - price * 200n) };
@@ -345,8 +346,9 @@ export function packagePrices(planTypes, chapters, pricing) {
  * services.selection_data): the `days` (the revision's chapters, in the
  * course's order) whose ids are in `selectedIds` -- in the course's order,
  * whatever the order chosen -- their classes, and their package at `pricing`
- * (null without one). Every day chosen is the whole course: its own package,
- * exactly as before.
+ * (null without one), which has no single-payment price. Every day chosen is
+ * the whole course: its own package, with the privilege when the pricing gives
+ * it.
  */
 export function bridgeSelection(days, selectedIds, pricing) {
   const chosen = new Set(selectedIds);
@@ -363,7 +365,8 @@ export function bridgeSelection(days, selectedIds, pricing) {
           halves,
           fee,
           toCents(pricing.single_payment_percent) ?? 0n,
-          pricing
+          pricing,
+          fullCourse
         );
   return { days: picked, fullCourse, classes: fromHalves(halves), package: pricedPackage };
 }

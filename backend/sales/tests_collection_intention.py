@@ -110,6 +110,19 @@ class CollectionIntentionTests(QuoteTestCase, APITestCase):
             after.pop(dynamic); original_data.pop(dynamic)
         self.assertEqual(after, original_data)
 
+    def test_a_replacement_for_single_payment_discounts_the_whole_course_never_the_days_chosen(self):
+        self.priced()
+        # Days 2 and 4, 3.5 classes at AED 276.50 are 967.75, to the whole AED 968; the whole course, 2,765 less 5%, is 2,627.
+        for chapter_ids, expected, saving in [([self.days[1], self.days[3]], '968', '0'), ([], '2627', '138')]:
+            with self.subTest(days=len(chapter_ids)):
+                partial = quotes.create_quote(self.bde, self.data('PARTIAL', chapter_ids=chapter_ids))
+                body = {'quote_id': str(partial.pk), 'collection_mode': 'FULL'}
+                preview = self.client.get(self.replacement_url(), body).json()
+                self.assertEqual((preview['collection_amount'], preview['collection_discount']), (expected, saving))
+                response = self.client.post(self.replacement_url(), body, format='json')
+                self.assertEqual(response.status_code, 201, response.content)
+                self.assertEqual((response.json()['collection_amount'], response.json()['single_payment_saving']), (expected, saving))
+
     def test_replacement_requires_explicit_mode_current_quote_and_unlocked_purchase(self):
         old = quotes.latest_quote(self.lead)
         self.assertEqual(self.client.post(self.replacement_url(), {'quote_id': str(old.pk)}, format='json').status_code, 400)

@@ -131,10 +131,10 @@ class QuoteSnapshotTests(QuoteTestCase, TestCase):
 
     def test_a_bridge_course_by_the_day_or_whole(self):
         days = self.quote('BRIDGE_COURSE', self.bridge, chapter_ids=[self.days[3], self.days[1]])
-        # 1.5 + 2 classes, AED 122.50; less 5% is 116.375 -> 116, saving 6.50.
+        # 1.5 + 2 classes, AED 122.50: part of the course, so no single-payment saving though the pricing names Bridge Course.
         self.assertEqual(self.figures(days), {
-            'classes': D('3.5'), 'total_fee': D('122.5'), 'saving': D('6.5'), 'payable': D('116'), 'full_course': False,
-            'lines': [(SELECTED_DAYS_TITLE, D('3.5'), D('35'), D('122.5'), D('116'), D('6.5'))],
+            'classes': D('3.5'), 'total_fee': D('122.5'), 'saving': D('0'), 'payable': D('122.5'), 'full_course': False,
+            'lines': [(SELECTED_DAYS_TITLE, D('3.5'), D('35'), D('122.5'), None, None)],
         })
         whole = {'classes': D('10'), 'total_fee': D('350'), 'saving': D('17'), 'payable': D('333'), 'full_course': True,
                  'lines': [('Bridge Course Package', D('10'), D('35'), D('350'), D('333'), D('17'))]}
@@ -147,9 +147,12 @@ class QuoteSnapshotTests(QuoteTestCase, TestCase):
     def test_amounts_stay_exact_to_the_fil(self):
         self.price(offer='35.25')
         quote = self.quote('BRIDGE_COURSE', self.bridge, chapter_ids=[self.days[1]])
-        # 1.5 classes at AED 35.25 are 52.875; less 5% is 50.23125 -> 50, saving 2.875.
-        self.assertEqual(self.figures(quote)['lines'], [(SELECTED_DAYS_TITLE, D('1.5'), D('35.25'), D('52.875'), D('50'), D('2.875'))])
-        self.assertEqual((quote.pricing_version.version, quote.payable_amount), (2, D('50')))
+        # 1.5 classes at AED 35.25 are 52.875.
+        self.assertEqual(self.figures(quote)['lines'], [(SELECTED_DAYS_TITLE, D('1.5'), D('35.25'), D('52.875'), None, None)])
+        self.assertEqual((quote.pricing_version.version, quote.payable_amount), (2, D('52.875')))
+        # The whole course, 352.50, less 5% is 334.875 -> 335, saving 17.50.
+        whole = self.quote('BRIDGE_COURSE', self.bridge)
+        self.assertEqual((whole.payable_amount, whole.single_payment_saving), (D('335'), D('17.5')))
 
     def test_numbers_follow_one_another(self):
         numbers = [self.quote('REGULAR').number for _ in range(3)]
@@ -241,11 +244,11 @@ class QuotePinningTests(QuoteTestCase, TestCase):
         self.assertEqual([row['position'] for page in context['chapter_pages'] for row in page['rows']], [2, 4])
         self.assertEqual((context['totals']['bridge'], context['fees']['offer']), ('3.5', '35 AED/Class'))
         self.assertEqual([(p['title'], p['classes_label'], p['total'], p['single_payment']) for p in context['packages']],
-                         [(SELECTED_DAYS_TITLE, '3.5 Classes', 'AED 122.50', {'price': 'AED 116', 'saving': 'AED 6.50'})])
+                         [(SELECTED_DAYS_TITLE, '3.5 Classes', 'AED 122.50', None)])
         html = render_to_string(TEMPLATE, context)
         self.assertIn(f'<p class="quote-ref">Quote Q-000001 · {reference["date"]}</p>', html)
-        self.assertIn('Agreed Package Amount: AED 116', html)
-        self.assertIn('Original price: AED 123 · Discount: AED 7', html)
+        self.assertIn('Agreed Package Amount: AED 123', html)
+        self.assertIn('Original price: AED 123 · Discount: AED 0', html)
         self.assertTrue(self.pdf(self.quoted).startswith(b'%PDF'))
         # A whole course prints every chapter; the syllabus PDF itself has no quote line.
         whole = quotes.quote_pdf_parts(self.quote('REGULAR'))
@@ -335,9 +338,9 @@ class QuoteApiTests(QuoteTestCase, APITestCase):
                           data['pricing_version'], data['created_by']['id']),
                          ('Q-000001', 'ISSUED', 'BRIDGE_COURSE', False, 1, 1, str(self.bde.pk)))
         self.assertEqual((data['classes'], data['total_fee'], data['single_payment_saving'], data['payable_amount'], data['currency']),
-                         ('3.5', '122.5', '6.5', '116', 'AED'))
+                         ('3.5', '122.5', '0', '122.5', 'AED'))
         self.assertEqual(data['lines'], [{'plan_type': 'BRIDGE_COURSE', 'title': SELECTED_DAYS_TITLE, 'classes': '3.5',
-                                          'fee_per_class': '35', 'total': '122.5', 'single_payment': {'price': '116', 'saving': '6.5'}}])
+                                          'fee_per_class': '35', 'total': '122.5', 'single_payment': None}])
         self.assertEqual([(row['position'], row['name'], row['classes']) for row in data['chapters']],
                          [(2, 'Day 2 topic', '1.5'), (4, 'Day 4 topic', '2')])
         pdf = self.client.get(f'{QUOTES}{data["id"]}/pdf/?disposition=inline')
@@ -555,7 +558,7 @@ class QuoteIntegrityTests(QuoteTestCase, TransactionTestCase):
             self.assertRefused(statement, [self.chosen.pk])
         quote = Quote.objects.get(pk=self.chosen.pk)
         self.assertEqual((quote.status, quote.cancel_reason, quote.payable_amount, quote.chapters.count()),
-                         (QuoteStatus.CANCELLED, 'Withdrawn', D('116'), 2))
+                         (QuoteStatus.CANCELLED, 'Withdrawn', D('122.5'), 2))
         # An issued quote's figures, likewise, whatever writes to them.
         self.assertRefused('UPDATE sales_quotes SET total_fee = 1 WHERE id = %s', [self.whole.pk])
         self.assertRefused('UPDATE sales_quotes SET issued_xact = pg_current_xact_id() WHERE id = %s', [self.whole.pk])

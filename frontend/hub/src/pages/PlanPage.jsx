@@ -27,12 +27,13 @@ import { SyllabusActions } from '@/components/sales/syllabus-actions';
 
 /**
  * The single-payment privilege as it reaches this plan: the packages it prints (`planTypes`' cards) that the
- * pricing gives it to -- not the pricing's whole list, which may name packages this plan does not sell.
+ * pricing gives it to -- not the pricing's whole list, which may name packages this plan does not sell. A Bridge
+ * Course has it only as the full course, never by the day.
  */
 function privilegeLine(pricing, planTypes) {
   const applies = cardPlanTypes(planTypes).filter((planType) => pricing.single_payment_plan_types.includes(planType));
   if (!(Number(pricing.single_payment_percent) > 0) || !applies.length) return 'None for this plan';
-  return `${pricing.single_payment_percent}% off ${applies.map(planTypeLabel).join(' and ')} when paid in one instalment`;
+  return `${pricing.single_payment_percent}% off ${applies.map((planType) => (planType === 'BRIDGE_COURSE' ? 'Full Bridge Course' : planTypeLabel(planType))).join(' and ')} when paid in one instalment`;
 }
 
 const BackToPlans = () => (

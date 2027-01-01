@@ -2,8 +2,8 @@
 A Bridge Course bought by the day (sales.pricing, sales.pdf,
 sales.services.bridge_selection, the selection endpoints): the days chosen
 are rows of one published revision, priced at the global offer fee per class
-with exact decimals and half classes, the single-payment privilege on their
-total as on the whole course's, and drawn under their own day numbers in the
+with exact decimals and half classes, never with the single-payment privilege
+(the whole course's alone), and drawn under their own day numbers in the
 course's order. Choosing every day is the whole course, exactly as before.
 Nothing is written, copied or changed.
 """
@@ -78,22 +78,18 @@ class SelectedDaysPricingTests(SimpleTestCase):
         self.assertEqual(packages(['REGULAR_REVISION'], rows, pricing(), selected=['c1']),
                          packages(['REGULAR_REVISION'], rows, pricing()))
 
-    def test_the_single_payment_privilege_applies_to_the_days_chosen_as_to_the_whole_course(self):
+    def test_the_single_payment_privilege_is_the_whole_courses_never_the_days_chosen(self):
         on_bridge = pricing(single_payment_plan_types=['BRIDGE_COURSE'])
-        # 2 classes are AED 70; less 5% is 66.50, a half, rounded up to 67: saving 3.
-        [card] = packages([BRIDGE], days(), on_bridge, selected=['day-2', 'day-3'])
-        self.assertEqual(card.single_payment, (D('67'), D('3')))
-        # 3 classes, AED 105, less 5% is 99.75 -> 100, saving 5; the whole course, 350 -> 332.50 -> 333.
-        self.assertEqual(packages([BRIDGE], days(), on_bridge, selected=['day-1', 'day-4'])[0].single_payment,
-                         (D('100'), D('5')))
+        # The whole course, AED 350, less 5% is 332.50, a half, rounded up to 333: saving 17.
         self.assertEqual(packages([BRIDGE], days(), on_bridge)[0].single_payment, (D('333'), D('17')))
-        # Exact until the price: 1.5 classes at 35.25 = 52.875, less 5% is 50.23125 -> 50, saving 2.875.
-        fils = pricing(offer_fee=D('35.25'), single_payment_plan_types=['BRIDGE_COURSE'])
-        self.assertEqual(packages([BRIDGE], days(), fils, selected=['day-2'])[0].single_payment, (D('50'), D('2.875')))
-        # Not for Bridge Course, or off: no privilege, chosen days or not.
-        self.assertIsNone(packages([BRIDGE], days(), pricing(), selected=['day-2'])[0].single_payment)
+        # One day, some of them or all but one: their own total, nothing off it.
+        for chosen, total in ((['day-2'], '52.5'), (['day-2', 'day-3'], '70'), ([f'day-{n}' for n in range(1, 10)], '315')):
+            [card] = packages([BRIDGE], days(), on_bridge, selected=chosen)
+            self.assertEqual((card.total, card.single_payment), (D(total), None))
+        # Not for Bridge Course, or off: no privilege for the whole course either.
+        self.assertIsNone(packages([BRIDGE], days(), pricing())[0].single_payment)
         off = pricing(single_payment_percent=D('0'), single_payment_plan_types=[])
-        self.assertIsNone(packages([BRIDGE], days(), off, selected=['day-2'])[0].single_payment)
+        self.assertIsNone(packages([BRIDGE], days(), off)[0].single_payment)
 
 
 class SelectedDaysPdfTests(SimpleTestCase):
@@ -134,13 +130,15 @@ class SelectedDaysPdfTests(SimpleTestCase):
         document = render_document(content, pricing(), selected=['day-30'])
         self.assertEqual((len(document.pages), spilled_sheets(document)), (2, set()))
 
-    def test_the_privilege_box_under_the_selected_days_package(self):
+    def test_the_privilege_box_under_the_whole_course_never_the_selected_days_package(self):
         on_bridge = pricing(single_payment_plan_types=['BRIDGE_COURSE'])
+        # 30 classes, AED 1,050, less 5% is 997.50 -> 998, saving 52.
+        whole = pdf_context(reference_bridge(), on_bridge)
+        self.assertEqual(whole['packages'][0]['single_payment'], {'price': 'AED 998', 'saving': 'AED 52'})
+        self.assertIn('Save <b>AED 52</b> Instantly', render_to_string(TEMPLATE, whole))
         context = pdf_context(reference_bridge(), on_bridge, selected=['day-1', 'day-2', 'day-3'])
-        self.assertEqual(context['packages'][0]['single_payment'], {'price': 'AED 100', 'saving': 'AED 5'})
-        html = render_to_string(TEMPLATE, context)
-        self.assertIn('Save <b>AED 5</b> Instantly', html)
-        self.assertIn('<td class="price">AED 100</td>', html)
+        self.assertEqual((context['packages'][0]['total'], context['packages'][0]['single_payment']), ('AED 105', None))
+        self.assertNotIn('Instantly', render_to_string(TEMPLATE, context))
         document = render_document(reference_bridge(), on_bridge, selected=['day-1', 'day-2', 'day-3'])
         self.assertEqual(spilled_sheets(document), set())
 
@@ -271,9 +269,9 @@ class SelectionApiTests(BridgeCourseFixture, APITestCase):
         self.assertEqual(response.status_code, 200, response.content)
         data = response.json()
         self.assertEqual([day['day'] for day in data['days']], [2, 4])
-        # 3.5 classes at AED 35 are 122.50; less 5% is 116.375 -> 116, saving 6.50.
+        # 3.5 classes at AED 35 are 122.50, with nothing off for a single payment: the whole course, 350, has it.
         self.assertEqual((data['classes'], data['package']['total'], data['package']['single_payment']),
-                         ('3.5', '122.5', {'price': '116', 'saving': '6.5'}))
+                         ('3.5', '122.5', None))
         self.assertEqual((data['full_course'], data['package']['title']), (False, SELECTED_DAYS_TITLE))
 
     def test_their_pdf_and_every_day_chosen_is_the_revisions_own_pdf(self):
@@ -286,7 +284,8 @@ class SelectionApiTests(BridgeCourseFixture, APITestCase):
         own = self.client.get(f'{SYLLABI}{self.course.pk}/revisions/1/pdf/')
         self.assertEqual(whole['Content-Disposition'], 'attachment; filename="Grade-7-CBSE-Bridge-Course-r1.pdf"')
         self.assertEqual(whole.content, own.content)
-        self.assertTrue(self.post(self.url, self.ids).json()['full_course'])
+        every = self.post(self.url, self.ids).json()
+        self.assertEqual((every['full_course'], every['package']['single_payment']), (True, {'price': '333', 'saving': '17'}))
 
     def test_refusals(self):
         def answer(url, body):

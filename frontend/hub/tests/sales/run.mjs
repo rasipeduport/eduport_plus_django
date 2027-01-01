@@ -1138,24 +1138,28 @@ const pdfPost = () => calls('POST', onSale(BRIDGE_ID, 'selection/pdf/'));
 
 test('Prices: a Bridge Course bought by the day is priced exactly as the API prices it, half up only at the end', () => {
   const days = daysOf('day');
-  // Backend tests_selection: days 2 and 3 are 2 classes, AED 70; less 5% is 66.50, a half, rounded up to 67, saving 3.
+  // Backend tests_selection: days 2 and 3 are 2 classes, AED 70. The pricing names Bridge Course, but only the whole course has the privilege.
   let picked = harness.bridgeSelection(days, ['day-3', 'day-2'], ON_SALE_PRICING);
   assert.deepEqual([picked.days.map((day) => day.position), picked.fullCourse, picked.classes], [[2, 3], false, '2']);
   assert.deepEqual(picked.package, { plan_type: 'BRIDGE_COURSE', title: harness.selectedDaysTitle, classes: '2', fee_per_class: '35',
-    total: '70', single_payment: { price: '67', saving: '3' } });
-  // Days 2 and 4, chosen in any order, keep the course's: 3.5 classes, AED 122.50 -> 116.375 -> 116, saving 6.50.
+    total: '70', single_payment: null });
+  // Days 2 and 4, chosen in any order, keep the course's: 3.5 classes, AED 122.50.
   picked = harness.bridgeSelection(days, ['day-4', 'day-2'], ON_SALE_PRICING);
   assert.deepEqual([picked.days.map((day) => day.position), picked.classes, picked.package.total, picked.package.single_payment],
-    [[2, 4], '3.5', '122.5', { price: '116', saving: '6.5' }]);
+    [[2, 4], '3.5', '122.5', null]);
+  // All but one is still not the whole course.
+  assert.equal(harness.bridgeSelection(days, days.slice(1).map((day) => day.id), ON_SALE_PRICING).package.single_payment, null);
   // Every day is the whole course: its own package, exactly as the API prices it.
   picked = harness.bridgeSelection(days, days.map((day) => day.id).reverse(), ON_SALE_PRICING);
   assert.equal(picked.fullCourse, true);
   assert.deepEqual(picked.package, bridgeOnSale().packages[0]);
-  // A half class at a fee with fils: 1.5 x 35.25 = 52.875, less 5% is 50.23125 -> 50, saving 2.875.
+  // A half class at a fee with fils: 1.5 x 35.25 = 52.875; the whole course, 352.50 less 5% is 334.875 -> 335, saving 17.50.
   picked = harness.bridgeSelection(days, ['day-2'], { ...ON_SALE_PRICING, offer_fee: '35.25' });
-  assert.deepEqual([picked.package.total, picked.package.single_payment], ['52.875', { price: '50', saving: '2.875' }]);
+  assert.deepEqual([picked.package.total, picked.package.single_payment], ['52.875', null]);
+  picked = harness.bridgeSelection(days, days.map((day) => day.id), { ...ON_SALE_PRICING, offer_fee: '35.25' });
+  assert.deepEqual([picked.package.total, picked.package.single_payment], ['352.5', { price: '335', saving: '17.5' }]);
   // No privilege for a Bridge Course in the pricing, none chosen, no pricing.
-  assert.equal(harness.bridgeSelection(days, ['day-2'], { ...ON_SALE_PRICING, single_payment_plan_types: ['REGULAR'] }).package.single_payment, null);
+  assert.equal(harness.bridgeSelection(days, days.map((day) => day.id), { ...ON_SALE_PRICING, single_payment_plan_types: ['REGULAR'] }).package.single_payment, null);
   assert.deepEqual([harness.bridgeSelection(days, [], ON_SALE_PRICING).classes, harness.bridgeSelection(days, [], ON_SALE_PRICING).package.total], ['0', '0']);
   assert.equal(harness.bridgeSelection(days, ['day-2'], null).package, null);
 });
@@ -1199,19 +1203,20 @@ test('A Bridge Course: days ticked one by one, Select all, Clear -- priced as th
   });
   await open(`/plans/${BRIDGE_ID}`, BDE);
   assert.deepEqual(headers(), ['Chosen', 'Day', 'Chapter name', 'Classes']);
-  assert.match(bodyText(), /Single payment\s*5% off Bridge Course when paid in one instalment/);
+  assert.match(bodyText(), /Single payment\s*5% off Full Bridge Course when paid in one instalment/);
   assert.deepEqual(rows().map((row) => clean(row.textContent)).slice(0, 2), ['1Addition Subtraction Word problem1', '2Multiplication Word problem1.5']);
   // The summary comes first in the page (above the days on a phone, beside them on a wide screen).
   assert.match(bodyText(), /Your selection\s*Choose at least one day, or Select all for the full course\..*0 of 10 days chosen/);
   assert.equal(button('Preview PDF').disabled, true);
   assert.equal(button('Download PDF').disabled, true);
 
-  // Day 4, then day 2: in the course's order, 3.5 classes, AED 122.50, AED 116 paid at once.
+  // Day 4, then day 2: in the course's order, 3.5 classes, AED 122.50, with no single-payment price.
   await click(dayBox(4));
   await click(dayBox(2));
   assert.match(bodyText(), /2 of 10 days chosen/);
   assert.match(bodyText(), /Your selection\s*Package\s*Bridge Course – Selected Days Package\s*Days\s*Days 2 and 4 of 10\s*Classes\s*3\.5 Classes/);
-  assert.match(bodyText(), /Fee per class\s*AED 35\s*Total fee\s*AED 122\.50\s*Single payment\s*AED 116 \(saves AED 6\.50\)/);
+  assert.match(bodyText(), /Fee per class\s*AED 35\s*Total fee\s*AED 122\.50/);
+  assert.doesNotMatch(bodyText(), /saves AED/);
   await click(button('Preview PDF'));
   assert.deepEqual(pdfPost()[0].data, { revision: 1, chapter_ids: ['day-2', 'day-4'] });
   assert.deepEqual(pdfPost()[0].params, { disposition: 'inline' });
@@ -1433,7 +1438,7 @@ test('Prices: a quote is worked out as the API works it out -- two packages for 
   const days = daysOf('day');
   preview = harness.quotePreview('BRIDGE_COURSE', days, ['day-4', 'day-2'], ON_SALE_PRICING, 'REGULAR', 'FULL');
   assert.deepEqual([preview.lines[0].title, preview.classes, preview.total_fee, preview.single_payment_saving, preview.payable_amount, preview.fullCourse],
-    [harness.selectedDaysTitle, '3.5', '122.5', '6.5', '116', false]);
+    [harness.selectedDaysTitle, '3.5', '122.5', '0', '122.5', false]);
   for (const ids of [[], days.map((day) => day.id)]) {
     preview = harness.quotePreview('BRIDGE_COURSE', days, ids, ON_SALE_PRICING, 'REGULAR', 'FULL');
     assert.deepEqual([preview.lines, preview.payable_amount, preview.fullCourse], [bridgeOnSale().packages, '333', true]);
@@ -1442,9 +1447,9 @@ test('Prices: a quote is worked out as the API works it out -- two packages for 
   const long = [{ regular_classes: '60', revision_classes: '50', bridge_classes: null }, { regular_classes: '45', revision_classes: '0', bridge_classes: null }];
   preview = harness.quotePreview('REGULAR_REVISION', long, [], ON_SALE_PRICING, 'REGULAR', 'FULL');
   assert.deepEqual([preview.classes, preview.total_fee, preview.single_payment_saving, preview.payable_amount], ['155', '5425', '184', '5241']);
-  // Fils kept to the end: 1.5 x 35.25 = 52.875, less 5% is 50.23125 -> 50, saving 2.875; payable 50.
+  // Fils kept to the end: 1.5 x 35.25 = 52.875, part of the course, nothing off it.
   preview = harness.quotePreview('BRIDGE_COURSE', days, ['day-2'], { ...ON_SALE_PRICING, offer_fee: '35.25' }, 'REGULAR', 'FULL');
-  assert.deepEqual([preview.total_fee, preview.single_payment_saving, preview.payable_amount], ['52.875', '2.875', '50']);
+  assert.deepEqual([preview.total_fee, preview.single_payment_saving, preview.payable_amount], ['52.875', '0', '52.875']);
   assert.equal(harness.quotePreview('REGULAR', grade6, [], null, 'REGULAR', 'FULL'), null);
   for (const [fee, expected] of [['35.25', '53'], ['34.93', '52'], ['35', '53']]) {
     const rounded = harness.quotePreview('BRIDGE_COURSE', days, ['day-2'], { ...ON_SALE_PRICING, offer_fee: fee, single_payment_percent: '0' }, 'REGULAR', 'FULL');
@@ -2065,7 +2070,9 @@ test('Student Bridge Course: Full Bridge Course or Selected Chapters; stale revi
   await chooseCompletePayment();
   await click(chapterBox(2));
   await chooseCompletePayment();
-  assert.match(bodyText(), /3.5 Classes.*AED 123.*AED 116/);
+  // Part of the course paid at once: its own total, no single-payment discount.
+  assert.match(bodyText(), /3.5 Classes.*AED 123/);
+  assert.doesNotMatch(bodyText(), /AED 116|Single-payment saving/);
   await click(button('Create quote…'));
   current = bridgeOnSale({ revision: 2, prefix: 'r2' });
   await click(button('Issue quote', topDialog()));
