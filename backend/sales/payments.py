@@ -223,7 +223,8 @@ def _replacement_snapshot(actor, lead, expected_quote_id, collection_mode, reque
     rates = SimpleNamespace(single_payment_percent=old.single_payment_percent,
                             single_payment_plan_types=old.pricing_version.single_payment_plan_types)
     lines = [Package(line.plan_type, line.title, line.classes, line.fee_per_class, line.total,
-                     single_payment_price(line.total, rates, line.plan_type) if collection_mode == 'FULL' else None)
+                     single_payment_price(line.total, rates, line.plan_type, full_course=old.full_course)
+                     if collection_mode == 'FULL' else None)
              for line in old.lines.order_by('position')]
     saving = sum((line.single_payment[1] for line in lines if line.single_payment), ZERO)
     snapshot = quotes.QuoteSnapshot(

@@ -119,9 +119,9 @@ function dayList(days) {
 
 /**
  * What the days chosen cost (lib/sales bridgeSelection, as the API prices
- * them): the days, their classes, the fee per class, the total and -- when
- * the pricing gives a Bridge Course the privilege -- the single-payment
- * price; every day chosen is the whole course. With Preview and Download of
+ * them): the days, their classes, the fee per class and the total; every day
+ * chosen is the whole course, with its single-payment price when the pricing
+ * gives a Bridge Course the privilege. With Preview and Download of
  * their PDF, and Create quote when `onQuote` is given (a BDE who may issue
  * one), offered once the choice sells some classes and there is pricing --
  * and not while it is `locked` (a revision replaced meanwhile: reload first).

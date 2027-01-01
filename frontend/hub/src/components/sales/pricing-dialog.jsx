@@ -217,7 +217,7 @@ export function PricingDialog({ open, onOpenChange, current, onSaved }) {
               <p id="pricing-single-payment-help" className="text-muted-foreground text-xs">
                 Off the package total when it is paid in one instalment, rounded to the nearest whole currency unit (a half rounds up). The PDF
                 shows it as a green Single-Payment Privilege box under each package chosen; Regular + Revision shows a
-                Regular and a Revision package.
+                Regular and a Revision package. A Bridge Course has it only as the full course, not for selected chapters.
               </p>
               <div className="flex flex-wrap gap-x-5 gap-y-2" role="group" aria-label="Packages the privilege applies to">
                 {PRIVILEGE_PLAN_TYPES.map((planType) => (

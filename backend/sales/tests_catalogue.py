@@ -157,16 +157,17 @@ class CataloguePdfAndSelectionTests(CatalogueTestCase):
         self.assertEqual(response.status_code, 200, response.content)
         data = response.json()
         self.assertEqual(([day['day'] for day in data['days']], data['classes'], data['full_course']), ([2, 4], '3.5', False))
-        # Version 2 gives Bridge Course the privilege: 122.50 less 5% is 116.375 -> 116, saving 6.50.
+        # Version 2 gives Bridge Course the privilege: the whole course has it, the days chosen do not.
         self.assertEqual((data['package']['title'], data['package']['total'], data['package']['single_payment']),
-                         (SELECTED_DAYS_TITLE, '122.5', {'price': '116', 'saving': '6.5'}))
+                         (SELECTED_DAYS_TITLE, '122.5', None))
         self.assertEqual(set(data['pricing']), {'version', 'currency', 'standard_fee', 'offer_fee'})
         pdf = self.selection(chapter_ids=[self.days[3], self.days[1]], pdf=True)
         self.assertEqual(pdf['Content-Disposition'], 'attachment; filename="Grade-7-CBSE-Bridge-Course-r1-Selected-Days.pdf"')
         # Every day chosen: the whole course, its own PDF byte for byte.
         whole = self.selection(chapter_ids=self.days, pdf=True)
         self.assertEqual(whole.content, self.client.get(f'{CATALOGUE}{self.bridge.pk}/pdf/').content)
-        self.assertTrue(self.selection(chapter_ids=self.days).json()['full_course'])
+        every = self.selection(chapter_ids=self.days).json()
+        self.assertEqual((every['full_course'], every['package']['single_payment']), (True, {'price': '333', 'saving': '17'}))
 
     def test_a_choice_is_of_the_revision_on_sale(self):
         draft = services.start_draft(self.admin, self.bridge.pk)

@@ -79,7 +79,7 @@ class StudentPlanTests(QuoteTestCase, APITestCase):
         response = self.create(syllabus=str(self.bridge.pk), plan_type='BRIDGE_COURSE', chapter_ids=self.days[1:4:2], replaces=current['id'])
         self.assertEqual(response.status_code, 201, response.content)
         current = response.json()
-        self.assertEqual((current['full_course'], current['classes'], current['payable_amount']), (False, '3.5', '116'))
+        self.assertEqual((current['full_course'], current['classes'], current['payable_amount']), (False, '3.5', '122.5'))
         response = self.create(syllabus=str(self.bridge.pk), plan_type='BRIDGE_COURSE', chapter_ids=self.days, replaces=current['id'])
         self.assertEqual((response.status_code, response.json()['full_course']), (201, True))
 

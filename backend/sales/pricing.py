@@ -99,15 +99,17 @@ def package_total(classes, pricing):
     return pricing.offer_fee * classes
 
 
-def single_payment_price(total, pricing, plan_type):
+def single_payment_price(total, pricing, plan_type, full_course=True):
     """
     ``(price, saving)`` when ``pricing`` gives ``plan_type`` the single-payment
     privilege: ``single_payment_percent`` off ``total``, worked out exactly and
     only then rounded to the nearest whole currency unit (a half rounds up),
-    and the saving that leaves. None when it does not.
+    and the saving that leaves. None when it does not, or when only part of
+    the course is bought (not ``full_course``): the privilege is the whole
+    course's alone.
     """
     percent = pricing.single_payment_percent
-    if not percent or plan_type not in pricing.single_payment_plan_types:
+    if not full_course or not percent or plan_type not in pricing.single_payment_plan_types:
         return None
     price = (total * (HUNDRED - percent) / HUNDRED).quantize(Decimal('1'), rounding=ROUND_HALF_UP)
     return price, total - price
@@ -146,8 +148,8 @@ def packages(plan_types, chapters, pricing, selected=None):
     The packages page's cards for a syllabus offering ``plan_types`` over
     ``chapters``, priced by ``pricing``. ``selected`` -- the ids of the days a
     Bridge Course is bought by -- prices its card for those days alone, as the
-    Selected Days package; the single-payment privilege applies to it as to
-    the whole course.
+    Selected Days package, which never has the single-payment privilege: that
+    is the whole course's.
     """
     cards = []
     for plan_type in card_plan_types(plan_types):
@@ -160,7 +162,7 @@ def packages(plan_types, chapters, pricing, selected=None):
             classes=classes,
             fee_per_class=pricing.offer_fee,
             total=total,
-            single_payment=single_payment_price(total, pricing, plan_type),
+            single_payment=single_payment_price(total, pricing, plan_type, full_course=chosen is None),
         ))
     return cards
 
