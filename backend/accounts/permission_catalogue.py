@@ -55,7 +55,7 @@ CATALOGUE = {
     'accounts.view_mentored_students': _entry('View the students they mentor', 'Students'),
     'accounts.view_tutored_students': _entry('View the students they tutor', 'Students'),
     'accounts.view_full_student_record': _entry("View a student's full record", 'Students'),
-    'accounts.change_student_details': _entry("Change a student's details", 'Students'),
+    'accounts.change_student_details': _entry("Change a student's details", 'Students', ADMIN_ONLY),
     'accounts.sync_student_quota': _entry("Sync a student's class quota", 'Students'),
     'accounts.reassign_student_staff': _entry("Reassign a student's mentor or tutor", 'Students', ADMIN_ONLY),
     'accounts.purge_student': _entry('Delete a student permanently', 'Students', ADMIN_ONLY),

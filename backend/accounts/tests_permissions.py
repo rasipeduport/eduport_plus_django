@@ -58,6 +58,7 @@ RETIRE_ADD_ENQUIRY = importlib.import_module('accounts.migrations.0031_retire_ad
 SEED_ADDITIONAL_HOURS = importlib.import_module('accounts.migrations.0032_additional_hours_permissions')
 SEED_STUDENT_STATUS = importlib.import_module('accounts.migrations.0035_change_student_status_permission')
 SEED_FINANCE = importlib.import_module('accounts.migrations.0036_finance_role')
+STUDENT_DETAILS_ADMIN_ONLY = importlib.import_module('accounts.migrations.0037_student_details_admin_only')
 # Staff roles added by migrations 0009 and 0036 (Finance), after the baseline below.
 NEW_ROLES = ('BDE', 'SALES_TL', 'FINANCE')
 
@@ -107,7 +108,7 @@ ADMIN_ONLY = names(
     'view_all_communications', 'manage_message_templates', 'view_all_leads', 'add_lead',
     'manage_sales_syllabi', 'manage_sales_pricing', 'manage_sales_quotes', 'correct_session_outcome',
     'manage_tutor_rates', 'manage_tutor_payments', 'correct_tutor_earnings',
-    'manage_additional_hours', 'change_student_status', 'request_tutor_payments',
+    'manage_additional_hours', 'change_student_status', 'request_tutor_payments', 'change_student_details',
 )
 TUTOR_ONLY = names('view_assigned_bookings', 'submit_booking_report', 'view_own_earnings')
 # What later migrations add, one module each: BDE its booking links (0010),
@@ -180,7 +181,7 @@ EARNINGS_GRANTS = {'ADMIN': EARNINGS_ADMIN_PERMISSIONS, 'TUTOR': names('view_own
 ADDITIONAL_HOURS_PERMISSIONS = names('manage_additional_hours', 'collect_additional_hours_payments')
 ADDITIONAL_HOURS_GRANTS = {'ADMIN': ADDITIONAL_HOURS_PERMISSIONS, 'MENTOR': names('collect_additional_hours_payments')}
 # The student account lifecycle (0035): only the Admin activates, pauses, expires and brings back a student.
-# Mentors keep change_student_details, which no longer covers the status.
+# Mentors kept change_student_details, which no longer covers the status, until 0037.
 STUDENT_STATUS_PERMISSIONS = names('change_student_status')
 STUDENT_STATUS_GRANTS = {'ADMIN': STUDENT_STATUS_PERMISSIONS}
 # Finance (0036): it reads every tutor's earnings, reviews and pays the requests administrators send, and
@@ -264,7 +265,11 @@ GROUP_PERMISSIONS_AT_0035 = {
 GROUP_PERMISSIONS_AT_0036 = {
     role: held | FINANCE_GRANTS.get(role, set()) for role, held in {**GROUP_PERMISSIONS_AT_0035, 'FINANCE': set()}.items()
 }
-EXPECTED_GROUP_PERMISSIONS = GROUP_PERMISSIONS_AT_0036
+# 0037: only the Admin edits a student's details; mentors give the permission up.
+GROUP_PERMISSIONS_AT_0037 = {
+    **GROUP_PERMISSIONS_AT_0036, 'MENTOR': GROUP_PERMISSIONS_AT_0036['MENTOR'] - names(STUDENT_DETAILS_ADMIN_ONLY.CODENAME),
+}
+EXPECTED_GROUP_PERMISSIONS = GROUP_PERMISSIONS_AT_0037
 
 
 def permission(name):
@@ -1347,6 +1352,14 @@ class MigrationReversalTests(TransactionTestCase):
 
         # 0036 adds the Finance role, its group and the permissions of paying tutors through it, and reverses
         # to take them all away again.
+        executor = MigrationExecutor(connection)
+        executor.migrate([('accounts', '0036_finance_role')])
+        self.assertEqual(self.groups(), GROUP_PERMISSIONS_AT_0036)
+
+        # 0037 takes change_student_details from the Mentor role, and reverses to give it back.
+        executor = MigrationExecutor(connection)
+        executor.migrate([('accounts', '0037_student_details_admin_only')])
+        self.assertEqual(self.groups(), GROUP_PERMISSIONS_AT_0037)
         executor = MigrationExecutor(connection)
         executor.migrate([('accounts', '0036_finance_role')])
         self.assertEqual(self.groups(), GROUP_PERMISSIONS_AT_0036)

@@ -39,7 +39,7 @@ from sessions.services import (
     find_handover_conflict, handover_conflict_response_data, lock_scheduling, state_q, transferable_sessions,
 )
 from activity.utils import log_activity
-from accounts.authz import has_app_permission
+from accounts.authz import has_any_app_permission, has_app_permission
 from core.permissions import ByMethod, HasAnyAppPermission, HasAppPermission, IsStudentUser
 from core.querysets import STUDENT_VIEW_PERMISSIONS, scope_students
 from core.students import (
@@ -63,6 +63,9 @@ PROFILE_TEXT_FIELDS = (
     'full_name', 'mobile_number', 'country', 'state',
     'school_name', 'grade', 'syllabus', 'remarks_for_mentor',
 )
+
+# Who may save a student's time zone without change_student_details: scheduling in another zone stores it.
+SCHEDULING_PERMISSIONS = ('accounts.create_session', 'accounts.create_exam')
 
 # GET /api/students/?assignment=pending: the students still waiting for a mentor or a tutor.
 PENDING_ASSIGNMENT = 'pending'
@@ -274,7 +277,10 @@ class StudentListView(APIView):
       (students.quota_sync) -- nor is the account status, which only an
       administrator changes, through POST /api/students/<id>/status/
       (StudentStatusView); a request carrying either is refused.
-      Needs change_student_details, and the student within the caller's scope.
+      Needs change_student_details, the administrators' alone, and the
+      student within the caller's scope. Whoever schedules classes or exams
+      (mentors) may send the time zone by itself: the New Session and New Exam
+      sheets save the zone they schedule in on the student.
     """
     permission_classes = [IsAuthenticated, HasAnyAppPermission(
         *STUDENT_VIEW_PERMISSIONS, 'accounts.change_student_details',
@@ -306,7 +312,11 @@ class StudentListView(APIView):
         return Response(data, status=status.HTTP_200_OK)
 
     def put(self, request, *args, **kwargs):
-        if not has_app_permission(request.user, 'accounts.change_student_details', request):
+        may_update = has_app_permission(request.user, 'accounts.change_student_details', request) or (
+            set(request.data) == {"id", "timezone"}
+            and has_any_app_permission(request.user, SCHEDULING_PERMISSIONS, request)
+        )
+        if not may_update:
             return Response(
                 {"error": "FORBIDDEN", "message": "You do not have permission to update student details."},
                 status=status.HTTP_403_FORBIDDEN

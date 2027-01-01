@@ -287,7 +287,7 @@ export function OverviewTab({ student, stats, highlights, user, onOpenTab, onSyn
   const isAdmin = can(user, PERMISSIONS.viewAllStudents);
   // Contact, Academic and Assigned staff each carry their own edit, behind the
   // permission the API checks for it (the header menu's Edit Profile and
-  // Reassign Mentor / Tutor stay too). A tutor has neither.
+  // Reassign Mentor / Tutor stay too). Both are administrators' only.
   const canEditDetails = can(user, PERMISSIONS.changeStudentDetails);
   const canReassign = can(user, PERMISSIONS.reassignStudentStaff);
   // Which card's editor is open: 'contact', 'academic' or 'staff'.
