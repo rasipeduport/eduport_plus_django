@@ -157,8 +157,10 @@ class StudentNote(models.Model):
     """
     An internal, staff-written note about a student.
 
-    Lives only in the Hub's student profile: every staff role (admin, mentor,
-    tutor) may read and write the notes of a student they can already open, and
+    Written on the Hub's student profile: every staff role (admin, mentor,
+    tutor) may read and write the notes of a student they can already open. The
+    enquiry the student enrolled from lists them too, as the profile lists that
+    enquiry's (bookings.notes, which says who reads them there), and
     nothing in the Learn app ever exposes them -- they are the staff's own
     running commentary, not something the student or their parent reads. That
     is also why they are kept apart from ``remarks_for_mentor`` (a single field
